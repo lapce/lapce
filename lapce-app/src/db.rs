@@ -14,7 +14,7 @@ use crate::{
     doc::DocInfo,
     editor::unified::DiffView,
     id::WindowTabId,
-    kept_texts::{KeptTexts, Place},
+    kept_texts::{KeptTexts, Place, new_name},
     main_split::SplitInfo,
     panel::data::{PanelOrder, add_new_panels},
     stored_files::StoredFiles,
@@ -140,7 +140,12 @@ impl LapceDb {
             return;
         }
         let workspace = workspace.clone();
-        let mut workspaces = self.recent_workspaces().unwrap_or_default();
+        let path = self.folder.join(RECENT_WORKSPACES);
+        let mut workspaces: Vec<LapceWorkspace> =
+            match self.files.read_or_begin(&path) {
+                Ok(workspaces) => workspaces,
+                Err(_) => return,
+            };
 
         let mut exits = false;
         for w in workspaces.iter_mut() {
@@ -162,7 +167,6 @@ impl LapceDb {
             workspaces.push(workspace);
         }
         workspaces.sort_by_key(|w| -(w.last_open as i64));
-        let path = self.folder.join(RECENT_WORKSPACES);
         self.files.put(path, workspaces);
     }
 
@@ -199,11 +203,31 @@ impl LapceDb {
         self.unsaved.begin();
     }
 
-    /// The last session of `workspace` for the window tab `id`, which opens on it, and what to open
+    /// Leaves to each tab of `windows`, which are opened soon, its own unsaved texts.
+    pub fn await_windows(&self, windows: &[WindowInfo]) {
+        let tabs = windows.iter().flat_map(|window| {
+            let tabs = &window.tabs;
+            let all = tabs.unsaved.iter().zip(&tabs.workspaces).enumerate();
+            all.map(|(at, (name, workspace))| {
+                let is_in_front = at == tabs.active_tab;
+                (name.clone(), Place::of(workspace), is_in_front)
+            })
+        });
+        self.unsaved.await_tabs(tabs.collect());
+    }
+
+    /// By which name the unsaved texts of an open tab are kept.
+    pub fn name_of_unsaved(&self, id: WindowTabId) -> String {
+        self.unsaved.name_of(id).unwrap_or_else(new_name)
+    }
+
+    /// The last session of `workspace` for the window tab `id`, which opens on it, with its `name` if
+    /// it was awaited, and what to open
     /// with: the layout and the commit message, with what is not saved and no open tab has.
     pub fn open_tab(
         &self,
         id: WindowTabId,
+        name: Option<String>,
         workspace: &LapceWorkspace,
     ) -> (Option<WorkspaceInfo>, SplitInfo, String) {
         let place = Place::of(workspace);
@@ -234,7 +258,7 @@ impl LapceDb {
             ..Default::default()
         });
         let before = of_session.into_iter().chain(of_list).collect();
-        let (all, kept) = self.unsaved.open(id, &place, before);
+        let (all, kept) = self.unsaved.open(id, name, &place, before);
         match kept {
             Ok(files) => {
                 if let Some(session) = session.as_ref().filter(|_| was_in_session) {
@@ -314,6 +338,9 @@ impl LapceDb {
     pub fn get_app(&self) -> Result<AppInfo> {
         let mut info: AppInfo = self.files.read(&self.folder.join(APP))?;
         for window in info.windows.iter_mut() {
+            // An older Lapce gave them none.
+            let tabs = window.tabs.workspaces.len();
+            window.tabs.unsaved.resize_with(tabs, new_name);
             if window.size.width < 10.0 {
                 window.size.width = 800.0;
             }

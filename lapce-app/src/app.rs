@@ -425,6 +425,7 @@ impl AppData {
                         tabs: TabsInfo {
                             active_tab,
                             workspaces,
+                            unsaved: Vec::new(),
                         },
                     },
                     files,
@@ -653,6 +654,7 @@ impl AppData {
                             path: Some(dir.path.to_owned()),
                             last_open: 0,
                         }],
+                        unsaved: Vec::new(),
                     },
                 };
 
@@ -681,6 +683,7 @@ impl AppData {
             // There were no dirs and no files specified, so we'll load the last windows
             match db.get_app() {
                 Ok(app_info) => {
+                    LapceDb::global().await_windows(&app_info.windows);
                     for info in app_info.windows {
                         let config = self
                             .default_window_config()
@@ -715,11 +718,13 @@ impl AppData {
                 tabs: TabsInfo {
                     active_tab: 0,
                     workspaces: vec![LapceWorkspace::default()],
+                    unsaved: Vec::new(),
                 },
             });
             info.tabs = TabsInfo {
                 active_tab: 0,
                 workspaces: vec![LapceWorkspace::default()],
+                unsaved: Vec::new(),
             };
             let config = self
                 .default_window_config()

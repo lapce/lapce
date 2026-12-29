@@ -4,11 +4,11 @@
 //! holds.
 
 use std::{
-    collections::{HashMap, HashSet, hash_map::Entry},
+    collections::{HashMap, HashSet},
     fmt::{Display, Formatter},
     fs::{self, File, TryLockError},
     io::{Read, Seek, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     str::FromStr,
     sync::{
         Arc,
@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     id::WindowTabId,
-    stored_files::StoredFiles,
+    stored_files::{StoredFiles, UNREADABLE, is_broken, is_missing, name_aside},
     unsaved_tabs::Unsaved,
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
@@ -55,6 +55,19 @@ struct Index {
     kept: Vec<Unsaved>,
 }
 
+struct OpenTab {
+    /// The one it has from the start, and over a restart of its window.
+    name: String,
+    held: Option<Held>,
+}
+
+/// A tab that is about to be opened again with its window.
+struct Awaited {
+    name: String,
+    /// Whether it takes what has no tab any more too.
+    takes_rest: bool,
+}
+
 /// What an open window tab keeps.
 struct Held {
     name: String,
@@ -71,14 +84,19 @@ struct Free {
     name: String,
     kept: Vec<Unsaved>,
     lock: File,
+    /// The files of its texts by the ends of their names.
+    texts: HashSet<String>,
     files: Vec<PathBuf>,
+    /// Those that no list names.
+    others: Vec<PathBuf>,
 }
 
 #[derive(Clone)]
 pub struct KeptTexts {
     folder: PathBuf,
     files: StoredFiles,
-    tabs: Arc<Mutex<HashMap<WindowTabId, Held>>>,
+    tabs: Arc<Mutex<HashMap<WindowTabId, OpenTab>>>,
+    awaited: Arc<Mutex<Vec<Awaited>>>,
     /// The locks of tabs that have ended, till all of theirs is on the disk.
     ending: Arc<Mutex<HashMap<String, File>>>,
     #[cfg(test)]
@@ -87,9 +105,6 @@ pub struct KeptTexts {
 
 const INDEX: &str = "tabs";
 const LOCK: &str = "lock";
-/// In the name of a file that could not be read.
-const UNREADABLE: &str = "unreadable-";
-
 /// How old, in milliseconds, what no list names is when it goes. Another Lapce can be at making it.
 const MAKING: u64 = 60_000;
 
@@ -99,6 +114,7 @@ impl KeptTexts {
             folder,
             files,
             tabs: Arc::default(),
+            awaited: Arc::default(),
             ending: Arc::default(),
             #[cfg(test)]
             has_no_locks: false,
@@ -108,41 +124,102 @@ impl KeptTexts {
     /// Begins with no open window tab.
     pub fn begin(&self) {
         self.tabs.lock().clear();
+        self.awaited.lock().clear();
         self.ending.lock().clear();
+    }
+
+    /// Leaves to each of `tabs`, which are opened soon, what it kept by its name. What has no tab goes
+    /// to one in front on its place, or to the first there. Each is given as its name, its place
+    /// and whether it is in front.
+    pub fn await_tabs(&self, tabs: Vec<(String, Place, bool)>) {
+        let takes_rest: Vec<_> = (0..tabs.len())
+            .map(|at| {
+                let mut there =
+                    (0..tabs.len()).filter(|of| tabs[*of].1 == tabs[at].1);
+                let first = there.clone().next();
+                there.find(|of| tabs[*of].2).or(first) == Some(at)
+            })
+            .collect();
+        let all = tabs.into_iter().zip(takes_rest);
+        *self.awaited.lock() = all
+            .map(|((name, ..), takes_rest)| Awaited { name, takes_rest })
+            .collect();
+    }
+
+    /// The name of what the open tab `id` keeps, if it keeps any.
+    pub fn name_of(&self, id: WindowTabId) -> Option<String> {
+        self.tabs.lock().get(&id).map(|tab| tab.name.clone())
     }
 
     fn file(&self, name: &str, of: &str) -> PathBuf {
         self.folder.join(format!("{name}.{of}"))
     }
 
-    /// Takes all that is kept for `place` and that no open window tab has, for the tab `id` that
-    /// opens there, with `before` in front, which was kept elsewhere. An error if it could not be
-    /// kept for that one: it stays where it is too then. Otherwise the files that have it now.
+    /// Takes all that is kept for `place` and that no tab has, for the tab `id` that opens there,
+    /// with `before` in front, which was kept elsewhere. One that was awaited has its `name` and what
+    /// was kept by it. An error if it could not be kept for that one: it stays where it is too
+    /// then. Otherwise the files that have it now.
     pub fn open(
         &self,
         id: WindowTabId,
+        name: Option<String>,
         place: &Place,
         before: Vec<Unsaved>,
     ) -> (Vec<Unsaved>, Result<Vec<PathBuf>>) {
+        let mut awaited = self.awaited.lock();
+        let this = awaited
+            .iter()
+            .position(|one| Some(&one.name) == name.as_ref())
+            .map(|at| awaited.remove(at));
+        let of_others: Vec<_> = awaited.iter().map(|one| one.name.clone()).collect();
+        drop(awaited);
+
         let mut all = before;
-        let mut taken = Vec::new();
-        for name in self.names() {
-            match self.take(&name, place) {
-                Ok(Some(free)) => {
-                    all.extend(free.kept.iter().cloned());
-                    taken.push(free);
-                }
-                Ok(None) => {}
-                Err(err) => tracing::error!("{name}: {err:?}"),
-            }
+        let take = |name: &str| {
+            self.take(name, place).unwrap_or_else(|err| {
+                tracing::error!("{name}: {err:?}");
+                None
+            })
+        };
+        let mut tab = OpenTab {
+            name: name.unwrap_or_else(new_name),
+            held: None,
+        };
+        let mut others = Vec::new();
+        if let Some(own) = take(&tab.name) {
+            all.extend(own.kept);
+            others = own.others;
+            tab.held = Some(Held {
+                name: tab.name.clone(),
+                lock: own.lock,
+                texts: own.texts,
+                message: String::new(),
+                written: 0,
+                is_there: true,
+            });
         }
+        self.tabs.lock().insert(id, tab);
+        let mut taken = Vec::new();
+        if this.is_none_or(|this| this.takes_rest) {
+            let names = self.names().into_iter();
+            taken.extend(
+                names
+                    .filter(|name| !of_others.contains(name))
+                    .filter_map(|name| take(&name)),
+            );
+        }
+        all.extend(taken.iter().flat_map(|free| free.kept.iter().cloned()));
+
         let own = match self.keep(id, place, &all) {
             Ok(own) => own,
             Err(err) => return (all, Err(err)),
         };
+        for file in others {
+            self.files.remove(file, &own);
+        }
         for free in taken {
             // It is there as its own before that of the other goes.
-            for file in free.files {
+            for file in free.files.into_iter().chain(free.others) {
                 self.files.remove(file, &own);
             }
             let lock_file = self.file(&free.name, LOCK);
@@ -214,9 +291,11 @@ impl KeptTexts {
     /// What `name` keeps, if that is for `place` and nobody has it.
     fn take(&self, name: &str, place: &Place) -> Result<Option<Free>> {
         let path = self.file(name, INDEX);
-        let index = self.files.read_or_put_aside::<Index>(&path);
-        if !index.is_ok_and(|index| index.place == *place) {
-            return Ok(None);
+        match self.files.read::<Index>(&path) {
+            Ok(index) if index.place != *place => return Ok(None),
+            Err(err) if is_missing(&err) => return Ok(None),
+            Err(err) if !is_broken(&err) => return Err(err),
+            _ => {}
         }
         let ending = self.ending.lock().remove(name);
         let lock = match ending {
@@ -227,23 +306,29 @@ impl KeptTexts {
             return Ok(None);
         };
         // Another Lapce can have taken it since.
-        let Ok(Index { mut kept, .. }) = self.files.read(&path) else {
-            return Ok(None);
+        let mut kept = match self.files.read_or_put_aside::<Index>(&path) {
+            Ok(index) if index.place == *place => index.kept,
+            Err(err) if !is_missing(&err) => return Err(err),
+            _ => return Ok(None),
         };
-        let mut files = vec![path];
-        let mut unreadable = Vec::new();
+        let mut texts = HashSet::new();
+        let mut files = vec![path.clone()];
+        let mut is_whole = true;
+        let mut failed = None;
         let mut read = |text: &mut String| {
             let file = self.file(name, text);
             match self.files.read_text(&file) {
                 Ok(read) => {
-                    *text = read;
+                    texts.insert(std::mem::replace(text, read));
                     files.push(file);
                     true
                 }
-                // It stays on the disk, for a person to look at.
                 Err(err) => {
                     tracing::error!("{}: {err:?}", file.display());
-                    unreadable.push(file);
+                    is_whole &= is_missing(&err);
+                    if !is_missing(&err) && !is_broken(&err) {
+                        failed = Some(err);
+                    }
                     false
                 }
             }
@@ -254,20 +339,30 @@ impl KeptTexts {
                 tab.is_unsaved()
             });
         }
+        if let Some(err) = failed {
+            return Err(err);
+        }
+        if !is_whole {
+            // A person can look at the text, and the list says what it is.
+            fs::copy(&path, name_aside(&path))?;
+        }
+        let of_this = self.on_disk().into_iter().filter(|(of, _)| of == name);
+        let of_this: Vec<_> = of_this.map(|(_, of)| of).collect();
+        let mut others = Vec::new();
         // What no list names was given up, or is half written.
-        for (_, of) in self.on_disk().into_iter().filter(|(of, _)| of == name) {
-            let file = self.file(name, &of);
-            let is_known = files.contains(&file) || unreadable.contains(&file);
-            if !is_known && of != LOCK && !of.contains(UNREADABLE) {
-                files.push(file);
-            }
+        if !of_this.iter().any(|of| of.contains(UNREADABLE)) {
+            let parts = of_this.iter().filter(|of| *of != LOCK);
+            let paths = parts.map(|of| self.file(name, of));
+            others.extend(paths.filter(|path| !files.contains(path)));
         }
         let name = name.to_string();
         Ok(Some(Free {
             name,
             kept,
             lock,
+            texts,
             files,
+            others,
         }))
     }
 
@@ -282,11 +377,20 @@ impl KeptTexts {
         let mut tabs = self.tabs.lock();
         let mut kept: Vec<_> =
             all.iter().filter(|one| !one.is_empty()).cloned().collect();
-        let held = match tabs.entry(id) {
-            Entry::Occupied(held) => held.into_mut(),
-            Entry::Vacant(_) if kept.is_empty() => return Ok(Vec::new()),
-            Entry::Vacant(free) => free.insert(self.make()?),
-        };
+        let tab = tabs.get(&id);
+        let is_held = tab.is_some_and(|tab| tab.held.is_some());
+        if !is_held && kept.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !is_held {
+            let name = tab.map_or_else(new_name, |tab| tab.name.clone());
+            let held = Some(self.make(name, &tabs)?);
+            let name = held.as_ref().map(|held| held.name.clone());
+            let name = name.unwrap_or_default();
+            tabs.insert(id, OpenTab { name, held });
+        }
+        let held = tabs.get_mut(&id).and_then(|tab| tab.held.as_mut());
+        let held = held.expect("it has one now");
         let mut files = Vec::new();
         let mut now = HashSet::new();
         let tabs = kept.iter_mut().flat_map(|one| &mut one.tabs);
@@ -335,12 +439,22 @@ impl KeptTexts {
 
     /// The lock of `name`, or none if another has it.
     fn lock(&self, name: &str) -> Result<Option<File>> {
+        self.lock_beside(name, || has(&self.tabs.lock(), name))
+    }
+
+    /// As [`Self::lock`]. `is_ours` says whether a tab of this Lapce has it.
+    fn lock_beside(
+        &self,
+        name: &str,
+        is_ours: impl Fn() -> bool,
+    ) -> Result<Option<File>> {
+        let path = self.file(name, LOCK);
         let mut file = File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.file(name, LOCK))?;
+            .open(&path)?;
         let locked = file.try_lock();
         #[cfg(test)]
         let locked = match self.has_no_locks {
@@ -348,6 +462,8 @@ impl KeptTexts {
             false => locked,
         };
         match locked {
+            // Somebody has just removed it, and it would be a lock that nobody else sees.
+            Ok(()) if !path.exists() => return Ok(None),
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok(None),
             // There are disks without locks. The one that wrote its name there last has it then, for
@@ -356,7 +472,7 @@ impl KeptTexts {
                 let mut owner = String::new();
                 file.read_to_string(&mut owner)?;
                 let has_it = |owner: Owner| match owner == Owner::this() {
-                    true => self.has(name),
+                    true => is_ours() || self.ending.lock().contains_key(name),
                     false => owner.lives(),
                 };
                 if owner.parse().is_ok_and(has_it) {
@@ -371,22 +487,17 @@ impl KeptTexts {
         Ok(Some(file))
     }
 
-    /// Whether `name` is that of a tab of this Lapce, open or about to end.
-    fn has(&self, name: &str) -> bool {
-        self.tabs.lock().values().any(|held| held.name == name)
-            || self.ending.lock().contains_key(name)
-    }
-
-    fn make(&self) -> Result<Held> {
-        static MADE: AtomicU64 = AtomicU64::new(0);
+    /// Begins to keep by `name`, or by another if somebody has that one.
+    fn make(
+        &self,
+        mut name: String,
+        tabs: &HashMap<WindowTabId, OpenTab>,
+    ) -> Result<Held> {
         fs::create_dir_all(&self.folder)?;
         loop {
-            let since = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-            let n = MADE.fetch_add(1, Ordering::Relaxed);
-            // By their time, as they are read.
-            let time = since.as_millis();
-            let name = format!("{time:013}-{}-{n}", std::process::id());
-            if let Some(lock) = self.lock(&name)? {
+            let lock = self.lock_beside(&name, || has(tabs, &name))?;
+            // What another has kept by it since is not written over.
+            if let Some(lock) = lock.filter(|_| !self.file(&name, INDEX).exists()) {
                 return Ok(Held {
                     name,
                     lock,
@@ -396,12 +507,14 @@ impl KeptTexts {
                     is_there: false,
                 });
             }
+            name = new_name();
         }
     }
 
     /// Leaves what the tab `id` keeps to the next one there.
     pub fn end(&self, id: WindowTabId) {
-        let Some(held) = self.tabs.lock().remove(&id) else {
+        let tab = self.tabs.lock().remove(&id);
+        let Some(held) = tab.and_then(|tab| tab.held) else {
             return;
         };
         let Held {
@@ -423,6 +536,20 @@ impl KeptTexts {
             }
         });
     }
+}
+
+/// Whether one of `tabs` keeps by `name`.
+fn has(tabs: &HashMap<WindowTabId, OpenTab>, name: &str) -> bool {
+    let mut held = tabs.values().filter_map(|tab| tab.held.as_ref());
+    held.any(|held| held.name == name)
+}
+
+/// One that nobody has. They are read in the order of their time.
+pub fn new_name() -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let since = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("{:013}-{}-{n}", since.as_millis(), std::process::id())
 }
 
 /// In milliseconds, and another each time.
@@ -524,6 +651,8 @@ fn is_running(_process: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
     use crate::{
         editor_tab::EditorTabChildInfo, main_split::UnsavedText,
         unsaved_tabs::untitled,
@@ -558,7 +687,7 @@ mod tests {
     }
 
     fn open(of: &KeptTexts, id: WindowTabId, at: &str) -> Vec<String> {
-        let (all, kept) = of.open(id, &place(at), Vec::new());
+        let (all, kept) = of.open(id, None, &place(at), Vec::new());
         kept.unwrap();
         texts(all)
     }
@@ -605,18 +734,18 @@ mod tests {
             all.sort();
             all
         };
-        let (all, _) = kept.open(three, &place, Vec::new());
+        let (all, _) = kept.open(three, None, &place, Vec::new());
         let first = times(&all);
         let in_order: Vec<_> = first.iter().map(|(_, texts)| &texts[..]).collect();
         assert_eq!(in_order, [["text of x"], ["text of y"]]);
         assert!(0 < first[0].0 && first[0].0 < first[1].0);
         // It is no other for being taken.
         kept.end(three);
-        let (all, _) = kept.open(one, &place, Vec::new());
+        let (all, _) = kept.open(one, None, &place, Vec::new());
         assert_eq!(times(&all), first);
         kept.keep(one, &place, &typed(&["x", "y"])).unwrap();
         kept.end(one);
-        let (all, _) = kept.open(two, &place, Vec::new());
+        let (all, _) = kept.open(two, None, &place, Vec::new());
         assert_eq!(all[0].written, first[1].0);
     }
 
@@ -663,8 +792,94 @@ mod tests {
             // No text that could be shown.
             fs::write(path.unwrap(), b"\xff").unwrap();
             assert_eq!(open(&kept, two, "/a"), [left]);
-            assert_eq!(files(&kept), 4, "a list, a lock, a text and the other");
+            assert_eq!(
+                files(&kept),
+                5,
+                "a list, a lock, a text, the other and its list"
+            );
         }
+    }
+
+    #[test]
+    fn a_tab_that_opens_again_has_its_own_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let ids = [(); 4].map(|()| WindowTabId::next());
+        let texts_of = ["w", "x", "y", "z"];
+        for (id, text) in ids.into_iter().zip(texts_of) {
+            assert!(open(&kept, id, "/a").is_empty());
+            kept.keep(id, &place("/a"), &typed(&[text])).unwrap();
+        }
+        let names = ids.map(|id| kept.name_of(id).unwrap());
+        for time in 0..2 {
+            kept.files.write_all().unwrap();
+            // As the system does it where Lapce is killed.
+            kept.begin();
+            let of = |at: usize| (names[at].clone(), place("/a"), at > 1);
+            kept.await_tabs(vec![of(0), of(2), of(3)]);
+            let back = |at: usize| {
+                let (id, name) = (WindowTabId::next(), names[at].clone());
+                let (all, own) = kept.open(id, Some(name), &place("/a"), Vec::new());
+                own.unwrap();
+                assert_eq!(kept.name_of(id).as_ref(), Some(&names[at]));
+                let mut all = texts(all);
+                all.sort();
+                all
+            };
+            assert_eq!(back(0), ["text of w"]);
+            // What has no tab goes to the one that is opened by hand, or else to one in front.
+            if time == 0 {
+                assert_eq!(open(&kept, WindowTabId::next(), "/a"), ["text of x"]);
+            }
+            let front = back(2);
+            assert_eq!(front.contains(&"text of x".to_string()), time == 1);
+            assert!(front.contains(&"text of y".to_string()));
+            assert_eq!(back(3), ["text of z"]);
+        }
+    }
+
+    /// As with a virus scanner, or with too many open files.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_for_a_moment_is_left_for_the_next_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let one = WindowTabId::next();
+        kept.keep(one, &place("/a"), &typed(&["x", "y"])).unwrap();
+        kept.end(one);
+        let all = files(&kept);
+        let paths = fs::read_dir(&kept.folder).unwrap();
+        let paths: Vec<_> = paths.map(|file| file.unwrap().path()).collect();
+        for path in &paths {
+            let set = |mode| {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+            };
+            set(0o000);
+            assert!(open(&kept, WindowTabId::next(), "/a").is_empty());
+            set(0o600);
+            assert_eq!(files(&kept), all);
+        }
+        let last = open(&kept, WindowTabId::next(), "/a");
+        assert_eq!(last, ["text of x", "text of y"]);
+    }
+
+    #[test]
+    fn a_list_that_is_not_understood_is_put_aside_once_nobody_has_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let [ours, theirs] = [(); 2].map(|()| kept_in(folder.path()));
+        let one = WindowTabId::next();
+        theirs.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        theirs.files.write_all().unwrap();
+        let list = theirs.file(&theirs.name_of(one).unwrap(), INDEX);
+        fs::write(&list, "of a later Lapce").unwrap();
+        assert!(open(&ours, WindowTabId::next(), "/a").is_empty());
+        assert!(list.exists());
+        theirs.begin();
+        assert!(open(&ours, WindowTabId::next(), "/a").is_empty());
+        assert!(!list.exists());
+        assert!(name_aside(&list).to_str().unwrap().ends_with("-2"));
+        assert_eq!(files(&ours), 3, "the text, the list aside and a lock");
     }
 
     #[test]
@@ -700,7 +915,7 @@ mod tests {
         let [one, two, three] = [(); 3].map(|()| WindowTabId::next());
         kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
         kept.files.write_all().unwrap();
-        let name = kept.tabs.lock()[&one].name.clone();
+        let name = kept.name_of(one).unwrap();
         let put = |file: &str| {
             let path = kept.folder.join(file);
             fs::write(&path, "given up").unwrap();

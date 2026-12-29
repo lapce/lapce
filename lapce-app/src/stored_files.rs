@@ -198,18 +198,33 @@ impl StoredFiles {
         Ok(serde_json::from_str(&self.read_text(path)?)?)
     }
 
-    /// As [`Self::read`]. A file that is there and cannot be read gets another name, so that
+    /// As [`Self::read`]. A file that is there and makes no sense gets another name, so that
     /// nothing is written over it.
     pub fn read_or_put_aside<T: DeserializeOwned>(&self, path: &Path) -> Result<T> {
         let read = self.read(path);
-        if let Err(err) = &read {
-            let io = err.downcast_ref::<std::io::Error>();
-            if io.is_none_or(|err| err.kind() != ErrorKind::NotFound) {
-                tracing::error!("{} can't be read: {err:?}", path.display());
-                put_aside(path);
+        if let Err(err) = &read
+            && !is_missing(err)
+        {
+            tracing::error!("{} can't be read: {err:?}", path.display());
+            if is_broken(err)
+                && let Err(err) = fs::rename(path, name_aside(path))
+            {
+                tracing::error!("{:?}", err);
             }
         }
         read
+    }
+
+    /// As [`Self::read_or_put_aside`], or a new one if there is none now. An error if there is one
+    /// that can't be read at the moment.
+    pub fn read_or_begin<T: DeserializeOwned + Default>(
+        &self,
+        path: &Path,
+    ) -> Result<T> {
+        match self.read_or_put_aside(path) {
+            Err(err) if is_missing(&err) || is_broken(&err) => Ok(T::default()),
+            read => read,
+        }
     }
 
     /// Does all that waits. An error if something that is to be safe could not be written.
@@ -328,13 +343,25 @@ fn beside(path: &Path, more: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn put_aside(path: &Path) {
-    let mut names = (1..).map(|n| beside(path, &format!("unreadable-{n}")));
+/// In the name of a file that was put aside.
+pub const UNREADABLE: &str = "unreadable-";
+
+pub fn name_aside(path: &Path) -> PathBuf {
+    let mut names = (1..).map(|n| beside(path, &format!("{UNREADABLE}{n}")));
     let free = names.find(|name| !name.exists());
-    let free = free.expect("there is always another number");
-    if let Err(err) = fs::rename(path, free) {
-        tracing::error!("{:?}", err);
-    }
+    free.expect("there is always another number")
+}
+
+pub fn is_missing(err: &anyhow::Error) -> bool {
+    let io = err.downcast_ref::<std::io::Error>();
+    io.is_some_and(|err| err.kind() == ErrorKind::NotFound)
+}
+
+/// Whether a file was read and makes no sense. With any other error it can be whole, and be read the
+/// next time.
+pub fn is_broken(err: &anyhow::Error) -> bool {
+    let io = err.downcast_ref::<std::io::Error>();
+    io.is_none_or(|err| err.kind() == ErrorKind::InvalidData)
 }
 
 #[cfg(test)]

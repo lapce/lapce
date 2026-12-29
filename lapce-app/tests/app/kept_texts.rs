@@ -751,3 +751,46 @@ pub fn each_of_three_commit_messages_is_there() {
         assert_eq!(unsaved(&lapce), [texts(&all)]);
     }
 }
+
+/// Quits and starts with the windows there were.
+fn restart_windows(mut lapce: Lapce) -> Lapce {
+    quit(&mut lapce);
+    answer(&lapce, "Quit Without Saving");
+    wait_ended(&mut lapce);
+    let fixture = lapce.fixture.clone().opens_the_last_windows();
+    drop(lapce);
+    let mut lapce = Lapce::start(fixture);
+    wait_read(&mut lapce);
+    lapce
+}
+
+pub fn each_window_tab_has_its_own_texts_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    open_again(&mut lapce);
+    open_again(&mut lapce);
+    type_in(&mut lapce, 0, Some("a.txt"), "ONE ");
+    type_in(&mut lapce, 1, None, "NEW");
+    type_in(&mut lapce, 2, Some("a.txt"), "TWO ");
+    set_message(&lapce, 2, "why");
+    let own = [
+        texts(&[("a.txt", "ONE alpha\n")]),
+        texts(&[("Untitled-1", "NEW")]),
+        texts(&[("a.txt", "TWO alpha\n")]),
+    ];
+    for _ in 0..2 {
+        lapce = restart_windows(lapce);
+        assert_eq!(unsaved(&lapce), own);
+        assert_eq!(message(&lapce, 0), "");
+        assert_eq!(message(&lapce, 2), "why");
+    }
+    // That of a tab that was closed goes to the one in front.
+    let front = lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        windows.values().next().unwrap().active.get_untracked()
+    });
+    assert_eq!(front, 2);
+    close_tab(&mut lapce, 1);
+    let lapce = restart_windows(lapce);
+    let last = texts(&[("Untitled-1", "NEW"), ("a.txt", "TWO alpha\n")]);
+    assert_eq!(unsaved(&lapce), [own[0].clone(), last]);
+}
