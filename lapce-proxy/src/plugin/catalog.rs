@@ -220,6 +220,15 @@ impl PluginCatalog {
         }
     }
 
+    /// Tells the plugin `to` that `server`, which it has asked for, runs.
+    fn tell_loaded(&self, to: PluginId, server: PluginId) {
+        if let Some(plugin) = self.plugins.get(&to) {
+            plugin.handle_rpc(PluginServerRpc::Handler(
+                PluginHandlerNotification::SpawnedPluginLoaded { plugin_id: server },
+            ));
+        }
+    }
+
     fn end(&mut self, plugin: PluginServerRpcHandler) {
         self.ended.insert(plugin.plugin_id);
         // Without this request the thread that a plugin runs on would wait for the next message.
@@ -602,16 +611,16 @@ impl PluginCatalog {
                 let plugin_id = plugin.plugin_id;
                 let spawned_by = plugin.spawned_by;
 
-                self.plugins.insert(plugin.plugin_id, plugin);
+                self.plugins.insert(plugin_id, plugin);
                 self.plugin_rpc.core_rpc.servers_changed();
 
                 if let Some(spawned_by) = spawned_by {
-                    if let Some(plugin) = self.plugins.get(&spawned_by) {
-                        plugin.handle_rpc(PluginServerRpc::Handler(
-                            PluginHandlerNotification::SpawnedPluginLoaded {
-                                plugin_id,
-                            },
-                        ));
+                    self.tell_loaded(spawned_by, plugin_id);
+                }
+                // Its own servers can have come before it, and it waits for the word of them.
+                for (server, of) in &self.plugins {
+                    if of.spawned_by == Some(plugin_id) {
+                        self.tell_loaded(plugin_id, *server);
                     }
                 }
             }
@@ -2464,6 +2473,19 @@ done
             catalog.plugins.keys().copied().collect::<HashSet<_>>(),
             ids.into()
         );
+
+        // The plugin has asked for it and waits for the answer.
+        let is_told = |plugin: &PluginServerRpcHandler, server| {
+            plugin.queued().iter().any(|message| {
+                use PluginHandlerNotification::SpawnedPluginLoaded;
+                matches!(
+                    message,
+                    PluginServerRpc::Handler(SpawnedPluginLoaded { plugin_id })
+                        if *plugin_id == server
+                )
+            })
+        };
+        assert!(is_told(&catalog.plugins[&ids[0]], ids[1]));
 
         // The same of a server that the plugin waits for.
         let (dead, _dead_messages) = started(Some(ids[0]));
