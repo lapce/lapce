@@ -3638,6 +3638,20 @@ impl EditorData {
         self.common.commented.close();
     }
 
+    /// Takes a later press of a click whose first one closed a comment here, where something else
+    /// has come under the pointer by it. False for any other press.
+    pub fn go_on_with_click(&self, pointer_event: &PointerButtonEvent) -> bool {
+        if pointer_event.state.count <= 1 {
+            self.pressed_from_caret.set(None);
+        }
+        let is_of_it = pointer_event.button == Some(PointerButton::Primary)
+            && self.pressed_from_caret.get().is_some();
+        if is_of_it {
+            self.left_click(pointer_event);
+        }
+        is_of_it
+    }
+
     /// `state` as [`Self::drawn_state`] has it, for the second or third press of a click, which is
     /// where the first one was.
     fn state_of_click(&self, state: &PointerState) -> PointerState {

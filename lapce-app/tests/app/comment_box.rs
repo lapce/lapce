@@ -1895,6 +1895,69 @@ fn selected(lapce: &Lapce) -> (String, String) {
     })
 }
 
+/// The first press closes the box above, at the top of the text, and the bar below comes up under
+/// the pointer.
+pub fn a_double_click_above_hidden_lines_selects_its_word_and_shows_none() {
+    /// Those of the bar below line 20, from the left, by the middle of each.
+    fn buttons(lapce: &mut Lapce) -> Vec<(f64, f64)> {
+        let (_, above) = point_of(lapce, 20);
+        let outline = lapce.snapshot();
+        let all = nodes(&outline)
+            .filter(|node| node.starts_with("Label value=\"Expand "))
+            .filter_map(bounds)
+            .map(|(x, y, width, height)| (x + width / 2.0, y + height / 2.0));
+        let below: Vec<_> = all.filter(|(_, y)| *y > above).collect();
+        let first = below.first().map(|(_, y)| *y);
+        let is_first = |(_, y): &(f64, f64)| Some(*y) == first;
+        below.into_iter().filter(is_first).collect()
+    }
+    fn to_the_top(lapce: &mut Lapce) {
+        with_first_tab(lapce, |tab| active(tab).scroll_to().set(Some(Vec2::ZERO)));
+        lapce.settle();
+    }
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+    press(&mut lapce, "c");
+    lapce.type_text("one");
+    press(&mut lapce, "Escape");
+    for view in VIEWS.into_iter().filter(|view| *view != DiffView::FullFile) {
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Side::Right, 17);
+        to_the_top(&mut lapce);
+        let closed = buttons(&mut lapce);
+        // The one between is over the line numbers of the new side.
+        for n in [0, 2] {
+            let (x, y) = closed[n];
+            put(&mut lapce, view, Side::Right, 17);
+            press(&mut lapce, "c");
+            to_the_top(&mut lapce);
+            // The line that the bar takes the place of.
+            let mut lines = 18..=33;
+            let line =
+                lines.find(|line| (point_of(&lapce, *line).1 - y).abs() < 1.5);
+            let line = line.expect("a line above the bar");
+            lapce.click_at(x, y);
+            lapce.settle();
+            assert!(!is_open(&lapce), "{view:?}");
+            lapce.click_at(x, y);
+            lapce.settle();
+            let now = buttons(&mut lapce);
+            assert_eq!(now.get(n), Some(&(x, y)), "none came out: {view:?} {n}");
+            let (of, word) = selected(&lapce);
+            assert_eq!(of, format!("a.txt {line}"), "{view:?} {n}");
+            assert!(!word.is_empty(), "{view:?} {n}");
+            pass_time(&mut lapce, 1000);
+        }
+        // By itself a press of a button is one.
+        let (x, y) = buttons(&mut lapce)[1];
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert_ne!(buttons(&mut lapce).get(1), Some(&(x, y)));
+        pass_time(&mut lapce, 1000);
+    }
+}
+
 /// The first press closes the box above, and the second is on the same word.
 pub fn a_double_click_below_an_open_box_selects_its_word() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
