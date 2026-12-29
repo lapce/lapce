@@ -185,7 +185,7 @@ enum Done {
     All,
 }
 
-struct Looker {
+pub(crate) struct Looker {
     workspace: PathBuf,
     bases: HashMap<WorkId, ReviewBase>,
     /// Whether the workspace's own worktree is to be looked at.
@@ -495,7 +495,7 @@ fn short_of(branch: &str) -> &str {
 }
 
 impl Looker {
-    fn new(workspace: &Path) -> Self {
+    pub(crate) fn new(workspace: &Path) -> Self {
         Self {
             workspace: workspace.to_path_buf(),
             bases: HashMap::new(),
@@ -582,15 +582,9 @@ impl Looker {
             if !row.has_commits && !looked.is_some_and(|looked| looked.has_changes) {
                 return None;
             }
+            let stands_on = self.stands_on_of(row);
             let commit = self.commit_of(row).flatten();
             let has_changes = looked.is_some_and(|looked| looked.has_changes);
-            let base = match (row.merged, commit) {
-                // By git the default branch has none of these commits.
-                (Merged::ByContentOf(_), Some(commit)) if self.goes_on(row) => {
-                    ReviewBase::Named(commit.to_string())
-                }
-                _ => row.base.clone(),
-            };
             let lines = match looked {
                 // Its files can have been compared with those of another branch.
                 Some(looked) => {
@@ -612,11 +606,7 @@ impl Looker {
                 worktree: row.worktree.clone(),
                 is_this_windows: row.is_this_windows,
                 title: row.title.clone(),
-                stands_on: StandsOn {
-                    base,
-                    short: row.base_short.clone(),
-                    commit: commit.map(|commit| commit.to_string()),
-                },
+                stands_on,
                 changed: row
                     .time
                     .max(looked.and_then(|looked| looked.newest))
@@ -626,6 +616,84 @@ impl Looker {
             })
         };
         self.rows.iter().filter_map(listed).collect()
+    }
+
+    fn stands_on_of(&self, row: &Row) -> StandsOn {
+        let commit = self.commit_of(row).flatten();
+        let base = match (row.merged, commit) {
+            // By git the default branch has none of these commits.
+            (Merged::ByContentOf(_), Some(commit)) if self.goes_on(row) => {
+                ReviewBase::Named(commit.to_string())
+            }
+            _ => row.base.clone(),
+        };
+        StandsOn {
+            base,
+            short: row.base_short.clone(),
+            commit: commit.map(|commit| commit.to_string()),
+        }
+    }
+
+    /// What the workspace's own work stands on, as its entry has it, by what is found so far of what
+    /// the default branch has.
+    pub(crate) fn stands_on(&mut self) -> Result<Option<StandsOn>> {
+        self.look_at_branches()?;
+        let files = WorkspaceRepository::of(&self.workspace)?;
+        if self.is_to_arrange {
+            self.arrange_again(&files.repo);
+        }
+        let Some(n) = self.own_row() else {
+            return Ok(None);
+        };
+        if self.commit_of(&self.rows[n]).is_none() {
+            self.find_begun(&files.repo);
+        }
+        // What is merged is open work again with changes.
+        if self.is_in_default(&self.rows[n]) {
+            self.look_at_worktree(n);
+        }
+        Ok(Some(self.stands_on_of(&self.rows[n])))
+    }
+
+    /// Finds out whether the default branch has the changes of the workspace's own work, or of what
+    /// that stands on. The first time reads many commits. Whether it stands on something else now.
+    pub(crate) fn settle(&mut self) -> Result<bool> {
+        let before = self.stands_on()?;
+        let files = WorkspaceRepository::of(&self.workspace)?;
+        while let Some(n) = self.own_row() {
+            let lower = self.rows.iter().position(|row| match &row.id {
+                WorkId::Branch(name) => {
+                    self.rows[n].base == ReviewBase::Named(name.clone())
+                }
+                WorkId::Worktree(_) => false,
+            });
+            let unknown = [Some(n), lower].into_iter().flatten().find_map(|n| {
+                let row = &self.rows[n];
+                let (Merged::ByContentOf(tip), Some(head)) = (row.merged, row.head)
+                else {
+                    return None;
+                };
+                let is_known = self.is_in_by_content.contains_key(&(head, tip));
+                (!is_known).then_some((head, tip))
+            });
+            let Some((head, tip)) = unknown else {
+                break;
+            };
+            self.find_in_default(&files.repo, head, tip);
+            if self.is_to_arrange {
+                self.arrange_again(&files.repo);
+            }
+        }
+        Ok(self.stands_on()? != before)
+    }
+
+    fn own_row(&self) -> Option<usize> {
+        let mut trees = self.refs.iter().flat_map(|refs| &refs.worktrees);
+        let tree = trees.find(|tree| tree.is_this_windows)?;
+        let at = |of: &dyn Fn(&Row) -> bool| self.rows.iter().position(of);
+        let is_in_it = |row: &Row| row.worktree.as_ref() == Some(&tree.folder);
+        // Of two on one branch one alone has an entry.
+        at(&is_in_it).or_else(|| at(&|row| row.name == tree.name))
     }
 
     /// Whether the default branch has all that `row` has committed.
@@ -1155,15 +1223,7 @@ impl Looker {
         if let Some(row) = self.rows.iter().find(is_new)
             && let (Merged::ByContentOf(tip), Some(head)) = (row.merged, row.head)
         {
-            let is_in = self
-                .is_in_by_content(&files.repo, head, tip)
-                .unwrap_or_else(|err| {
-                    tracing::debug!("{head}: {err}");
-                    false
-                });
-            self.is_in_by_content.insert((head, tip), is_in);
-            // What stood on it stands on the default branch now.
-            self.is_to_arrange |= is_in;
+            self.find_in_default(&files.repo, head, tip);
             return Done::Some;
         }
         if self.is_to_arrange {
@@ -1172,6 +1232,19 @@ impl Looker {
         }
         self.forget();
         Done::All
+    }
+
+    /// Finds out whether the default branch at `tip` has all that `head` changes.
+    fn find_in_default(&mut self, repo: &Repository, head: Oid, tip: Oid) {
+        let is_in = self
+            .is_in_by_content(repo, head, tip)
+            .unwrap_or_else(|err| {
+                tracing::debug!("{head}: {err}");
+                false
+            });
+        self.is_in_by_content.insert((head, tip), is_in);
+        // What stood on it stands on the default branch now.
+        self.is_to_arrange |= is_in;
     }
 
     /// Lets go of what is of commits that no row is at any more.
@@ -1434,7 +1507,7 @@ fn is_in_no_branch(repo: &Repository, commit: Oid) -> Result<bool, git2::Error> 
 }
 
 /// The full name of what a person chose, or that name if it has none, and its commit.
-fn commit_named(repo: &Repository, name: &str) -> Option<(String, Oid)> {
+pub(crate) fn commit_named(repo: &Repository, name: &str) -> Option<(String, Oid)> {
     let commit = repo.revparse_single(name).ok()?.peel_to_commit().ok()?;
     let full = repo.resolve_reference_from_short_name(name).ok();
     let full = full.and_then(|full| full.name().ok().map(str::to_string));
@@ -1529,11 +1602,16 @@ mod tests {
     use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
-        source_control::{ListedWork, ReviewBase, ReviewError, WorkId, WorkName},
+        source_control::{
+            ChangedLines, ListedWork, ReviewBase, ReviewError, WorkId, WorkName,
+        },
     };
 
     use super::{Done, Looker, TellsAllWork};
-    use crate::piece_of_work::tests::{Repo, assert_is_as_before, contents};
+    use crate::{
+        piece_of_work::tests::{Repo, assert_is_as_before, contents},
+        review::settled,
+    };
 
     impl Looker {
         fn see_all(&mut self) {
@@ -1554,6 +1632,11 @@ mod tests {
         let list = looker.list();
         looker.see_all();
         assert_eq!(looker.list(), list, "the second time");
+        for work in &list {
+            if let Some(tree) = &work.worktree {
+                assert_reviewed_as(tree, work);
+            }
+        }
         assert_is_as_before(&before, &git);
         let count = list.len();
         let by_name: BTreeMap<_, _> = list
@@ -1562,6 +1645,24 @@ mod tests {
             .collect();
         assert_eq!(by_name.len(), count, "one entry for each");
         by_name
+    }
+
+    /// A review by a window on the worktree `tree` counts what the entry counts.
+    #[track_caller]
+    fn assert_reviewed_as(tree: &Path, work: &ListedWork) {
+        let review = settled(tree);
+        let name = &work.short;
+        assert_eq!(review.commit, work.stands_on.commit, "{name}");
+        assert_eq!(review.base, work.stands_on.short, "{name}");
+        let mut lines = ChangedLines {
+            added: 0,
+            removed: 0,
+        };
+        for of in review.files.iter().filter_map(|file| file.lines) {
+            lines.added += of.added;
+            lines.removed += of.removed;
+        }
+        assert_eq!(Some(lines), work.lines, "{name}");
     }
 
     /// Windows has more than one path for a folder.

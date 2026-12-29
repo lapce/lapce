@@ -30,7 +30,10 @@ use crate::dispatch::{
     COMPARED_AT_MOST, WorkspaceRepository, git_message, has_no_head, id_in_version,
     index_entry, is_taken_as_unchanged,
 };
-use crate::piece_of_work::piece_of_work;
+use crate::{
+    all_work::{Looker, commit_named, fork_point},
+    piece_of_work::piece_of_work,
+};
 
 /// The lines of a file with more bytes than this on a side are not counted.
 pub(crate) const LARGEST_COUNTED: i64 = 2_000_000;
@@ -63,13 +66,18 @@ struct Wanted {
 /// The files that have comments, each with the id of its text on disk.
 type Texts = Vec<(String, Option<String>)>;
 
+/// An answer, for which time the app had asked.
+type Told = Option<(u64, Result<Review, ReviewError>, Texts)>;
+
 #[derive(Default)]
 struct Work {
     /// What the app was told last, for which time it had asked.
-    told: Option<(u64, Result<Review, ReviewError>, Texts)>,
+    told: Told,
     told_work: Option<(u64, Option<PieceOfWork>)>,
     ids: Ids,
     partings: Partings,
+    /// Finds what the work stands on.
+    looker: Option<Looker>,
     seen: Seen,
     #[cfg(test)]
     runs: usize,
@@ -135,23 +143,48 @@ impl Reviews {
         let texts = texts_of(&root, wanted.commented, &mut work.ids);
         work.ids.end();
         let told = Some((wanted.times, review, texts));
-        if work.told == told {
+        if work.told != told
+            && !self.tell(wanted.times, base.clone(), &told, core_rpc)
+        {
             return;
         }
+        work.told = told;
+        // It is told before, as this can take a while the first time.
+        if base == ReviewBase::Automatic
+            && let Some(looker) = &mut work.looker
+        {
+            match looker.settle() {
+                Ok(true) => {
+                    drop(work);
+                    self.look(workspace, core_rpc);
+                }
+                Ok(false) => {}
+                Err(err) => tracing::error!("{err:?}"),
+            }
+        }
+    }
+
+    /// Whether the app still wants what it had asked for as the one of these `times`.
+    fn tell(
+        &self,
+        times: u64,
+        base: ReviewBase,
+        told: &Told,
+        core_rpc: &CoreRpcHandler,
+    ) -> bool {
         // Held until it is told, so that nothing comes for a base the app has left.
         let now = self.wanted.lock();
-        if now.times != wanted.times {
-            return;
+        if now.times != times {
+            return false;
         }
-        if let Some((_, review, texts)) = &told {
+        if let Some((_, review, texts)) = told {
             core_rpc.notification(CoreNotification::Review {
                 base,
                 review: review.clone(),
                 texts: texts.clone(),
             });
         }
-        drop(now);
-        work.told = told;
+        true
     }
 }
 
@@ -366,8 +399,23 @@ fn review(
             told(err)
         }
     })?;
-    let found = find_base(&files.repo, base, &mut work.partings)
-        .map_err(|err| told(err.into()))?;
+    let found = match base {
+        ReviewBase::Named(name) => find_named(&files.repo, name, &mut work.partings),
+        ReviewBase::Automatic => {
+            let looker = work.looker.get_or_insert_with(|| Looker::new(workspace));
+            let found = looker.stands_on();
+            found.map(|on| {
+                let on = on.ok_or_else(|| "HEAD".to_string())?;
+                let commit = on.commit.map(|commit| Oid::from_str(&commit));
+                Ok(Found {
+                    name: on.short,
+                    commit: commit.transpose().map_err(|err| err.to_string())?,
+                    is_related: true,
+                })
+            })
+        }
+    };
+    let found = found.map_err(told)?;
     let Found {
         name,
         commit,
@@ -382,21 +430,13 @@ fn review(
     })
 }
 
-/// Where HEAD parts from other commits, by HEAD and the other. This holds for as long as the two
-/// are what they are.
+/// Where the work of HEAD began, by HEAD and the other branch with its last commit. This holds for as
+/// long as these are what they are.
 #[derive(Default)]
 struct Partings {
-    known: HashMap<(Oid, Oid), Option<Parting>>,
+    known: HashMap<(Oid, String, Oid), Option<Oid>>,
     #[cfg(test)]
     found: usize,
-}
-
-#[derive(Clone, Copy)]
-struct Parting {
-    /// A last commit that both have.
-    commit: Oid,
-    /// How many commits HEAD has and the other lacks.
-    lacks: usize,
 }
 
 struct Found {
@@ -405,12 +445,12 @@ struct Found {
     is_related: bool,
 }
 
-/// What `base` comes to, or its name if git does not know that.
-fn find_base(
+/// What the branch `name` comes to, or that name if git does not know it.
+fn find_named(
     repo: &Repository,
-    base: &ReviewBase,
+    name: &str,
     partings: &mut Partings,
-) -> Result<Result<Found, String>, git2::Error> {
+) -> Result<Result<Found, String>> {
     let head = match repo.head() {
         Ok(head) => Some(head.peel_to_commit()?.id()),
         Err(err)
@@ -421,82 +461,35 @@ fn find_base(
         {
             None
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(err.into()),
     };
-    let before = std::mem::take(&mut partings.known);
-    let mut part_from = |tip: Oid| {
-        let Some(head) = head else {
-            return Ok(None);
-        };
-        let parting = match before.get(&(head, tip)) {
-            Some(parting) => *parting,
-            None => {
-                #[cfg(test)]
-                {
-                    partings.found += 1;
-                }
-                parting(repo, head, tip)?
-            }
-        };
-        partings.known.insert((head, tip), parting);
-        Ok::<_, git2::Error>(parting)
-    };
-    let of_head = |name: &str| Found {
+    let found = |commit: Option<Oid>, is_related| Found {
         name: name.to_string(),
-        commit: head,
-        is_related: true,
-    };
-
-    let ReviewBase::Named(name) = base else {
-        let mut nearest: Option<(String, Parting)> = None;
-        for (name, tip) in default_branches(repo)? {
-            let Some(parting) = part_from(tip)? else {
-                continue;
-            };
-            let is_nearer = nearest
-                .as_ref()
-                .is_none_or(|(_, nearest)| parting.lacks < nearest.lacks);
-            if is_nearer {
-                nearest = Some((name, parting));
-            }
-        }
-        return Ok(Ok(match nearest {
-            Some((name, parting)) => Found {
-                name,
-                commit: Some(parting.commit),
-                is_related: true,
-            },
-            None => of_head("HEAD"),
-        }));
+        commit,
+        is_related,
     };
     if head.is_none() && name == "HEAD" {
-        return Ok(Ok(of_head(name)));
+        return Ok(Ok(found(None, true)));
     }
-    let tip = repo
-        .revparse_single(name)
-        .and_then(|object| object.peel_to_commit());
-    match tip {
-        Ok(tip) => {
-            let parting = part_from(tip.id())?;
-            Ok(Ok(Found {
-                name: name.clone(),
-                commit: Some(parting.map_or(tip.id(), |parting| parting.commit)),
-                is_related: parting.is_some(),
-            }))
+    let Some((full, tip)) = commit_named(repo, name) else {
+        return Ok(Err(name.to_string()));
+    };
+    let Some(head) = head else {
+        return Ok(Ok(found(Some(tip), false)));
+    };
+    let key = (head, full, tip);
+    let parting = match partings.known.get(&key) {
+        Some(parting) => *parting,
+        None => {
+            #[cfg(test)]
+            {
+                partings.found += 1;
+            }
+            fork_point(repo, head, &key.1, tip)?
         }
-        Err(err)
-            if matches!(
-                err.code(),
-                ErrorCode::NotFound
-                    | ErrorCode::InvalidSpec
-                    | ErrorCode::Ambiguous
-                    | ErrorCode::Peel
-            ) =>
-        {
-            Ok(Err(name.clone()))
-        }
-        Err(err) => Err(err),
-    }
+    };
+    partings.known = HashMap::from([(key, parting)]);
+    Ok(Ok(found(Some(parting.unwrap_or(tip)), parting.is_some())))
 }
 
 /// The local branches, those of the remotes, and the tags. A remote's HEAD is but another name of
@@ -539,37 +532,6 @@ pub(crate) fn references(workspace: &Path) -> Result<Vec<Reference>> {
 pub(crate) fn is_no_repository(err: &anyhow::Error) -> bool {
     let git = err.downcast_ref::<git2::Error>();
     git.is_some_and(|err| err.code() == ErrorCode::NotFound)
-}
-
-/// None for two that have no commit in common.
-fn parting(
-    repo: &Repository,
-    head: Oid,
-    tip: Oid,
-) -> Result<Option<Parting>, git2::Error> {
-    match repo.merge_base(head, tip) {
-        Ok(commit) => Ok(Some(Parting {
-            commit,
-            lacks: repo.graph_ahead_behind(head, tip)?.0,
-        })),
-        Err(err) if err.code() == ErrorCode::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-/// The branches that can be the default one, but for the one that is checked out, each with its last
-/// commit.
-fn default_branches(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error> {
-    let checked_out = repo
-        .find_reference("HEAD")
-        .ok()
-        .and_then(|head| Some(head.symbolic_target().ok()??.to_string()));
-    let mut found = all_default_branches(repo)?;
-    found.retain(|(name, ..)| checked_out.as_ref() != Some(name));
-    Ok(found
-        .into_iter()
-        .map(|(_, short, tip)| (short, tip))
-        .collect())
 }
 
 /// The branches that can be the default one: those that the remotes say are theirs, and those with a
@@ -1583,6 +1545,18 @@ fn index_of_the_disk(
         }
     }
     Ok((index, has_kept))
+}
+
+/// The review of a workspace by what it stands on, once all of that is found out.
+#[cfg(test)]
+pub(crate) fn settled(workspace: &Path) -> Review {
+    let mut work = Work::default();
+    let automatic = ReviewBase::Automatic;
+    let first = review(workspace, &automatic, &mut work).unwrap();
+    let has_changed = work.looker.as_mut().unwrap().settle().unwrap();
+    let last = review(workspace, &automatic, &mut work).unwrap();
+    assert!(has_changed || first == last, "{first:?} {last:?}");
+    last
 }
 
 #[cfg(test)]
@@ -2782,7 +2756,8 @@ mod tests {
         repo.commit("work");
         assert_automatic(&mut repo, "origin/main", "work~1", "main is stale");
         repo.git(&["checkout", "-q", "--detach"]);
-        assert_automatic(&mut repo, "origin/main", "work~1", "detached");
+        assert_automatic(&mut repo, "work", "work", "detached at a branch");
+        repo.git(&["checkout", "-q", "work"]);
         repo.git(&["branch", "-f", "main", "HEAD~1"]);
         assert_automatic(&mut repo, "origin/main", "work~1", "a tie");
         repo.commit("more");
