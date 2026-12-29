@@ -7,7 +7,7 @@ pub mod wasi;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -236,6 +236,9 @@ pub struct PluginCatalogRpcHandler {
     plugin_tx: Sender<PluginCatalogRpc>,
     plugin_rx: Arc<Mutex<Option<Receiver<PluginCatalogRpc>>>>,
     given: Arc<Mutex<Given>>,
+    /// The open files that no server or plugin hears of, as those of another worktree: they would
+    /// answer for the window's own copy.
+    kept_away: Arc<Mutex<HashSet<PathBuf>>>,
     #[allow(dead_code)]
     id: Arc<AtomicU64>,
     #[allow(dead_code, clippy::type_complexity)]
@@ -249,6 +252,7 @@ impl PluginCatalogRpcHandler {
             given: Arc::new(Mutex::new(Given::new(core_rpc.clone()))),
             core_rpc,
             proxy_rpc,
+            kept_away: Default::default(),
             plugin_tx,
             plugin_rx: Arc::new(Mutex::new(Some(plugin_rx))),
             id: Arc::new(AtomicU64::new(0)),
@@ -404,6 +408,19 @@ impl PluginCatalogRpcHandler {
         }
     }
 
+    /// Keeps the file at `path` from the servers and plugins, or lets them have it.
+    pub fn keep_away(&self, path: &Path, is_kept: bool) {
+        let mut kept = self.kept_away.lock();
+        match is_kept {
+            true => kept.insert(path.to_path_buf()),
+            false => kept.remove(path),
+        };
+    }
+
+    fn is_kept_away(&self, path: &Path) -> bool {
+        self.kept_away.lock().contains(path)
+    }
+
     fn send_request_to_all_plugins<P, Resp>(
         &self,
         method: &'static str,
@@ -468,6 +485,13 @@ impl PluginCatalogRpcHandler {
         check: bool,
         f: impl FnOnce(PluginId, Result<Value, RpcError>) + Send + DynClone + 'static,
     ) {
+        if path.as_deref().is_some_and(|path| self.is_kept_away(path)) {
+            if let Some(request_sent) = request_sent {
+                request_sent.fetch_add(1, Ordering::Release);
+            }
+            let message = "the file is of another worktree".to_string();
+            return f(PluginId(0), Err(RpcError { code: 0, message }));
+        }
         let params = serde_json::to_value(params).unwrap();
         let rpc = PluginCatalogRpc::ServerRequest {
             plugin_id,
@@ -494,6 +518,9 @@ impl PluginCatalogRpcHandler {
         path: Option<PathBuf>,
         check: bool,
     ) {
+        if path.as_deref().is_some_and(|path| self.is_kept_away(path)) {
+            return;
+        }
         let params = serde_json::to_value(params).unwrap();
         let rpc = PluginCatalogRpc::ServerNotification {
             plugin_id,
@@ -528,6 +555,9 @@ impl PluginCatalogRpcHandler {
     }
 
     pub fn did_save_text_document(&self, path: &Path, text: Rope) {
+        if self.is_kept_away(path) {
+            return;
+        }
         let text_document =
             TextDocumentIdentifier::new(Url::from_file_path(path).unwrap());
         let language_id = language_id_from_path(path).unwrap_or("").to_string();
@@ -551,6 +581,9 @@ impl PluginCatalogRpcHandler {
         text: Rope,
         new_text: Rope,
     ) {
+        if self.is_kept_away(path) {
+            return;
+        }
         let document = VersionedTextDocumentIdentifier::new(
             Url::from_file_path(path).unwrap(),
             rev as i32,
@@ -992,7 +1025,8 @@ impl PluginCatalogRpcHandler {
             work_done_progress_params: WorkDoneProgressParams::default(),
             partial_result_params: PartialResultParams::default(),
         };
-        self.send_request_to_all_plugins(method, params, None, None, cb);
+        let path = Some(path.to_path_buf());
+        self.send_request_to_all_plugins(method, params, None, path, cb);
     }
 
     pub fn get_document_formatting(
@@ -1331,6 +1365,9 @@ impl PluginCatalogRpcHandler {
         version: i32,
         text: String,
     ) {
+        if self.is_kept_away(path) {
+            return;
+        }
         match Url::from_file_path(path) {
             Ok(path) => {
                 if let Err(err) =
@@ -1353,6 +1390,9 @@ impl PluginCatalogRpcHandler {
     }
 
     pub fn did_close_document(&self, path: &Path, language_id: String) {
+        if self.is_kept_away(path) {
+            return;
+        }
         let Ok(uri) = Url::from_file_path(path) else {
             tracing::error!("Failed to parse URL from file path: {path:?}");
             return;

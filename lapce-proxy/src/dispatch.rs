@@ -49,6 +49,7 @@ use parking_lot::Mutex;
 use crate::{
     buffer::{Buffer, Saved, get_mod_time},
     disk,
+    other_work::{OtherWorks, OtherWorktree, other_worktree},
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
     review::{self, Reviews, review_texts},
@@ -59,6 +60,8 @@ use crate::{
 const OPEN_FILE_EVENT_TOKEN: WatchToken = WatchToken(1);
 const WORKSPACE_EVENT_TOKEN: WatchToken = WatchToken(2);
 const GIT_EVENT_TOKEN: WatchToken = WatchToken(3);
+/// Of the folder that git keeps for another worktree with an open file.
+const OTHER_WORK_EVENT_TOKEN: WatchToken = WatchToken(4);
 
 pub struct Dispatcher {
     workspace: Option<PathBuf>,
@@ -76,6 +79,7 @@ pub struct Dispatcher {
     /// The state of git that the app was told last.
     last_diff: Arc<Mutex<DiffInfo>>,
     reviews: Arc<Reviews>,
+    other_works: Arc<OtherWorks>,
     window_id: usize,
     tab_id: usize,
 }
@@ -101,6 +105,7 @@ impl ProxyHandler for Dispatcher {
                     self.proxy_rpc.clone(),
                     self.last_diff.clone(),
                     self.reviews.clone(),
+                    self.other_works.clone(),
                 ));
                 self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -1430,6 +1435,7 @@ impl Dispatcher {
             file_watcher,
             last_diff: Default::default(),
             reviews: Default::default(),
+            other_works: Default::default(),
             window_id: 1,
             tab_id: 1,
         }
@@ -1523,7 +1529,16 @@ impl Dispatcher {
         }
     }
 
-    fn tell_opened(&self, buffer: &Buffer) {
+    fn tell_opened(&mut self, buffer: &Buffer) {
+        let workspace = self.workspace.as_deref();
+        let other = workspace.and_then(|of| other_worktree(of, &buffer.path));
+        self.catalog_rpc.keep_away(&buffer.path, other.is_some());
+        if let Some(OtherWorktree { root, git_folder }) = other
+            && self.other_works.add(&root, &self.core_rpc)
+        {
+            self.file_watcher
+                .watch(&git_folder, false, OTHER_WORK_EVENT_TOKEN);
+        }
         self.catalog_rpc.did_open_document(
             &buffer.path,
             buffer.language_id.to_string(),
@@ -1682,6 +1697,8 @@ fn not_open(path: &Path) -> RpcError {
 enum Change {
     /// What git says can be another.
     Git,
+    /// Another worktree can be at other work.
+    OtherWork,
     /// The explorer has to read its folders again.
     Explorer,
     /// The copy that a save makes and removes, and whether it has just been made. The explorer
@@ -1702,6 +1719,7 @@ struct FileWatchNotifier {
     copies_that_stay: Arc<Mutex<HashSet<PathBuf>>>,
     last_diff: Arc<Mutex<DiffInfo>>,
     reviews: Arc<Reviews>,
+    other_works: Arc<OtherWorks>,
 }
 
 impl Notify for FileWatchNotifier {
@@ -1717,6 +1735,7 @@ impl FileWatchNotifier {
         proxy_rpc: ProxyRpcHandler,
         last_diff: Arc<Mutex<DiffInfo>>,
         reviews: Arc<Reviews>,
+        other_works: Arc<OtherWorks>,
     ) -> Self {
         let found = workspace
             .as_deref()
@@ -1738,6 +1757,7 @@ impl FileWatchNotifier {
             copies_that_stay: Default::default(),
             last_diff,
             reviews,
+            other_works,
         }
     }
 
@@ -1749,6 +1769,11 @@ impl FileWatchNotifier {
                 GIT_EVENT_TOKEN => {
                     if self.is_news_of_git(&event) {
                         self.tell_soon(vec![Change::Git]);
+                    }
+                }
+                OTHER_WORK_EVENT_TOKEN => {
+                    if event.paths.iter().any(|path| is_news_of_work(path)) {
+                        self.tell_soon(vec![Change::OtherWork]);
                     }
                 }
                 _ => {}
@@ -1862,6 +1887,7 @@ impl FileWatchNotifier {
         let core_rpc = self.core_rpc.clone();
         let last_diff = self.last_diff.clone();
         let reviews = self.reviews.clone();
+        let other_works = self.other_works.clone();
         let copies_that_stay = self.copies_that_stay.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
@@ -1871,11 +1897,13 @@ impl FileWatchNotifier {
             }
 
             let mut git_change = false;
+            let mut work_change = false;
             let mut explorer_change = false;
             let mut copies = HashMap::new();
             for change in receiver {
                 match change {
                     Change::Git => git_change = true,
+                    Change::OtherWork => work_change = true,
                     Change::Explorer => explorer_change = true,
                     Change::Copy(path, is_made) => {
                         copies.entry(path).or_insert(is_made);
@@ -1896,6 +1924,9 @@ impl FileWatchNotifier {
             drop(stay);
             if explorer_change {
                 core_rpc.workspace_file_change();
+            }
+            if git_change || work_change {
+                other_works.look(&core_rpc);
             }
             if git_change {
                 report_git_changes(&workspace, &core_rpc, &last_diff);
@@ -1925,6 +1956,15 @@ fn without_links(path: &Path) -> PathBuf {
             Some(above.join(rest).components().collect())
         })
         .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Whether a worktree can be at another branch once `path`, right in its folder, is another. The index
+/// is written far more often.
+fn is_news_of_work(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    ["HEAD", "rebase-merge", "rebase-apply"]
+        .iter()
+        .any(|of| name == *of)
 }
 
 /// Whether git can say something else once `path` in its folder is another: not for its objects,
@@ -3291,6 +3331,7 @@ mod tests {
                 Some(folder.path().to_path_buf()),
                 core_rpc.clone(),
                 ProxyRpcHandler::new(),
+                Default::default(),
                 Default::default(),
                 Default::default(),
             );
@@ -5012,6 +5053,7 @@ mod tests {
                     ProxyRpcHandler::new(),
                     Default::default(),
                     Default::default(),
+                    Default::default(),
                 );
                 let kind = notify::EventKind::Modify(notify::event::ModifyKind::Any);
                 let mut event = notify::Event::new(kind);
@@ -5067,6 +5109,7 @@ mod tests {
             ProxyRpcHandler::new(),
             last_diff.clone(),
             Default::default(),
+            Default::default(),
         ));
         watch_workspace(&mut watcher, folder);
         let looked_within = |time| {
@@ -5110,6 +5153,7 @@ mod tests {
             ProxyRpcHandler::new(),
             Default::default(),
             reviews.clone(),
+            Default::default(),
         ));
         watch_workspace(&mut watcher, &folder);
         reviews.want(Some(ReviewBase::Automatic));
@@ -5200,6 +5244,7 @@ mod tests {
                     ProxyRpcHandler::new(),
                     Default::default(),
                     Default::default(),
+                    Default::default(),
                 );
                 let event = Event::new(kind).add_path(path.to_path_buf());
                 notifier.notify(vec![(token, event)]);
@@ -5260,6 +5305,7 @@ mod tests {
             Some(folder.path().to_path_buf()),
             core_rpc.clone(),
             ProxyRpcHandler::new(),
+            Default::default(),
             Default::default(),
             Default::default(),
         );

@@ -155,7 +155,7 @@ impl Reviews {
     }
 }
 
-fn seconds_since_1970() -> i64 {
+pub(crate) fn seconds_since_1970() -> i64 {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs() as i64)
 }

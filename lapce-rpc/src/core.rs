@@ -128,6 +128,16 @@ pub enum CoreNotification {
         /// The clock of the repository's machine, in seconds since 1970.
         now: i64,
     },
+    /// The work of another worktree of the window's repository that has an open file, told before
+    /// that file is given.
+    OtherWork {
+        /// Its folder, which begins the paths of its open files.
+        root: PathBuf,
+        /// None where it cannot be read.
+        work: Option<PieceOfWork>,
+        /// The clock of the repository's machine, in seconds since 1970.
+        now: i64,
+    },
     UpdateTerminal {
         term_id: TermId,
         content: Vec<u8>,

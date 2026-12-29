@@ -606,6 +606,12 @@ impl PluginCatalog {
                         for item in items {
                             let language_id = Some(item.language_id.clone());
                             let path = item.uri.to_file_path().ok();
+                            let kept = path.as_deref();
+                            if kept
+                                .is_some_and(|of| self.plugin_rpc.is_kept_away(of))
+                            {
+                                continue;
+                            }
                             plugin.server_notification(
                                 DidOpenTextDocument::METHOD,
                                 DidOpenTextDocumentParams {
@@ -966,18 +972,20 @@ mod tests {
 
     use jsonrpc_lite::JsonRpc;
 
+    use floem_rope::{Rope, RopeDelta};
     use lapce_core::directory::Directory;
     use lapce_rpc::{
         buffer::BufferId,
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
+        disk::Overwrite,
         plugin::{VoltActivation, VoltMetadata},
-        proxy::{ProxyResponse, ProxyRpcHandler},
+        proxy::{ProxyNotification, ProxyRequest, ProxyResponse, ProxyRpcHandler},
     };
     use lsp_types::request::{Request, Shutdown};
 
     use super::{FetchedVolt, PluginCatalog};
     use crate::{
-        dispatch::Dispatcher,
+        dispatch::{Dispatcher, git_without_upkeep, leave_out_settings_of_the_user},
         plugin::{
             PluginCatalogNotification, PluginCatalogRpcHandler, PluginId,
             install_theme,
@@ -1687,6 +1695,7 @@ while read -r header; do
   length=$(printf %s "$header" | tr -dc 0-9)
   read -r blank
   message=$(dd bs=1 count="$length" 2> /dev/null)
+  echo "$message" >> "$file.heard"
   method=$(printf %s "$message" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   if [ "$method" = "$(cat "$(dirname "$0")/dies-at" 2> /dev/null)" ]; then
     exit 1
@@ -1705,7 +1714,8 @@ while read -r header; do
     printf 'Content-Length: %s\r\n\r\n%s' "${#answer}" "$answer"
     exit 1
   fi
-  result='{"capabilities":{"hoverProvider":true},"contents":"from the server"}'
+  more=$(cat "$(dirname "$0")/capabilities" 2> /dev/null)
+  result="{\"capabilities\":{\"hoverProvider\":true$more},\"contents\":\"from the server\"}"
   answer="{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
   printf 'Content-Length: %s\r\n\r\n%s' "${#answer}" "$answer"
   if [ "$method" = "$(cat "$(dirname "$0")/dies-after" 2> /dev/null)" ]; then
@@ -1839,6 +1849,152 @@ done
         proxy.proxy.disable_volt(proxy.volt.info());
         assert!(hover().is_err(), "nothing is there to answer");
         proxy.wait_until("both are ended", || proxy.running().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn servers_hear_nothing_of_a_file_in_another_worktree() {
+        if !is_alone(
+            "plugin::catalog::tests::servers_hear_nothing_of_a_file_in_another_worktree",
+        ) {
+            return;
+        }
+        leave_out_settings_of_the_user();
+        let proxy = starting_two_servers(true, "", |folder| {
+            let more = r#","definitionProvider":true,"documentHighlightProvider":true,"textDocumentSync":{"openClose":true,"change":1,"save":true}"#;
+            fs::write(folder.join("capabilities"), more).unwrap();
+        });
+        assert_eq!(proxy.told(), "started");
+        let own = proxy.file.parent().unwrap().to_path_buf();
+        let git = |args: &str| {
+            let mut git = git_without_upkeep();
+            git.args(["-c", "user.name=Fixture"])
+                .args(["-c", "user.email=fixture@example.invalid"])
+                .args(args.split(' '))
+                .current_dir(&own);
+            assert!(git.output().unwrap().status.success(), "git {args}");
+        };
+        git("init -q -b main");
+        git("add a.rs");
+        git("commit -q -m first");
+        // One beside the window's folder and one in it, where agents have theirs.
+        git("worktree add -q ../low -b low");
+        git("worktree add -q .worktrees/high -b high");
+        let folder = proxy.volt.dir.as_ref().unwrap();
+        let heard = |name: &str| {
+            let heard = folder.join(format!("{name}.heard"));
+            fs::read_to_string(heard).unwrap_or_default()
+        };
+        let ask = |request| {
+            let (sender, answers) = std::sync::mpsc::channel();
+            proxy.proxy.request_async(request, move |answer| {
+                sender.send(answer).unwrap();
+            });
+            let answer = answers.recv_timeout(Duration::from_secs(20));
+            answer.expect("an answer")
+        };
+        let use_file = |path: &Path| {
+            let position = lsp_types::Position::new(0, 0);
+            let path = path.to_path_buf();
+            let buffer_id = BufferId::next();
+            ask(ProxyRequest::NewBuffer {
+                buffer_id,
+                path: path.clone(),
+            })
+            .unwrap();
+            let len = fs::read_to_string(&path).unwrap().len();
+            let delta = RopeDelta::simple_edit(0..0, Rope::from("// "), len);
+            proxy.proxy.notification(ProxyNotification::Update {
+                path: path.clone(),
+                delta,
+                rev: 1,
+            });
+            ask(ProxyRequest::Save {
+                rev: 1,
+                path: path.clone(),
+                create_parents: false,
+                autosave: false,
+                over: Overwrite::Nothing,
+            })
+            .unwrap();
+            let definition = ask(ProxyRequest::GetDefinition {
+                request_id: 1,
+                path: path.clone(),
+                position,
+            });
+            let highlights = ask(ProxyRequest::GetDocumentHighlights {
+                path: path.clone(),
+                position,
+            });
+            let hover = ask(ProxyRequest::GetHover {
+                request_id: 1,
+                path,
+                position,
+            });
+            (hover.is_ok(), definition.is_ok(), highlights.is_ok())
+        };
+        let is_ready = |times: usize| {
+            move || {
+                let is_ready = |name| {
+                    let heard = heard(name);
+                    let asks = heard.matches(r#""initialized""#);
+                    asks.count() == times
+                };
+                ["one", "two"].into_iter().all(is_ready)
+            }
+        };
+        proxy.wait_until("both are initialized", is_ready(1));
+        let others = [
+            own.with_file_name("low/a.rs"),
+            own.join(".worktrees/high/a.rs"),
+        ];
+        let assert_heard = || {
+            for name in ["one", "two"] {
+                let heard = heard(name);
+                for other in ["low/a.rs", "high/a.rs"] {
+                    assert!(!heard.contains(other), "{name}: {heard}");
+                }
+                for method in
+                    ["didOpen", "didChange", "didSave", "hover", "definition"]
+                {
+                    let method = format!(r#""textDocument/{method}""#);
+                    assert!(heard.contains(&method), "{method}: {heard}");
+                }
+            }
+        };
+        for other in &others {
+            assert_eq!(use_file(other), (false, false, false), "{other:?}");
+        }
+        assert!(use_file(&proxy.file).0);
+        assert_heard();
+        // One that starts later is given the files that are open.
+        proxy.proxy.disable_volt(proxy.volt.info());
+        proxy.wait_until("both are ended", || proxy.running().is_empty());
+        proxy.proxy.enable_volt(proxy.volt.info());
+        assert_eq!(proxy.told(), "started");
+        proxy.wait_until("both are initialized", is_ready(2));
+        assert!(proxy.hover().is_ok());
+        assert_heard();
+        // A file goes from one worktree to the other.
+        let moved = own.join("moved.rs");
+        for (from, to) in [(&others[0], &moved), (&proxy.file, &others[0])] {
+            ask(ProxyRequest::RenamePath {
+                from: from.clone(),
+                to: to.clone(),
+            })
+            .unwrap();
+        }
+        let hover = ask(ProxyRequest::GetHover {
+            request_id: 1,
+            path: others[0].clone(),
+            position: lsp_types::Position::new(0, 0),
+        });
+        assert!(hover.is_err(), "it is another worktree's now");
+        proxy.wait_until("the one that came here is heard of", || {
+            let is_heard = |name| heard(name).contains("workspace/moved.rs");
+            ["one", "two"].into_iter().all(is_heard)
+        });
+        assert_heard();
     }
 
     #[cfg(unix)]
