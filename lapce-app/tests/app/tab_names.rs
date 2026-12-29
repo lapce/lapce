@@ -84,8 +84,9 @@ pub fn each_tab_has_the_name_of_its_branch() {
     open(&lapce, local(&other));
     wait_for_names(&mut lapce, "two", &["main", "*work"]);
     let o = lapce.snapshot();
-    let path = other.to_str().unwrap();
-    let has_path = |node: &str| node.starts_with("Tab ") && node.contains(path);
+    // As the outline writes it, with two "\\" for one of Windows.
+    let path = format!("description={:?}", other.display().to_string());
+    let has_path = |node: &str| node.starts_with("Tab ") && node.contains(&path);
     assert!(nodes(&o).any(has_path), "{path}: {o}");
 
     // Of the tab behind too.
