@@ -107,7 +107,7 @@ impl EditorTabInfo {
                     .collect(),
                 layout_rect: Rect::ZERO,
                 window_origin: Point::ZERO,
-                locations: cx.create_rw_signal(im::Vector::new()),
+                locations: data.common.jump_lists.list(cx, im::Vector::new()),
                 current_location: cx.create_rw_signal(0),
             };
             cx.create_rw_signal(editor_tab_data)
