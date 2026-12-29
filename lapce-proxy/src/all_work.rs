@@ -775,11 +775,9 @@ impl Looker {
             self.arrange_again(repo);
         }
         let n = self.own_row()?;
-        // Without a branch, at the last commit of one.
-        let at = self.row_below(n).filter(|lower| {
-            matches!(self.rows[n].id, WorkId::Worktree(_))
-                && self.rows[*lower].head == self.rows[n].head
-        });
+        // Without a commit of its own, at the last one of a branch.
+        let below = self.row_below(n);
+        let at = below.filter(|lower| self.rows[*lower].head == self.rows[n].head);
         if at.is_none() && !self.is_in_default(&self.rows[n]) {
             return Some(self.stands_on_of(&self.rows[n]));
         }
@@ -1256,12 +1254,13 @@ impl Looker {
                 let Some(began) = began(n).filter(|_| is_as_told) else {
                     return !is_above();
                 };
-                let is_first_here =
-                    first.get(&commit).is_some_and(|(_, first)| *first == n);
-                // One without a commit of its own stands on none that has gone on from there.
+                let first = first.get(&commit);
+                let is_first_here = first.is_some_and(|(_, first)| *first == n);
+                // Of two that were made of one that is gone, none has made the commit.
+                let is_made_here = first.is_some_and(|((_, came), _)| !came);
                 !is_first_here
                     && had(&commit, began.with)
-                    && !(tip == Some(commit) && is_above())
+                    && !(tip == Some(commit) && !is_made_here && is_above())
             };
             // The nearest is the one that itself has the most of them, so no commit that another
             // branch was at has to be gone past.
@@ -1876,6 +1875,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use git2::{Repository, StatusOptions};
     use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
@@ -1914,7 +1914,8 @@ mod tests {
         assert_eq!(looker.list(), list, "the second time");
         for work in &list {
             if let Some(tree) = &work.worktree {
-                assert_reviewed_as(tree, work);
+                let work = reviewed_as(tree, &list, work);
+                assert_counts_as(&settled(tree), work, &work.short);
             }
         }
         assert_is_as_before(&before, &git);
@@ -1927,10 +1928,26 @@ mod tests {
         by_name
     }
 
-    /// A review by a window on the worktree `tree` counts what the entry counts.
-    #[track_caller]
-    fn assert_reviewed_as(tree: &Path, work: &ListedWork) {
-        assert_counts_as(&settled(tree), work, &work.short);
+    /// The entry that a review by a window on `tree` counts as: its own, or that of the branch below
+    /// while it has nothing of its own.
+    fn reviewed_as<'a>(
+        tree: &Path,
+        list: &'a [ListedWork],
+        work: &'a ListedWork,
+    ) -> &'a ListedWork {
+        let ReviewBase::Named(lower) = &work.stands_on.base else {
+            return work;
+        };
+        let repo = Repository::open(tree).unwrap();
+        let mut options = StatusOptions::new();
+        options.include_untracked(true);
+        let is_clean = repo.statuses(Some(&mut options)).unwrap().is_empty();
+        let head = repo.head().unwrap().target();
+        if repo.refname_to_id(lower).ok() != head || !is_clean {
+            return work;
+        }
+        let id = WorkId::Branch(lower.clone());
+        list.iter().find(|work| work.id == id).unwrap_or(work)
     }
 
     #[track_caller]
@@ -2376,6 +2393,42 @@ mod tests {
         assert_eq!(of_branch.base, "main");
         repo.git("checkout -q --detach middle");
         assert_eq!(settled(&repo.root), of_branch);
+    }
+
+    /// As one that an agent has just been given.
+    #[test]
+    fn a_branch_without_a_commit_stands_on_what_it_was_made_of() {
+        for count in 1..=3 {
+            let mut repo = Repo::new();
+            repo.git("checkout -q -b low");
+            for n in 0..count {
+                repo.add(&format!("low-{n}"), 1);
+            }
+            repo.git("checkout -q -b high");
+            let low = format!("low on main +{count} -0");
+            assert_eq!(told(&repo), ["high on low +0 -0", &low]);
+            // Without a change it has the work of the lower one.
+            let mut reviewed = Reviewed::new();
+            let review = reviewed.look(&repo);
+            assert_eq!((review.base.as_str(), review.files.len()), ("main", count));
+            repo.write("new", "new\n");
+            let review = reviewed.look(&repo);
+            assert_eq!((review.base.as_str(), review.files.len()), ("low", 1));
+            repo.add("new", 1);
+            let review = reviewed.look(&repo);
+            assert_eq!((review.base.as_str(), review.files.len()), ("low", 1));
+            assert_eq!(told(&repo), ["high on low +1 -0", &low]);
+
+            // Another that is made there stands on the same one.
+            repo.git("branch beside low");
+            repo.git("checkout -q low");
+            let list = told(&repo);
+            assert!(
+                list.contains(&"beside on low +0 -0".to_string()),
+                "{list:?}"
+            );
+            assert!(list.contains(&low), "{list:?}");
+        }
     }
 
     #[test]
@@ -2880,6 +2933,7 @@ mod tests {
                 let review = reviewed.look(&repo);
                 if let Some(own) = list.iter().find(|work| work.is_this_windows) {
                     let when = format!("seed {seed}: {done:#?}");
+                    let own = reviewed_as(&repo.root, &list, own);
                     assert_counts_as(review, own, &when);
                 }
             }
