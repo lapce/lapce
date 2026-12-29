@@ -10,6 +10,8 @@
 - A difference is shown side by side, unified in one column, or as the full file with its changes marked, by the switch at the right of its path, "Diff: Side by Side", "Diff: Unified" and "Diff: Full File", or S while review is on. The caret stays on its line. One column is read only and has a button to open the file. A new or a deleted file has one column
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
+- Files of some fifty more languages have their syntax highlighting, indentation and comments by their names, as `.scala`, `.gradle`, `.graphql`, `.f90`, `.nu`, `.typ`, `.gleam`, `.ron`, `.ini`, `Makefile`, `go.mod`, `meson.build` and Git's commit messages. The language had to be picked by hand. `CMakeLists.txt` is no longer plain text
+- `.fs` is F#. It was GLSL, which keeps `.fsh`, `.fshader` and `.frag`
 - Added document highlight for LSPs which support this feature
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
