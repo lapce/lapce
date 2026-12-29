@@ -2630,6 +2630,10 @@ impl EditorData {
                 scroll_offset.x = -TEXT_FROM;
             }
             self.first_line.go_to(scroll_offset.y);
+            // One that is there goes at once, and would come back here at its next change of rows.
+            if self.viewport().get_untracked().is_zero_area() {
+                self.first_line.begin_across(scroll_offset.x);
+            }
             self.editor.scroll_to.set(Some(scroll_offset));
         }
         if let Some(edits) = edits.as_ref() {

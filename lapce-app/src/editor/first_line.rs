@@ -696,6 +696,11 @@ pub fn keep_first_line(editor: RwSignal<EditorData>) {
     first.scrolled_to.set(0.0);
     first.sent_to.set(None);
     first.is_new.set(true);
+    // Till the new one has told, this is where the one before was.
+    let before = editor.with_untracked(EditorData::viewport).get_untracked();
+    if first.across.get().is_none() && !before.is_zero_area() {
+        first.across.set(Some(before.x0));
+    }
     let room = Memo::new(move |_| {
         let viewport = editor.with(EditorData::viewport);
         viewport.with(|viewport| (viewport.width(), viewport.is_zero_area()))

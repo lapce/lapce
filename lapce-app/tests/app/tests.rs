@@ -1152,6 +1152,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_view_scrolled_sideways_stays_there_over_an_edit_above_it", first_line::a_view_scrolled_sideways_stays_there_over_an_edit_above_it),
     Test::headless_only("a_file_closed_behind_another_tab_opens_at_its_start", first_line::a_file_closed_behind_another_tab_opens_at_its_start),
     Test::headless_only("a_file_closed_while_scrolled_sideways_opens_there", first_line::a_file_closed_while_scrolled_sideways_opens_there),
+    Test::headless_only("a_view_far_down_scrolled_sideways_is_split_there", first_line::a_view_far_down_scrolled_sideways_is_split_there),
+    Test::headless_only("a_file_closed_far_down_and_scrolled_sideways_opens_there", first_line::a_file_closed_far_down_and_scrolled_sideways_opens_there),
     Test::headless_only("an_editor_scrolled_sideways_is_split_there", first_line::an_editor_scrolled_sideways_is_split_there),
     Test::headless_only("the_first_line_stays_in_a_view_made_anew_where_lines_wrap", first_line::the_first_line_stays_in_a_view_made_anew_where_lines_wrap),
     Test::headless_only("the_first_line_stays_over_letters_typed_in_view", first_line::the_first_line_stays_over_letters_typed_in_view),

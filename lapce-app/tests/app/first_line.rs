@@ -1065,6 +1065,39 @@ pub fn a_file_closed_while_scrolled_sideways_opens_there() {
     assert_eq!(across(&lapce), before);
 }
 
+/// The first line is far down, where the view goes only once it is laid out.
+pub fn a_view_far_down_scrolled_sideways_is_split_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 1200, 800);
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    let first = top(&lapce);
+    for direction in ["Vertical", "Horizontal"] {
+        lapce.run_command(&format!("Split {direction}"));
+        lapce.settle();
+        let now = across(&lapce);
+        assert!(now.iter().all(|x| *x == before[0]), "{now:?}, {before:?}");
+        assert_eq!(top(&lapce), first, "{direction}");
+    }
+}
+
+pub fn a_file_closed_far_down_and_scrolled_sideways_opens_there() {
+    let mut lapce = start(false);
+    resized_window_layout(&mut lapce, 900, 800);
+    put_caret_into_line(&mut lapce, 40);
+    turn_wheel(&lapce, 600.0, 180.0, -1.0, 0.0);
+    lapce.settle();
+    let before = across(&lapce);
+    assert!(before[0] > 20.0, "{before:?}");
+    let first = top(&lapce);
+    open_again(&mut lapce, false);
+    assert_eq!(top(&lapce), first);
+    assert_eq!(across(&lapce), before);
+}
+
 /// The lines a new view shows can be laid out for the first time while the window is laid out, and
 /// their rows then change what is in view.
 pub fn a_view_at_the_end_of_wrapped_text_is_split() {
