@@ -49,7 +49,16 @@
       <!-- macOS knows no kind for most of these, and takes .ts for a video -->
       <key>CFBundleTypeExtensions</key>
       <array>
+        <string>4th</string>
+        <string>agda</string>
+        <string>astro</string>
+        <string>bass</string>
         <string>bb</string>
+        <string>bbappend</string>
+        <string>bbclass</string>
+        <string>bean</string>
+        <string>beancount</string>
+        <string>bib</string>
         <string>cjs</string>
         <string>clj</string>
         <string>clj_kondo</string>
@@ -66,25 +75,43 @@
         <string>cts</string>
         <string>d</string>
         <string>dart</string>
+        <string>dhall</string>
         <string>di</string>
         <string>dlang</string>
         <string>dockerfile</string>
+        <string>dpr</string>
         <string>edn</string>
         <string>eex</string>
         <string>elm</string>
         <string>erl</string>
         <string>ex</string>
         <string>exs</string>
+        <string>f03</string>
+        <string>f08</string>
         <string>fish</string>
+        <string>forth</string>
         <string>frag</string>
         <string>fsh</string>
         <string>fshader</string>
+        <string>fsi</string>
+        <string>fsx</string>
+        <string>fth</string>
         <string>geom</string>
+        <string>gleam</string>
         <string>glsl</string>
+        <string>gn</string>
+        <string>gni</string>
         <string>go</string>
+        <string>gotmpl</string>
+        <string>gql</string>
+        <string>gradle</string>
+        <string>graphql</string>
+        <string>graphqls</string>
+        <string>groovy</string>
         <string>gs</string>
         <string>gsh</string>
         <string>gshader</string>
+        <string>gv</string>
         <string>ha</string>
         <string>har</string>
         <string>hbs</string>
@@ -93,21 +120,31 @@
         <string>hrl</string>
         <string>hs</string>
         <string>hx</string>
+        <string>ini</string>
         <string>j2</string>
         <string>jinja</string>
         <string>jinja2</string>
         <string>jl</string>
+        <string>json5</string>
+        <string>jsonnet</string>
         <string>jsx</string>
         <string>julia</string>
         <string>just</string>
+        <string>kdl</string>
         <string>kt</string>
         <string>kts</string>
+        <string>ld</string>
+        <string>lds</string>
+        <string>libsonnet</string>
+        <string>lpr</string>
         <string>lua</string>
         <string>mesh</string>
         <string>ml</string>
         <string>mli</string>
         <string>mts</string>
         <string>nix</string>
+        <string>nu</string>
+        <string>odin</string>
         <string>prisma</string>
         <string>ps1</string>
         <string>ps1xml</string>
@@ -119,18 +156,27 @@
         <string>rahit</string>
         <string>rcall</string>
         <string>rchit</string>
+        <string>rcl</string>
+        <string>rego</string>
         <string>rgen</string>
         <string>rint</string>
         <string>rmiss</string>
+        <string>ron</string>
         <string>rs</string>
+        <string>rst</string>
+        <string>sbt</string>
+        <string>scala</string>
         <string>scm</string>
         <string>scss</string>
         <string>sface</string>
+        <string>smithy</string>
         <string>sql</string>
         <string>ss</string>
+        <string>strace</string>
         <string>sv</string>
         <string>svelte</string>
         <string>svh</string>
+        <string>sw</string>
         <string>task</string>
         <string>tcl</string>
         <string>tesc</string>
@@ -140,6 +186,7 @@
         <string>toml</string>
         <string>ts</string>
         <string>tsx</string>
+        <string>typ</string>
         <string>v</string>
         <string>vert</string>
         <string>vh</string>
@@ -149,6 +196,7 @@
         <string>vsh</string>
         <string>vshader</string>
         <string>vue</string>
+        <string>wat</string>
         <string>wgsl</string>
         <string>wit</string>
         <string>zig</string>

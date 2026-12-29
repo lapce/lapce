@@ -13,7 +13,9 @@ use lapce_app::{
     editor::{
         EditorData,
         reading::{block_of, mode_to_read},
+        unified::DiffView,
     },
+    panel::kind::PanelKind,
     review::Step,
     window_tab::{Focus, WindowTabData},
 };
@@ -25,14 +27,18 @@ use lapce_core::{
 };
 
 use crate::{
+    comment_box::{is_open, texts, wait_for_the_work},
     driver::{Fixture, Lapce, find_node, has_node},
+    review_files::{files, turn_off, wait_for_kind, wait_for_the_answer},
     review_on::{
         active, has_words, is_on, note, press_the_button, send, start, turn_on,
     },
     tests::{
-        active_editor_text, git_in, lapce_focus, open_confirmed, read_first_tab,
+        active_editor_text, close_focused_editor, git_in, lapce_focus,
+        open_confirmed, pass_time, read_first_tab, resized_window_layout,
         with_first_tab,
     },
+    unified::seat,
 };
 
 const TEXT: &str =
@@ -1097,4 +1103,340 @@ pub fn the_next_file_can_be_one_that_a_sparse_checkout_leaves_out() {
             })
         })
     });
+}
+
+fn is_list_in_keys(lapce: &Lapce) -> bool {
+    lapce_focus(lapce) == Focus::Panel(PanelKind::Review)
+}
+
+/// Review with two files, the first of which was clicked in the list.
+fn with_a_click_in_the_list() -> Lapce {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    press_the_button(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    click_in_the_list(&mut lapce, "a.txt");
+    lapce
+}
+
+fn click_in_the_list(lapce: &mut Lapce, name: &'static str) {
+    // It is no double click with the one before.
+    pass_time(lapce, 1000);
+    lapce.click_node(&format!("ListBoxOption \"{name}\""));
+    wait_for_kind(lapce, name, true);
+    lapce.settle();
+    assert!(is_list_in_keys(lapce));
+}
+
+pub fn the_list_of_files_has_its_keys_until_one_goes_into_the_text() {
+    let mut lapce = with_a_click_in_the_list();
+    let caret = seat(&lapce);
+    assert_eq!(caret.line, 20);
+    for key in ["h", "l", " ", "g"] {
+        press(&mut lapce, key);
+        assert!(is_list_in_keys(&lapce), "{key}");
+        assert_eq!(seat(&lapce), caret, "{key}");
+    }
+    for (keys, name) in [
+        ("j", "b.txt"),
+        ("k", "a.txt"),
+        ("G", "b.txt"),
+        ("gg", "a.txt"),
+        ("G", "b.txt"),
+        ("gkg", "a.txt"),
+        ("j", "b.txt"),
+        // The second is the first of two again.
+        ("gjg", "b.txt"),
+        ("g", "a.txt"),
+    ] {
+        press(&mut lapce, keys);
+        wait_for_kind(&mut lapce, name, true);
+        lapce.settle();
+        assert!(is_list_in_keys(&lapce), "{keys}");
+    }
+    for (key, name) in [
+        ("ArrowDown", "b.txt"),
+        ("ArrowDown", "b.txt"),
+        ("ArrowUp", "a.txt"),
+        ("ArrowUp", "a.txt"),
+        ("End", "b.txt"),
+        ("Home", "a.txt"),
+    ] {
+        lapce.press_key(key, &[]);
+        wait_for_kind(&mut lapce, name, true);
+        lapce.settle();
+        assert!(is_list_in_keys(&lapce), "{key}");
+    }
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    press(&mut lapce, "j");
+    assert_eq!(seat(&lapce).line, 21);
+
+    click_in_the_list(&mut lapce, "b.txt");
+    pass_time(&mut lapce, 1000);
+    for _ in 0..2 {
+        lapce.click_node("ListBoxOption \"b.txt\"");
+    }
+    lapce.settle();
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    press(&mut lapce, "j");
+    assert_eq!(seat(&lapce).line, 21);
+}
+
+/// The step begins at the caret of the text, and the keys go along with it.
+pub fn the_keys_of_changes_work_from_the_panel() {
+    let mut lapce = with_a_click_in_the_list();
+    wait_for_the_work(&mut lapce);
+    for is_modal in [false, true] {
+        set_modal(&mut lapce, is_modal);
+        for (next, previous) in [("J", "K"), ("]c", "[c")] {
+            press(&mut lapce, next);
+            assert_eq!(seat(&lapce).line, 150, "{next}");
+            assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+            click_in_the_list(&mut lapce, "a.txt");
+            press(&mut lapce, previous);
+            assert_eq!(seat(&lapce).line, 20, "{previous}");
+            assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+            click_in_the_list(&mut lapce, "a.txt");
+        }
+        let view = |lapce: &Lapce| {
+            read_first_tab(lapce, |tab| tab.common.diff_view.get_untracked())
+        };
+        press(&mut lapce, "s");
+        assert_eq!(view(&lapce), DiffView::Unified);
+        assert!(is_list_in_keys(&lapce));
+        press(&mut lapce, "s");
+        press(&mut lapce, "s");
+        assert_eq!(view(&lapce), DiffView::SideBySide);
+        assert!(is_list_in_keys(&lapce));
+        press(&mut lapce, "c");
+        assert!(is_open(&lapce), "modal {is_modal}");
+        press(&mut lapce, "why");
+        press_named(&mut lapce, "Escape");
+        // It is the same comment the second time.
+        assert_eq!(texts(&lapce), ["why".repeat(1 + usize::from(is_modal))]);
+        click_in_the_list(&mut lapce, "a.txt");
+        with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    }
+}
+
+fn press_named(lapce: &mut Lapce, key: &str) {
+    lapce.press_key(key, &[]);
+    lapce.settle();
+}
+
+fn show_the_panel(lapce: &mut Lapce) {
+    send(lapce, LapceWorkbenchCommand::ToggleReviewFocus);
+    wait_for_the_answer(lapce);
+    assert!(is_list_in_keys(lapce));
+}
+
+/// With review off the text can be edited.
+pub fn keys_of_the_panel_type_nothing_with_review_off() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    show_the_panel(&mut lapce);
+    click_in_the_list(&mut lapce, "a.txt");
+    let before = active_editor_text(&lapce);
+    for is_modal in [false, true] {
+        set_modal(&mut lapce, is_modal);
+        for (keys, name, line) in [
+            ("J", "a.txt", 150),
+            ("JJ", "b.txt", 20),
+            ("]c", "b.txt", 150),
+            ("[c", "b.txt", 20),
+            ("KK", "a.txt", 150),
+            ("K", "a.txt", 20),
+        ] {
+            press(&mut lapce, keys);
+            wait_for_kind(&mut lapce, name, true);
+            assert_eq!(seat(&lapce).line, line, "{keys}, modal {is_modal}");
+            assert!(is_list_in_keys(&lapce), "{keys}, modal {is_modal}");
+        }
+        press(&mut lapce, "c");
+        assert!(!is_open(&lapce));
+        assert!(is_list_in_keys(&lapce));
+        press(&mut lapce, "why");
+        assert_eq!(active_editor_text(&lapce), before);
+    }
+}
+
+pub fn a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 900);
+    show_the_panel(&mut lapce);
+    for reviews in [false, true] {
+        if reviews {
+            turn_on(&mut lapce);
+        }
+        for has_settings in [false, true] {
+            for (key, name, line) in [("J", "a.txt", 20), ("K", "b.txt", 150)] {
+                if has_settings {
+                    send(&mut lapce, LapceWorkbenchCommand::OpenSettings);
+                    lapce.settle();
+                }
+                put_the_keys_in_the_list(&mut lapce);
+                press(&mut lapce, key);
+                wait_for_kind(&mut lapce, name, true);
+                assert_eq!(seat(&lapce).line, line, "{key}, review {reviews}");
+                let in_list = is_list_in_keys(&lapce);
+                assert_eq!(in_list, !reviews, "{key}, review {reviews}");
+                close_focused_editor(&mut lapce);
+                if has_settings {
+                    close_focused_editor(&mut lapce);
+                }
+            }
+        }
+    }
+}
+
+fn put_the_keys_in_the_list(lapce: &mut Lapce) {
+    read_first_tab(lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    lapce.settle();
+}
+
+fn has_the_list_the_focus(lapce: &mut Lapce) -> bool {
+    let outline = lapce.snapshot();
+    let list = find_node(&outline, "ListBox \"Changed files\"");
+    list.is_some_and(|list| list.contains("focused"))
+}
+
+/// The list is there only once the changes are told.
+pub fn the_command_of_the_panel_gives_the_keys_to_the_list() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show_the_panel(&mut lapce);
+    assert!(has_the_list_the_focus(&mut lapce));
+    let active = read_first_tab(&lapce, |tab| tab.main_split.active_path());
+    assert_eq!(active, None);
+    lapce.press_key("ArrowDown", &[]);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    lapce.focus_editor();
+    lapce.settle();
+    assert!(!has_the_list_the_focus(&mut lapce));
+    send(&mut lapce, LapceWorkbenchCommand::ToggleReviewFocus);
+    lapce.settle();
+    assert!(has_the_list_the_focus(&mut lapce));
+    lapce.press_key("ArrowUp", &[]);
+    wait_for_kind(&mut lapce, "a.txt", true);
+}
+
+pub fn a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list() {
+    let fixture = files(&["a.txt"], &[]);
+    let inner = fixture.workspace().join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    git_in(&inner, &["init", "-q"]);
+    std::fs::write(inner.join("x.txt"), "x\n").unwrap();
+    git_in(&inner, &["add", "-A"]);
+    git_in(&inner, &["commit", "-q", "-m", "one"]);
+    let mut lapce = start(fixture);
+    press_the_button(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    click_in_the_list(&mut lapce, "a.txt");
+    pass_time(&mut lapce, 1000);
+    for _ in 0..2 {
+        lapce.click_node("ListBoxOption \"inner\"");
+    }
+    lapce.settle();
+    assert!(is_list_in_keys(&lapce));
+}
+
+/// Tab comes to the list while no file is open: the keys are at its first row, and nothing opens.
+pub fn the_keys_of_the_list_begin_at_its_first_file() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    press_the_button(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    let active = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| tab.main_split.active_path().is_some())
+    };
+    tab_to_the_files(&mut lapce);
+    lapce.press_key("ArrowUp", &[]);
+    lapce.settle();
+    assert!(!active(&lapce));
+    lapce.press_key("ArrowDown", &[]);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    lapce.settle();
+    assert!(is_list_in_keys(&lapce));
+
+    close_focused_editor(&mut lapce);
+    lapce.settle();
+    assert!(!active(&lapce));
+    tab_to_the_files(&mut lapce);
+    lapce.press_key("Enter", &[]);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+}
+
+fn tab_to_the_files(lapce: &mut Lapce) {
+    read_first_tab(lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    lapce.settle();
+    for _ in 0..12 {
+        if has_the_list_the_focus(lapce) {
+            return;
+        }
+        lapce.press_key("Tab", &[]);
+        lapce.settle();
+    }
+    panic!("Tab does not reach the list: {}", lapce.snapshot());
+}
+
+/// A name in a row would take the keys for itself, and then Enter as a click on it.
+pub fn a_press_on_a_name_gives_the_keys_to_the_list() {
+    let mut lapce = with_a_click_in_the_list();
+    for name in ["b.txt", "a.txt"] {
+        pass_time(&mut lapce, 1000);
+        let (x, y, _, height) =
+            lapce.node_bounds(&format!("ListBoxOption \"{name}\""));
+        // Past the icon.
+        lapce.click_at(x + 40.0, y + height / 2.0);
+        wait_for_kind(&mut lapce, name, true);
+        assert!(has_the_list_the_focus(&mut lapce), "{}", lapce.snapshot());
+    }
+    lapce.press_key("ArrowDown", &[]);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    wait_for_kind(&mut lapce, "b.txt", true);
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+}
+
+/// With review off the second one would type into the text.
+pub fn shift_c_from_the_panel_stays_there_with_review_off() {
+    let mut lapce = with_a_click_in_the_list();
+    wait_for_the_work(&mut lapce);
+    for name in ["a.txt", "b.txt"] {
+        click_in_the_list(&mut lapce, name);
+        press(&mut lapce, "c");
+        press(&mut lapce, "why");
+        press_named(&mut lapce, "Escape");
+    }
+    turn_off(&mut lapce);
+    show_the_panel(&mut lapce);
+    click_in_the_list(&mut lapce, "a.txt");
+    let before = active_editor_text(&lapce);
+    click_in_the_list(&mut lapce, "b.txt");
+    for name in ["a.txt", "b.txt", "a.txt"] {
+        press(&mut lapce, "C");
+        wait_for_kind(&mut lapce, name, true);
+        assert!(is_list_in_keys(&lapce), "{name}");
+    }
+    // The list of the comments keeps them too.
+    click_in_the_list(&mut lapce, "b.txt");
+    let comments = "ListBox \"Comments\"";
+    lapce.press_key("Tab", &["shift"]);
+    lapce.settle();
+    let has_them = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        find_node(&outline, comments).is_some_and(|of| of.contains("focused"))
+    };
+    assert!(has_them(&mut lapce), "{}", lapce.snapshot());
+    press(&mut lapce, "C");
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert!(has_them(&mut lapce), "{}", lapce.snapshot());
+    click_in_the_list(&mut lapce, "a.txt");
+    assert_eq!(active_editor_text(&lapce), before);
 }
