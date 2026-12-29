@@ -1,6 +1,13 @@
 use crate::viewport::OnViewport;
 use floem::style::CustomStylable;
-use std::{cell::Cell, cmp, ops::DerefMut, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    cmp,
+    ops::{DerefMut, Range},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use floem::{
     IntoView, ParentView, Renderer, View, ViewId,
@@ -71,7 +78,11 @@ use crate::{
     focus_target::FocusTarget,
     keyed_stack::keyed_stack,
     main_split::dispose_after_update,
-    review::comment_box::CommentLayer,
+    review::{
+        comment_box::CommentLayer,
+        diff_marks::LineMark,
+        mark_boxes::{ChangeBoxes, FileMark},
+    },
     text_input::TextInputBuilder,
     window_tab::{CommonData, Focus, WindowTabData},
     workspace::LapceWorkspace,
@@ -414,6 +425,14 @@ pub fn editor_view(
         );
     }
 
+    let marked = e_data.clone();
+    Effect::new(move |_| {
+        if let Some(marks) = marked.diff_marks() {
+            marks.track();
+        }
+        id.request_paint();
+    });
+
     let brackets = brackets_around_caret(&e_data);
     Effect::new(move |_| {
         brackets.track();
@@ -436,6 +455,11 @@ pub fn editor_view(
     .class(EditorViewClass)
     .style(move |s| editor_style(config, doc, s).focusable())
 }
+
+/// How much of its colour a changed line has.
+const CHANGED: f32 = 0.2;
+const REVIEWED_ADDED: f32 = 0.07;
+const REVIEWED_REMOVED: f32 = 0.08;
 
 impl EditorView {
     /// The part of the content that the view shows, up to its right edge.
@@ -464,43 +488,56 @@ impl EditorView {
                     section.height,
                     config,
                 ),
-                DiffSectionKind::Added => {
-                    cx.fill(
-                        &Rect::ZERO
-                            .with_size(Size::new(
-                                viewport.width(),
-                                (config.editor.line_height() * section.height)
-                                    as f64,
-                            ))
-                            .with_origin(Point::new(
-                                viewport.x0,
-                                (section.y_idx * config.editor.line_height()) as f64,
-                            )),
-                        config
-                            .color(LapceColor::SOURCE_CONTROL_ADDED)
-                            .multiply_alpha(0.2),
-                        0.0,
-                    );
-                }
-                DiffSectionKind::Removed => {
-                    cx.fill(
-                        &Rect::ZERO
-                            .with_size(Size::new(
-                                viewport.width(),
-                                (config.editor.line_height() * section.height)
-                                    as f64,
-                            ))
-                            .with_origin(Point::new(
-                                viewport.x0,
-                                (section.y_idx * config.editor.line_height()) as f64,
-                            )),
-                        config
-                            .color(LapceColor::SOURCE_CONTROL_REMOVED)
-                            .multiply_alpha(0.2),
-                        0.0,
-                    );
-                }
+                DiffSectionKind::Added => self.paint_changed(
+                    cx,
+                    viewport,
+                    section.y_idx..section.y_idx + section.height,
+                    (LapceColor::SOURCE_CONTROL_ADDED, REVIEWED_ADDED),
+                    config,
+                ),
+                DiffSectionKind::Removed => self.paint_changed(
+                    cx,
+                    viewport,
+                    section.y_idx..section.y_idx + section.height,
+                    (LapceColor::SOURCE_CONTROL_REMOVED, REVIEWED_REMOVED),
+                    config,
+                ),
             }
+        }
+    }
+
+    /// The background of changed lines on `rows`, paler where they are reviewed.
+    fn paint_changed(
+        &self,
+        cx: &mut PaintCx,
+        viewport: Rect,
+        rows: Range<usize>,
+        (color, reviewed): (&str, f32),
+        config: &LapceConfig,
+    ) {
+        let height = config.editor.line_height() as f64;
+        let color = config.color(color);
+        let first = (viewport.y0 / height).max(0.0) as usize;
+        let end = (viewport.y1 / height).ceil().max(0.0) as usize;
+        let rows = rows.start.max(first)..rows.end.min(end);
+        let mut mark_at = self.editor.line_marks();
+        let mut start = rows.start;
+        while start < rows.end {
+            let mark = mark_at(start);
+            let next = (start + 1..rows.end).find(|row| mark_at(*row) != mark);
+            let next = next.unwrap_or(rows.end);
+            let area = Rect::new(
+                viewport.x0,
+                start as f64 * height,
+                viewport.x1,
+                next as f64 * height,
+            );
+            let alpha = match mark {
+                Some(LineMark::Reviewed) => reviewed,
+                _ => CHANGED,
+            };
+            cx.fill(&area, color.multiply_alpha(alpha), 0.0);
+            start = next;
         }
     }
 
@@ -1518,7 +1555,11 @@ pub fn editor_container_view(
     let main_split = window_tab_data.main_split.clone();
     let view_switch = editor
         .with_untracked(|editor| main_split.diff_that_ends_with(editor))
-        .map(|diff| ViewSwitch::new(window_tab_data.clone(), diff));
+        .map(|diff| {
+            let mark = FileMark::new(diff.clone());
+            (mark, ViewSwitch::new(window_tab_data.clone(), diff))
+        });
+    let (file_mark, view_switch) = view_switch.unzip();
     let editors = main_split.editors;
     let scratch_docs = main_split.scratch_docs;
     let debug_breakline = window_tab_data.terminal.breakline;
@@ -1535,6 +1576,7 @@ pub fn editor_container_view(
                     config,
                 )
                 .style(|s| s.flex_grow(1.0).flex_basis(0.0).min_width(0.0)),))
+                .children(Vec::from_iter(file_mark))
                 .children(Vec::from_iter(view_switch))
                 .style(move |s| {
                     let is_shown = config.get().editor.show_bread_crumbs;
@@ -2190,6 +2232,11 @@ fn editor_gutter(
                                 },
                             )
                             .style(|s| s.size_full()),
+                            ChangeBoxes::new(
+                                e_data.get_untracked(),
+                                gutter_width,
+                                icon_padding,
+                            ),
                             editor_gutter_code_actions(
                                 e_data,
                                 gutter_width,

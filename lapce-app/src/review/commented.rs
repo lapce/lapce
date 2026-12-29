@@ -3,10 +3,7 @@
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use floem::{
-    reactive::{
-        Effect, Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
-        SignalWith,
-    },
+    reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::editor::id::EditorId,
 };
 use lapce_core::{buffer::rope_text::RopeText, cursor::CursorMode};
@@ -16,6 +13,7 @@ use super::{
     ReviewAnswer, Texts,
     all_comments::WorkComments,
     comment::{About, Comment, CommentSide},
+    done::Done,
     file_now, name_in,
     place::CommentPlace,
     places::{CommentPlaces, Found, Stamp, Wanted},
@@ -46,6 +44,8 @@ pub struct CommentedWork {
     open: RwSignal<Option<OpenComment>>,
     /// What an input method composes in the box of the open one.
     composed: Composed,
+    /// The last things that a person did, which nobody is told of.
+    pub(super) done: RwSignal<Vec<Done>>,
     /// The editor that the button for a new comment is in, and where.
     button: RwSignal<Option<(EditorId, CommentAt)>>,
 }
@@ -116,13 +116,16 @@ impl OpenComment {
     }
 
     /// One that was emptied is deleted, and what is composed in it is kept. A new one has nothing to bring back.
-    fn end(&self) {
+    fn end(&self, work: &CommentedWork) {
         if let Some(text) = self.composed.take() {
             self.set_text(text);
         }
         self.comments.change(self.id(), |kept| {
             if kept.is_deleted || !kept.text.trim().is_empty() {
                 return;
+            }
+            if !self.is_new {
+                work.has_deleted(self.comment.clone());
             }
             kept.set_text(self.comment.text.clone());
             kept.delete();
@@ -150,6 +153,7 @@ impl CommentedWork {
             review: cx.create_rw_signal(None),
             open: cx.create_rw_signal(None),
             composed: Composed::new(cx),
+            done: cx.create_rw_signal(Vec::new()),
             button: cx.create_rw_signal(None),
         }
     }
@@ -200,7 +204,7 @@ impl CommentedWork {
         if let Some(open) = self.open.get_untracked() {
             Effect::batch(|| {
                 self.open.set(None);
-                open.end();
+                open.end(self);
             });
         }
     }
@@ -278,8 +282,13 @@ impl CommentedWork {
             }
         });
         // Another branch has other comments.
-        cx.create_effect(move |_| {
-            self.comments.track();
+        cx.create_effect(move |before: Option<Option<WorkComments>>| {
+            let now = self.comments.get();
+            if let (Some(Some(before)), Some(now)) = (&before, &now)
+                && !now.is_same(before)
+            {
+                self.done.update(Vec::clear);
+            }
             Effect::untrack(|| {
                 let is_of_these = self.open.get().is_none_or(|open| {
                     let now = self.comments.get();
@@ -289,6 +298,7 @@ impl CommentedWork {
                     self.close();
                 }
             });
+            now.or(before.flatten())
         });
     }
 
@@ -327,6 +337,14 @@ impl CommentedWork {
             |comments: &WorkComments| comments.all().with_untracked(Option::is_some);
         let comments = comments.filter(is_read).ok_or(NoComment::Looking)?;
         Ok((work, comments))
+    }
+
+    /// The name of the new text of a difference with the base of the review, tracked.
+    pub fn name_in_review(&self, texts: [&DocContent; 2]) -> Option<String> {
+        let [old, new] = texts.map(|content| self.here(content));
+        old.filter(|old| old.side == CommentSide::Old)?;
+        new.filter(|new| new.side == CommentSide::New)
+            .map(|new| new.path)
     }
 
     fn here(&self, content: &DocContent) -> Option<Here> {
@@ -649,18 +667,6 @@ impl CommentsShown {
     /// Opens one that is shown.
     pub fn open(&self, id: &str, editor: EditorId) {
         self.work.open_kept(id, self.id, editor);
-    }
-
-    /// The deleted one that comes back first, if any can.
-    pub fn last_deleted(&self) -> Option<String> {
-        self.shown.with_untracked(|shown| {
-            let deleted = shown.iter().filter(|of| of.is_deleted);
-            let changed = |of: &&ShownComment| {
-                let comments = self.work.comments.get_untracked()?;
-                comments.one(&of.id).changed().try_get_untracked()
-            };
-            deleted.max_by_key(changed).map(|of| of.id.clone())
-        })
     }
 
     /// Has the comments go along with the lines of an edit, till they are looked for in the new text.

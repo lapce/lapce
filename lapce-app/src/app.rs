@@ -1867,6 +1867,7 @@ fn editor_tab_content(
                 });
                 if let Some(diff) = diff_editor_data {
                     diff.follow_view(move || in_front.get() == Some(id));
+                    diff.follow_sight(move || in_front.get() == Some(id));
                     DiffTab::new(window_tab_data.clone(), diff).into_any()
                 } else {
                     Label::new("empty diff editor").into_any()

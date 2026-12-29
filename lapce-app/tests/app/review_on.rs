@@ -1021,7 +1021,7 @@ pub fn vims_keys_bring_the_note_and_stay_in_normal_mode() {
             active(tab).cursor().with_untracked(|c| c.get_mode())
         })
     };
-    for key in ["i", "a", "I", "A", "o", "d", ">", "x", "p", "u"] {
+    for key in ["i", "a", "I", "A", "o", "d", ">", "x", "p"] {
         lapce.type_keys(key);
         lapce.settle();
         assert_eq!(note(&lapce), Some(ReadOnly::InReview), "{key}");

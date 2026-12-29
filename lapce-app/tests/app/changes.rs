@@ -40,7 +40,7 @@ fn set_grammar(doc: &Doc) {
 }
 
 /// Makes the tree of a side of the difference in front.
-fn make_tree(lapce: &mut Lapce, side: Side) {
+pub fn make_tree(lapce: &mut Lapce, side: Side) {
     of_doc(lapce, side, |doc| {
         set_grammar(doc);
         doc.parse_anew();

@@ -65,6 +65,11 @@ command = "undo"
 mode = "i"
 
 [[keymaps]]
+key = "ctrl+z"
+command = "undo_review"
+when = "review_on"
+
+[[keymaps]]
 key = "ctrl+shift+z"
 command = "redo"
 mode = "i"
