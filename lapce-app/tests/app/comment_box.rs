@@ -2216,6 +2216,12 @@ pub fn a_box_is_closed_with_what_was_typed_after_a_composition() {
     lapce.send_ime(winit::event::Ime::Commit("you".to_string()));
     lapce.settle();
     assert_eq!(close(&mut lapce), ["anxiyou"]);
+    // Two letters are selected, and one is all that is composed in their place.
+    press(&mut lapce, "c");
+    lapce.press_key("ArrowLeft", &["shift"]);
+    lapce.press_key("ArrowLeft", &["shift"]);
+    compose(&mut lapce, "n");
+    assert_eq!(close(&mut lapce), ["anxiyn"]);
 }
 
 pub fn what_a_key_took_out_of_a_composition_does_not_come_back() {
