@@ -1689,6 +1689,95 @@ pub fn a_press_on_the_first_row_of_a_difference_stays_there() {
     assert_eq!(seat(&lapce).line, line);
 }
 
+/// a.txt is there, and its comments are not until the lock is let go.
+fn restart_without_comments(lapce: Lapce) -> (Lapce, std::fs::File) {
+    let folder = lapce.with_app(|app| {
+        app.comments.flush();
+        LapceDb::global().comments_folder()
+    });
+    let of_repository = std::fs::read_dir(&folder).unwrap().next();
+    let of_repository = of_repository.unwrap().unwrap().path();
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(of_repository.join("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut lapce = Lapce::start(fixture);
+    wait_for_the_answer(&mut lapce);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    (lapce, lock)
+}
+
+pub fn a_line_stays_under_the_pointer_after_a_start() {
+    line_23_stays_after_a_start(&[(false, true), (true, true)]);
+}
+
+pub fn a_line_stays_under_the_pointer_before_the_comments_come() {
+    line_23_stays_after_a_start(&[(true, false)]);
+}
+
+/// The comments that come late are of another file. Lines below line 23 are expanded, or it gets a
+/// comment, after they came or before that.
+fn line_23_stays_after_a_start(cases: &[(bool, bool)]) {
+    let mut lapce = in_review(files(&["a.txt"], &["same.txt"]));
+    go_to(&mut lapce, "same.txt", Some(100), true);
+    lapce.settle();
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    show_as(&mut lapce, DiffView::SideBySide);
+    for &(expands, comes_first) in cases {
+        resized_window_layout(&mut lapce, 1200, 700);
+        put(&mut lapce, DiffView::SideBySide, Side::Right, 150);
+        press(&mut lapce, "ArrowDown");
+        let lock;
+        (lapce, lock) = restart_without_comments(lapce);
+        let comes = |lapce: &mut Lapce| {
+            lock.unlock().unwrap();
+            wait_for_the_work(lapce);
+            lapce.settle();
+        };
+        if comes_first {
+            comes(&mut lapce);
+        }
+        let (x, y) = point_of(&lapce, 23);
+        assert!(y > 100.0, "{expands} {comes_first}: {y}");
+        if expands {
+            let outline = lapce.snapshot();
+            let bars = nodes(&outline)
+                .filter(|node| node.contains("Label value=\"Expand Down\""));
+            let bars = bars.filter_map(bounds);
+            let bar = bars
+                .filter(|bar| bar.1 > y)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let bar = bar.expect(&outline);
+            lapce.click_at(bar.0 + bar.2 / 2.0, bar.1 + bar.3 / 2.0);
+        } else {
+            move_pointer(&lapce, x, y);
+            lapce.settle();
+            lapce.click_node(BUTTON);
+        }
+        lapce.settle();
+        let now = point_of(&lapce, 23).1;
+        assert!(
+            (now - y).abs() < 1.5,
+            "{expands} {comes_first}: {y} to {now}"
+        );
+        if !comes_first {
+            comes(&mut lapce);
+            let now = point_of(&lapce, 23).1;
+            assert!((now - y).abs() < 1.5, "{expands}: {y} to {now}");
+        }
+        if is_open(&lapce) {
+            press(&mut lapce, "Escape");
+        }
+    }
+}
+
 /// The disk has the comments when the view stands already.
 pub fn a_difference_is_at_its_place_as_its_comments_come_late() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
@@ -1705,22 +1794,8 @@ pub fn a_difference_is_at_its_place_as_its_comments_come_late() {
         put(&mut lapce, view, Side::Right, 150);
         press(&mut lapce, "ArrowDown");
         let before = seat(&lapce);
-        let folder = lapce.with_app(|app| {
-            app.comments.flush();
-            LapceDb::global().comments_folder()
-        });
-        let of_repository = std::fs::read_dir(&folder).unwrap().next();
-        let of_repository = of_repository.unwrap().unwrap().path();
-        let fixture = lapce.fixture.clone();
-        drop(lapce);
-        let lock = std::fs::File::options()
-            .write(true)
-            .open(of_repository.join("lock"))
-            .unwrap();
-        lock.lock().unwrap();
-        lapce = Lapce::start(fixture);
-        wait_for_the_answer(&mut lapce);
-        wait_for_kind(&mut lapce, "a.txt", true);
+        let lock;
+        (lapce, lock) = restart_without_comments(lapce);
         assert_eq!(count_of_boxes(&lapce), 0, "{view:?}");
         lock.unlock().unwrap();
         lapce.wait_until_app("the boxes", |lapce| count_of_boxes(lapce) == 2);
