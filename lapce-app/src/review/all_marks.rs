@@ -430,6 +430,21 @@ mod tests {
     }
 
     #[test]
+    fn marks_that_are_put_back_leave_those_of_a_newer_text() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let texts = ["", &*numbered("a", 40)];
+        let newer = numbered("a", 40).replace("a 5\n", "b 5\n");
+        let newer = ["", &*newer];
+        let join = |change| folder.join(&work, &vec![change]).unwrap();
+        join(mark("a.txt", newer, new_lines(5..6)));
+        let act = Act::PutBack(shown(texts), new_lines(0..10));
+        join(MarkChange::new("a.txt".into(), None, act));
+        assert_eq!(marked(&folder, &work, "a.txt", newer), 10);
+    }
+
+    #[test]
     fn two_lapces_that_mark_one_file_lose_nothing() {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());

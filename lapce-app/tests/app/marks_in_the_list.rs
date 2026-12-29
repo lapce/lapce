@@ -240,7 +240,7 @@ pub fn a_key_that_is_held_turns_the_box_for_all_once() {
         });
         lapce.settle();
     };
-    for repeat in [false, true, true] {
+    for repeat in [false, true, true, true] {
         send(&mut lapce, ElementState::Pressed, repeat);
     }
     let none = "CheckBox \"All files, not reviewed\"";
