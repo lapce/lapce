@@ -1,6 +1,7 @@
 //! A comment in Review, and how two Lapces' states of the same ones become one.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     hash::{BuildHasher, RandomState},
     ops::Range,
@@ -8,7 +9,10 @@ use std::{
 };
 
 use floem_store::Store;
+use lapce_rpc::source_control::WorkBefore;
 use serde::{Deserialize, Serialize};
+
+use super::kept_folder::{Kept, Texts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommentSide {
@@ -175,6 +179,97 @@ fn new_id() -> String {
     // Each state has random keys.
     let word = |n: u8| RandomState::new().hash_one((n, now(), std::process::id()));
     format!("{:016x}{:016x}", word(0), word(1))
+}
+
+/// All comments of a window, with the texts that they were written on.
+#[derive(Clone, Debug, Default)]
+pub struct CommentsToWrite {
+    pub comments: Vec<Comment>,
+    pub texts: Texts,
+}
+
+impl Kept for Comment {
+    const NAME: &'static str = "comments";
+    const VERSION: u32 = 1;
+    const TEXTS: &'static str = "texts";
+    const IS_READ_WITH_TEXTS: bool = true;
+    const HAS_SAFE_TEXTS: bool = true;
+
+    type Beside = Texts;
+    type Change = CommentsToWrite;
+
+    fn to_write(all: &[Self], texts: &mut Texts) -> CommentsToWrite {
+        let ids = all.iter().flat_map(Kept::texts);
+        let texts = ids.filter_map(|id| texts.get_key_value(id));
+        CommentsToWrite {
+            comments: all.to_vec(),
+            texts: texts.map(|(id, text)| (id.clone(), text.clone())).collect(),
+        }
+    }
+
+    fn both(_: CommentsToWrite, after: CommentsToWrite) -> CommentsToWrite {
+        // It has all of them.
+        after
+    }
+
+    fn texts_with(change: &CommentsToWrite) -> HashMap<&str, Cow<'_, str>> {
+        let texts = change.texts.iter();
+        texts
+            .map(|(id, text)| (id.as_str(), Cow::Borrowed(&**text)))
+            .collect()
+    }
+
+    fn changed(
+        on_disk: Vec<Self>,
+        change: &CommentsToWrite,
+        _: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Vec<Self> {
+        joined(on_disk, &change.comments)
+    }
+
+    fn taken_in(
+        ours: Vec<Self>,
+        on_disk: Vec<Self>,
+        _has_changed: bool,
+        texts: &mut Texts,
+        more: Texts,
+    ) -> Vec<Self> {
+        texts.extend(more);
+        joined(ours, &on_disk)
+    }
+
+    fn joined(all: Vec<Self>, others: &[Self]) -> Vec<Self> {
+        joined(all, others)
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        self.about.iter().map(|about| about.text.as_str())
+    }
+
+    fn was_there(&self, before: &WorkBefore) -> bool {
+        self.written / 1000 <= before.until
+            && !(before.is_of_base && self.gone_along)
+    }
+
+    fn is_gone(&self) -> bool {
+        self.is_deleted
+    }
+
+    fn goes_along(&mut self) -> bool {
+        !std::mem::replace(&mut self.gone_along, true)
+    }
+
+    fn give_numbers(all: &mut [Self], next: Option<u32>) -> Option<u32> {
+        let highest = all.iter().filter_map(|comment| comment.number).max();
+        let mut next = next.unwrap_or(1).max(highest.map_or(1, |n| n + 1));
+        for comment in all.iter_mut() {
+            if comment.number.is_none() && !comment.is_deleted {
+                comment.number = Some(next);
+                next += 1;
+            }
+        }
+        Some(next)
+    }
 }
 
 #[cfg(test)]

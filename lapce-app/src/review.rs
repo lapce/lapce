@@ -1,13 +1,14 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
 pub mod all_comments;
+pub mod all_kept;
 pub mod comment;
 pub mod comment_actions;
 pub mod comment_box;
-pub mod comment_folder;
 pub mod comment_list;
 pub mod commented;
 pub mod copied_text;
+pub mod kept_folder;
 pub mod listed;
 pub mod place;
 pub mod places;
@@ -450,6 +451,7 @@ mod tests {
             lines: None,
             is_repository: path.ends_with('/'),
             left_out: None,
+            texts: None,
         };
         paths.iter().map(file).collect()
     }
