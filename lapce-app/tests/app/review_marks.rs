@@ -9,7 +9,7 @@ use floem::{
     views::editor::visual_line::RVLine,
 };
 use lapce_app::{
-    command::LapceWorkbenchCommand,
+    command::{InternalCommand, LapceWorkbenchCommand},
     editor::{
         diff_rows::Side::{self, Left, Right},
         unified::DiffView,
@@ -399,6 +399,41 @@ pub fn r_goes_back_to_a_line_that_is_written_since() {
     assert_eq!(seat(&lapce).line, 34);
     press(&mut lapce, "r");
     is_reviewed(&mut lapce, &[All]);
+}
+
+/// They stood above the change as it was gone through, and belong to it now.
+pub fn r_goes_back_to_lines_that_were_in_sight_and_are_removed_since() {
+    let alike = |lines: std::ops::RangeInclusive<usize>| {
+        lines.map(|n| format!("alike {n}\n")).collect::<String>()
+    };
+    let new = |last: usize| {
+        let new = numbered("new", 100);
+        format!("{}{new}{}", alike(1..=last), alike(45..=60))
+    };
+    let fixture = Fixture::new()
+        .file("a.txt", &alike(1..=60))
+        .git("main", &[("a.txt", &new(44))]);
+    let mut lapce = reading_a(fixture, DiffView::SideBySide);
+    let has_removed = |lapce: &Lapce| (42..=44).all(|n| view_has(lapce, Left, n));
+    assert!(has_removed(&lapce));
+    press(&mut lapce, "r");
+    press(&mut lapce, "r");
+    assert!(!view_has(&lapce, Left, 44));
+    is_reviewed(&mut lapce, &[Open]);
+    write(&mut lapce, "a.txt", new(41));
+    is_reviewed(&mut lapce, &[Open]);
+    let mut was_shown = view_has(&lapce, Left, 44);
+    assert!(!was_shown);
+    for _ in 0..9 {
+        press(&mut lapce, "r");
+        lapce.settle();
+        was_shown |= has_removed(&lapce);
+        if reviewed(&lapce) == [All] {
+            break;
+        }
+    }
+    is_reviewed(&mut lapce, &[All]);
+    assert!(was_shown);
 }
 
 /// A mark, a deleted comment and a mark, from another file.
@@ -1148,6 +1183,53 @@ pub fn r_does_not_go_on_from_a_file_that_was_left() {
     assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("c.txt", 20));
 }
 
+/// Whether a line is wholly in view, side by side.
+fn view_has(lapce: &Lapce, side: Side, line: usize) -> bool {
+    read_first_tab(lapce, move |tab| {
+        let diff = active_diff(tab);
+        let editor = if side == Left {
+            &diff.left
+        } else {
+            &diff.right
+        };
+        let view = editor.viewport().get_untracked();
+        let height = line_height(editor);
+        let row = editor.drawn_row(RVLine::new(line - 1, 0));
+        row.is_some_and(|row| {
+            let top = row as f64 * height;
+            top > view.y0 - 1.5 && top + height < view.y1 + 1.5
+        })
+    })
+}
+
+/// Not where both compare with the same text either.
+pub fn a_difference_of_source_control_has_no_marks_of_the_same_base() {
+    let mut lapce = reading(files(&["a.txt"], &[]));
+    turn_off(&mut lapce);
+    with_first_tab(&mut lapce, |tab| {
+        let Some(Ok(review)) = Effect::untrack(|| tab.review.review()) else {
+            panic!("no review");
+        };
+        let path = tab.workspace.path.as_ref().unwrap().join("a.txt");
+        tab.common
+            .internal_command
+            .send(InternalCommand::OpenFileChanges {
+                old: path.clone(),
+                version: review.commit.clone().unwrap(),
+                path,
+                is_left_out: false,
+            });
+    });
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.settle();
+    let has_marks = read_first_tab(&lapce, |tab| {
+        Effect::untrack(|| active_diff(tab).marks().is_some())
+    });
+    assert!(!has_marks);
+    press(&mut lapce, "r");
+    assert_eq!(in_the_list(&lapce, "a.txt"), Some(Open));
+}
+
 /// Whether a line of the new side was in sight.
 fn was_seen(lapce: &Lapce, line: usize) -> bool {
     read_first_tab(lapce, move |tab| {
@@ -1168,6 +1250,48 @@ pub fn what_a_view_goes_past_was_not_in_sight() {
     for line in [1, 5, 20] {
         assert!(!was_seen(&lapce, line), "{line}");
     }
+}
+
+pub fn what_is_read_with_review_off_was_not_in_sight() {
+    let alike = numbered("alike", 30);
+    let high = format!("{alike}{}{alike}", numbered("high", 100));
+    let fixture = Fixture::new()
+        .file("a.txt", &format!("{alike}{alike}"))
+        .git("main", &[("a.txt", &high)]);
+    let mut lapce = reading_a(fixture, DiffView::SideBySide);
+    assert!(was_seen(&lapce, 31) && !was_seen(&lapce, 130));
+    lapce.focus_editor();
+    turn_off(&mut lapce);
+    put_caret(&mut lapce, Right, 130, 0);
+    let (top, _) = view_of(&lapce);
+    put_caret(&mut lapce, Right, 31, 0);
+    assert!(view_of(&lapce).0 < top);
+    turn_on(&mut lapce);
+    wait_for_the_answer(&mut lapce);
+    known(&mut lapce);
+    assert!(was_seen(&lapce, 31) && !was_seen(&lapce, 130));
+}
+
+pub fn what_a_tab_shows_behind_another_was_not_in_sight() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::FullFile);
+    let id = read_first_tab(&lapce, |tab| active_diff(tab).id);
+    go_to(&mut lapce, "b.txt", Some(1), true);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    known(&mut lapce);
+    let behind = move |tab: &WindowTabData| {
+        let diffs = tab.main_split.diff_editors;
+        diffs.with_untracked(|diffs| diffs[&id].clone())
+    };
+    with_first_tab(&mut lapce, move |tab| behind(tab).go_to_line(Right, 149));
+    lapce.settle();
+    let is_seen = |line: usize| {
+        read_first_tab(&lapce, move |tab| {
+            let marks = Effect::untrack(|| behind(tab).marks()).unwrap();
+            let lines = [0..0, line - 1..line];
+            marks.with_seen(|seen| seen.first_unseen(&lines)[1].is_none())
+        })
+    };
+    assert!(is_seen(20) && !is_seen(150));
 }
 
 pub fn nothing_is_marked_by_a_key_with_review_off() {
