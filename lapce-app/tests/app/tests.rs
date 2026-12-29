@@ -1471,6 +1471,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front", crate::review_keys::a_key_of_changes_opens_a_file_of_the_list_while_none_is_in_front),
     Test::headless_only("the_command_of_the_panel_gives_the_keys_to_the_list", crate::review_keys::the_command_of_the_panel_gives_the_keys_to_the_list),
     Test::headless_only("a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list", crate::review_keys::a_double_click_on_a_row_that_opens_nothing_leaves_the_keys_in_the_list),
+    Test::headless_only("a_press_on_a_name_gives_the_keys_to_the_list", crate::review_keys::a_press_on_a_name_gives_the_keys_to_the_list),
+    Test::headless_only("shift_c_from_the_panel_stays_there_with_review_off", crate::review_keys::shift_c_from_the_panel_stays_there_with_review_off),
     Test::headless_only("the_keys_of_the_list_begin_at_its_first_file", crate::review_keys::the_keys_of_the_list_begin_at_its_first_file),
     Test::headless_only("files_turn_in_their_tabs_and_back_on_their_lines", crate::review_files::files_turn_in_their_tabs_and_back_on_their_lines),
     Test::headless_only("a_file_opens_in_its_difference_at_the_line_asked_for", crate::review_files::a_file_opens_in_its_difference_at_the_line_asked_for),

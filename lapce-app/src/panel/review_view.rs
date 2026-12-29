@@ -29,6 +29,7 @@ use crate::{
     app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
+    focus_target::focused_by_a_press,
     listener::Listener,
     review::{
         ReviewAnswer, ReviewData, Step, UNCOMMITTED, base_name,
@@ -164,7 +165,7 @@ impl IntoView for ReviewPanel {
                 move || review.active_index()
             })
             .style(|s| s.flex_col().width_full());
-        let list = Scroll::new(list)
+        let list = focused_by_a_press(Scroll::new(list))
             .on_event(listener::KeyDown, move |_, key| {
                 match list_key(&key.key, key.modifiers, &had_g) {
                     ListKey::Step(step) => review.step_in_the_list(step),

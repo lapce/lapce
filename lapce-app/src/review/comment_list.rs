@@ -28,7 +28,7 @@ use crate::{
     app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    focus_target::navigable,
+    focus_target::{focused_by_a_press, navigable},
     listener::Listener,
     panel::review_view::{PADDING, text_width},
     window_tab::CommonData,
@@ -406,7 +406,7 @@ impl ListOf {
         })
         .style(|s| s.flex_col().width_full());
         let (it, has_keys) = (self.clone(), self.has_keys);
-        Scroll::new(list)
+        focused_by_a_press(Scroll::new(list))
             .on_event(listener::KeyDown, move |_, key| {
                 it.key(&key.key, key.modifiers)
             })

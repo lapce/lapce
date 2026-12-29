@@ -29,7 +29,7 @@ use lapce_core::{
 use crate::{
     comment_box::{is_open, texts, wait_for_the_work},
     driver::{Fixture, Lapce, find_node, has_node},
-    review_files::{files, wait_for_kind, wait_for_the_answer},
+    review_files::{files, turn_off, wait_for_kind, wait_for_the_answer},
     review_on::{
         active, has_words, is_on, note, press_the_button, send, start, turn_on,
     },
@@ -1382,4 +1382,61 @@ fn tab_to_the_files(lapce: &mut Lapce) {
         lapce.settle();
     }
     panic!("Tab does not reach the list: {}", lapce.snapshot());
+}
+
+/// A name in a row would take the keys for itself, and then Enter as a click on it.
+pub fn a_press_on_a_name_gives_the_keys_to_the_list() {
+    let mut lapce = with_a_click_in_the_list();
+    for name in ["b.txt", "a.txt"] {
+        pass_time(&mut lapce, 1000);
+        let (x, y, _, height) =
+            lapce.node_bounds(&format!("ListBoxOption \"{name}\""));
+        // Past the icon.
+        lapce.click_at(x + 40.0, y + height / 2.0);
+        wait_for_kind(&mut lapce, name, true);
+        assert!(has_the_list_the_focus(&mut lapce), "{}", lapce.snapshot());
+    }
+    lapce.press_key("ArrowDown", &[]);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    wait_for_kind(&mut lapce, "b.txt", true);
+    assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+}
+
+/// With review off the second one would type into the text.
+pub fn shift_c_from_the_panel_stays_there_with_review_off() {
+    let mut lapce = with_a_click_in_the_list();
+    wait_for_the_work(&mut lapce);
+    for name in ["a.txt", "b.txt"] {
+        click_in_the_list(&mut lapce, name);
+        press(&mut lapce, "c");
+        press(&mut lapce, "why");
+        press_named(&mut lapce, "Escape");
+    }
+    turn_off(&mut lapce);
+    show_the_panel(&mut lapce);
+    click_in_the_list(&mut lapce, "a.txt");
+    let before = active_editor_text(&lapce);
+    click_in_the_list(&mut lapce, "b.txt");
+    for name in ["a.txt", "b.txt", "a.txt"] {
+        press(&mut lapce, "C");
+        wait_for_kind(&mut lapce, name, true);
+        assert!(is_list_in_keys(&lapce), "{name}");
+    }
+    // The list of the comments keeps them too.
+    click_in_the_list(&mut lapce, "b.txt");
+    let comments = "ListBox \"Comments\"";
+    lapce.press_key("Tab", &["shift"]);
+    lapce.settle();
+    let has_them = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        find_node(&outline, comments).is_some_and(|of| of.contains("focused"))
+    };
+    assert!(has_them(&mut lapce), "{}", lapce.snapshot());
+    press(&mut lapce, "C");
+    wait_for_kind(&mut lapce, "a.txt", true);
+    assert!(has_them(&mut lapce), "{}", lapce.snapshot());
+    click_in_the_list(&mut lapce, "a.txt");
+    assert_eq!(active_editor_text(&lapce), before);
 }
