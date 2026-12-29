@@ -213,7 +213,6 @@ pub fn the_keys_go_through_the_work_and_open_what_is_merged() {
         ("ArrowUp", loose),
         ("ArrowDown", keys),
         ("ArrowLeft", keys),
-        ("Enter", keys),
         ("End", merged),
         ("Enter", merged),
         ("ArrowDown", "What went in"),

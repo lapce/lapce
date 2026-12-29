@@ -218,6 +218,20 @@ pub fn a_second_enter_does_nothing_while_git_makes_a_worktree() {
     lapce.press_key("Enter", &[]);
     settle_but_for_git(&mut lapce);
     assert!(!has_node(&lapce.snapshot(), ASKED));
+    // Git has the folder before all files are in it.
+    let is_listed = |tab: &WindowTabData| {
+        let rows = tab.all_work.rows.get_untracked();
+        rows.into_iter().any(|row| row.meanwhile.is_some())
+    };
+    let begun = Instant::now();
+    while !lapce.with_app(move |app| is_listed(&app.active_window_tab().unwrap())) {
+        assert!(begun.elapsed() < SOON, "its folder is not in the list");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    lapce.press_key("Enter", &[]);
+    settle_but_for_git(&mut lapce);
+    assert_eq!(tabs(&lapce), 1);
+    assert_eq!(rows(&lapce.snapshot()), [LOOSE, KEYS, BY_GIT, WORK]);
     // Those in the list are not taken as something else that one does.
     lapce.press_key("ArrowUp", &[]);
     let node = bounds(nodes(&outline).find(|n| n.starts_with(TITLE)).unwrap());

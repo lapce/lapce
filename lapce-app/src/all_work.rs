@@ -29,8 +29,11 @@ pub struct WorkRow {
     pub id: WorkId,
     /// What git has of it.
     pub git: Option<ListedWork>,
-    /// Whether git makes a worktree of it now.
+    /// Whether git makes a worktree of it now. `git` stays as it is until that is done, as each file
+    /// that is not written yet counts as a deleted one.
     pub makes_worktree: bool,
+    /// What git has of it by now, while it makes one.
+    pub meanwhile: Option<ListedWork>,
 }
 
 impl WorkRow {
@@ -115,12 +118,15 @@ impl AllWorkData {
     }
 
     pub(crate) fn set_makes_worktree(&self, id: &WorkId, makes: bool) {
-        if self
-            .rows
-            .with_untracked(|rows| rows.iter().any(|row| row.id == *id))
-        {
-            self.rows.by_key(id.clone()).makes_worktree().set(makes);
+        let mut rows = self.rows.with_untracked(Vec::clone);
+        let Some(row) = rows.iter_mut().find(|row| row.id == *id) else {
+            return;
+        };
+        row.makes_worktree = makes;
+        if let Some(work) = row.meanwhile.take() {
+            row.git = Some(work);
         }
+        self.show(rows);
     }
 
     pub(crate) fn receive(&self, all: &Result<AllWork, ReviewError>, now: i64) {
@@ -156,7 +162,11 @@ impl AllWorkData {
         let mut rows = self.rows.with_untracked(Vec::clone);
         rows.retain_mut(|row| match new.remove(&row.id) {
             Some(work) => {
-                row.git = Some(work.clone());
+                let git = match row.makes_worktree {
+                    true => &mut row.meanwhile,
+                    false => &mut row.git,
+                };
+                *git = Some(work.clone());
                 true
             }
             None => stays(&row.id),
@@ -167,8 +177,13 @@ impl AllWorkData {
                 id: work.id.clone(),
                 git: Some(work.clone()),
                 makes_worktree: false,
+                meanwhile: None,
             },
         ));
+        self.show(rows);
+    }
+
+    fn show(&self, mut rows: Vec<WorkRow>) {
         rows.sort_by_key(|row| Reverse(row.changed()));
         self.rows.patch(rows);
     }
@@ -266,6 +281,30 @@ mod tests {
         assert_eq!(data.rows.keys().len(), 100);
         assert!(!data.rows.contains_key(&work(1).id));
         assert_eq!(data.rows.keys().last(), Some(&work(200).id));
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_row_stays_as_it_is_while_git_makes_its_worktree() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        data.receive(&all(vec![work(1), work(2)]), 1);
+        let id = work(2).id;
+        let git = || data.rows.by_key(id.clone()).git().get_untracked().unwrap();
+        data.set_makes_worktree(&id, true);
+        let mut half = work(2);
+        half.worktree = Some("/half".into());
+        half.changed = 2_000;
+        data.receive_changes(&[half.clone()], &[], 2);
+        assert_eq!(git(), work(2));
+        data.receive(&all(vec![half.clone(), work(1)]), 3);
+        assert_eq!(git(), work(2));
+        assert_eq!(data.rows.keys(), [work(1).id, id.clone()]);
+        data.set_makes_worktree(&id, false);
+        assert_eq!(git(), half, "nothing else tells of it");
+        assert_eq!(data.rows.keys(), [id.clone(), work(1).id]);
+        data.receive_changes(&[work(2)], &[], 4);
+        assert_eq!(git(), work(2));
         cx.dispose();
     }
 
