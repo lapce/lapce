@@ -38,7 +38,8 @@ use crate::{
     driver::{Fixture, Lapce, bounds, count_nodes, find_node, nodes, subtree},
     edit_menu::{clipboard, set_clipboard},
     review_files::{
-        files, go_to, line_height, turn_off, wait_for_kind, wait_for_the_answer,
+        files, first_line, go_to, line_height, turn_off, wait_for_kind,
+        wait_for_the_answer,
     },
     review_on::{active, has_words, note, start, turn_on},
     tests::{
@@ -2135,6 +2136,35 @@ pub fn the_row_of_the_caret_stays_as_a_box_opens_beside_hidden_lines() {
             lapce.settle();
         }
     }
+}
+
+/// The row that stayed as a box opened is no more than any other after that.
+pub fn the_first_line_stays_as_a_comment_comes_after_a_box_was_opened() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    put(&mut lapce, DiffView::FullFile, Side::Right, 40);
+    press(&mut lapce, "c");
+    lapce.type_text("one");
+    press(&mut lapce, "Escape");
+    scroll_to_row(&mut lapce, 110.0);
+    let first = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| first_line(&active(tab)).unwrap())
+    };
+    let before = first(&lapce);
+    read_first_tab(&lapce, move |tab| {
+        let comments = tab.review.comments().unwrap();
+        let mut about = comments.about().remove(0);
+        about.lines = before..before + 1;
+        comments.add(Comment::new(
+            "from elsewhere".to_string(),
+            vec![about],
+            true,
+        ));
+    });
+    lapce.settle();
+    let is_there = |lapce: &Lapce| rows_of_boxes(lapce).len() == 2;
+    lapce.wait_until_app("its box", is_there);
+    assert_eq!(first(&lapce), before);
 }
 
 fn compose(lapce: &mut Lapce, text: &str) {
