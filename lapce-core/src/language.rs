@@ -153,6 +153,16 @@ impl TreeSitterProperties {
         sticky_headers: &[],
         units: Units::NONE,
     };
+
+    /// A grammar that is called otherwise than the language, with the query folder of its name.
+    const fn named(name: &'static str) -> Self {
+        Self {
+            grammar: Some(name),
+            grammar_fn: Some(name),
+            query: Some(name),
+            ..Self::DEFAULT
+        }
+    }
 }
 
 /// The names of the nodes that are functions and types. A node that only declares one, as a
@@ -729,9 +739,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
         extensions: &["cs", "csx"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties {
-            grammar: None,
-            grammar_fn: None,
-            query: None,
+            grammar: Some("c-sharp"),
+            grammar_fn: Some("c-sharp"),
+            query: Some("c-sharp"),
             code_glance: (DEFAULT_CODE_GLANCE_LIST, DEFAULT_CODE_GLANCE_IGNORE_LIST),
             sticky_headers: &[
                 "interface_declaration",
@@ -936,7 +946,10 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties {
+            query: Some("git-attributes"),
+            ..TreeSitterProperties::DEFAULT
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::GitCommit,
@@ -944,7 +957,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("git-commit"),
     },
     SyntaxProperties {
         id: LapceLanguage::GitConfig,
@@ -952,7 +965,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[".gitconfig", ".git/config"],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("git-config"),
     },
     SyntaxProperties {
         id: LapceLanguage::GitRebase,
@@ -960,7 +973,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("git-rebase"),
     },
     SyntaxProperties {
         id: LapceLanguage::Gleam,
@@ -1044,7 +1057,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("gotmpl"),
     },
     SyntaxProperties {
         id: LapceLanguage::GoWork,
@@ -1297,7 +1310,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
             multi_line_prefix: None,
             multi_line_end: Some("*/"),
         },
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("kotlin"),
     },
     SyntaxProperties {
         id: LapceLanguage::Latex,
@@ -1329,7 +1342,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("llvm-mir"),
     },
     SyntaxProperties {
         id: LapceLanguage::Log,
@@ -1428,7 +1441,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &[],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("nu"),
     },
     SyntaxProperties {
         id: LapceLanguage::Ocaml,
@@ -1451,7 +1464,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["mli"],
         comment: comment_properties!("(*"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("ocaml-interface"),
     },
     SyntaxProperties {
         id: LapceLanguage::Odin,
@@ -1758,7 +1771,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["sh"],
         comment: comment_properties!("#"),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("bash"),
     },
     SyntaxProperties {
         id: LapceLanguage::Smithy,
@@ -1924,7 +1937,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["wasm"],
         comment: comment_properties!(),
-        tree_sitter: TreeSitterProperties::DEFAULT,
+        tree_sitter: TreeSitterProperties::named("wat"),
     },
     SyntaxProperties {
         id: LapceLanguage::Wgsl,
@@ -2352,7 +2365,10 @@ fn read_grammar_query(queries_dir: &Path, name: &str, kind: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::{
+        collections::BTreeSet,
+        path::{Path, PathBuf},
+    };
 
     use super::{LANGUAGES, LapceLanguage};
 
@@ -2362,6 +2378,38 @@ mod tests {
         for (index, properties) in LANGUAGES.iter().enumerate() {
             assert_eq!(properties.id as usize, index, "{:?}", properties.id);
         }
+    }
+
+    /// The lists are the names in a release of lapce/tree-sitter-grammars: of its libraries,
+    /// `libtree-sitter-<name>`, and of the folders in `queries` that have a `highlights.scm`.
+    #[test]
+    fn each_language_has_the_names_of_its_grammar_and_its_query() {
+        let names = |list: &'static str| list.lines().collect::<BTreeSet<_>>();
+        let grammars = names(include_str!("../test-data/grammars.txt"));
+        let queries = names(include_str!("../test-data/queries.txt"));
+        let without_one = [
+            LapceLanguage::PlainText,
+            LapceLanguage::Fluent,
+            LapceLanguage::Haxe,
+            LapceLanguage::Ql,
+            LapceLanguage::Rcl,
+            LapceLanguage::Wit,
+        ];
+        let mut wrong = Vec::new();
+        for language in LANGUAGES.iter().map(|it| it.id) {
+            let grammar = language.grammar_name();
+            let query = language.query_name();
+            let is_there = grammars.contains(&*grammar);
+            if without_one.contains(&language) {
+                assert!(!is_there, "{language:?} has a grammar now");
+            } else if !is_there
+                || !queries.contains(&*query)
+                || language.grammar_fn_name() != grammar
+            {
+                wrong.push(format!("{language:?}: {grammar}, {query}"));
+            }
+        }
+        assert!(wrong.is_empty(), "not in the release: {wrong:#?}");
     }
 
     #[test]
