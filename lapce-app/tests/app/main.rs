@@ -22,6 +22,7 @@ mod first_line;
 mod input_method;
 mod kept_places;
 mod language_server;
+mod line_comment;
 mod line_errors;
 mod no_folder;
 mod quit;

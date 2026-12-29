@@ -737,6 +737,7 @@ pub const ALL: &[Test] = &[
         "command_shift_7_on_a_german_layout_toggles_a_line_comment",
         command_shift_7_on_a_german_layout_toggles_a_line_comment,
     ),
+    Test::headless_only("a_line_comment_has_its_end_in_a_language_where_it_needs_one", crate::line_comment::a_line_comment_has_its_end_in_a_language_where_it_needs_one),
     Test::both(
         "typing_counts_work_and_a_second_read_counts_none",
         typing_counts_work_and_a_second_read_counts_none,

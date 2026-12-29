@@ -103,6 +103,7 @@
 - Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - C# files, Kotlin build scripts (`.kts`), OCaml interfaces (`.mli`) and `.gitconfig` have their syntax highlighting. So do Nushell, Go templates, Git's commit messages, rebase lists and attributes, LLVM MIR and WebAssembly text where the language is picked by hand
+- Toggle Line Comment puts the end of the comment too where the language needs one, as in HTML, CSS, Handlebars, Jinja and OCaml. It wrote the start alone, and the rest of the file was a comment. In C#, Elm and XML it wrote another language's sign, and in some fifty languages, as Scala, F#, Makefiles, Markdown, Verilog and VHDL, it did nothing
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
 - Fix a file that is open going back to the place it had when it was last closed, when it is opened again from the explorer or the palette
