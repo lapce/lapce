@@ -21,6 +21,7 @@ use lsp_types::{
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use strum_macros::IntoStaticStr;
 
 use super::plugin::VoltID;
 use crate::{
@@ -66,7 +67,7 @@ pub enum PathRequest {
     Path(PathBuf),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
 #[serde(tag = "method", content = "params")]
 pub enum ProxyRequest {
@@ -705,7 +706,8 @@ impl ProxyRpcHandler {
     fn request_common(&self, request: ProxyRequest, rh: ResponseHandler) {
         let id = self.id.fetch_add(1, Ordering::Relaxed);
         let hook = self.pending_hook.lock().clone();
-        let token = hook.map(|hook| hook(format!("proxy request {id}")));
+        let name: &str = (&request).into();
+        let token = hook.map(|hook| hook(format!("proxy request {id}, {name}")));
 
         if let Some(pending) = self.pending.lock().as_mut() {
             pending.insert(

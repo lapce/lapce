@@ -25,6 +25,7 @@
 - Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
 - The menu bar on macOS has New Window, Open Folder and Quit while no window is open
 - Files and folders open in the Lapce that runs from the Finder on macOS, from "Open With", from the Dock's icon and by `open -a`. It said that it can't open them ([#578](https://github.com/lapce/lapce/issues/578))
+- Fix a file with an accent in its name opening a second time from the file dialogs on macOS, and a new file saved there getting its accents apart from their letters
 - A local file that is opened from outside goes to a window with a local folder, or to a new one, and not to one that shows a folder over SSH
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
@@ -197,6 +198,7 @@
 - Fix an inline completion taken right after typing on: the letters typed since stood behind it a second time. One that comes for an older text is no longer shown, and one that is shown goes along with its text, or away with it. Alt+] and Alt+[ show the next and the previous one, and Tab takes only what is shown
 - Close the completion list when an edit by another program or in another place moves the word it is for: what an item adds elsewhere, such as an import, went to a wrong place
 - Fix a crash on typing with the completion lens on and letters beyond ASCII
+- Fix a crash that lost all unsaved text, on Toggle Comment over lines that are indented with letters beyond ASCII, such as a no-break or an ideographic space
 - Fix the jump to a matching or an enclosing bracket going to a wrong place right after an edit, and the same for the indent of a closing bracket. In a file without colours the jump to the closing one that encloses the caret stopped behind it
 - Fix the text of a question or a message running out of its box: it wraps, and a long name or path is broken
 - Fix a diff that stops before its end after its hidden lines are shown, or does not scroll at all

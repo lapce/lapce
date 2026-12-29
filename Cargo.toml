@@ -81,30 +81,30 @@ lapce-proxy = { path = "./lapce-proxy" }
 [workspace.dependencies.floem]
 # path = "../floem"
 git      = "https://github.com/lapce/floem"
-rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
+rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
 features = ["editor", "serde", "default-image-formats"]
 
 [workspace.dependencies.floem_mcp]
 # path = "../floem/crates/mcp/"
 git = "https://github.com/lapce/floem"
-rev = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
+rev = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
 
 [workspace.dependencies.floem-editor-core]
 # path = "../floem/crates/editor_core/"
 git      = "https://github.com/lapce/floem"
-rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
+rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
 features = ["serde"]
 
 [workspace.dependencies.floem_rope]
 # path = "../floem/crates/rope/"
 git      = "https://github.com/lapce/floem"
-rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
+rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
 features = ["serde", "find"]
 
 [workspace.dependencies.floem_store]
 # path = "../floem/crates/store/"
 git      = "https://github.com/lapce/floem"
-rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
+rev      = "3318f5e6c5406dd60ea2a111de0e62a026e34726"
 
 [patch.crates-io]
 # Temporarily patch lsp-types with a version that adds message-type debug
