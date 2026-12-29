@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn a_tab_has_the_beginning_of_a_long_name() {
         let works = Works::new(Scope::new());
-        let mut mark = |name: WorkName| {
+        let mark = |name: WorkName| {
             works.set_other("/low".into(), at("/low", name));
             works.mark_of_other(Path::new("/low/a.rs"))
         };
