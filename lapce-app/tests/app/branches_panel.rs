@@ -341,6 +341,7 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
             let go = WindowCommand::GoToWorkspace {
                 workspace,
                 in_new_window: false,
+                message: None,
             };
             windows[first].run_window_command(go);
         });
@@ -596,6 +597,7 @@ pub fn a_worktree_of_another_machine_opens_there() {
             window.run_window_command(WindowCommand::GoToWorkspace {
                 workspace: there.with_folder("/remote/loose".into()),
                 in_new_window: false,
+                message: None,
             });
         }
     });

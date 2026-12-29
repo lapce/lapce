@@ -368,6 +368,68 @@ pub fn a_worktree_is_made_to_its_end_after_a_quit() {
     }
 }
 
+/// The messages of the tab in front.
+fn messages_in_front(lapce: &Lapce) -> Vec<String> {
+    lapce.with_app(|app| {
+        let messages = app.active_window_tab().unwrap().messages;
+        let messages = messages.get_untracked().into_iter();
+        messages.map(|told| told.message.message).collect()
+    })
+}
+
+/// git makes it, and the hook that it runs then fails.
+fn with_a_hook_that_fails() -> Fixture {
+    let fixture = fixture();
+    let hook = fixture.workspace().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho nothing installed\nexit 3\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let all = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&hook, all).unwrap();
+    }
+    fixture
+}
+
+pub fn a_hook_that_failed_is_told_of_in_the_new_tab() {
+    let mut lapce = at_the_branch(with_a_hook_that_fails());
+    ask(&mut lapce);
+    lapce.press_key("Enter", &[]);
+    lapce.wait_until_app("a new tab", |lapce| tabs(lapce) == 2);
+    lapce.settle();
+    assert_eq!(messages_in_front(&lapce), ["nothing installed"]);
+    assert_eq!(messages(&lapce), [], "it is told once");
+}
+
+pub fn a_hook_that_failed_is_told_of_where_one_asked_if_that_stays_in_front() {
+    let fixture = with_a_hook_that_fails();
+    hold_git(&fixture);
+    let mut lapce = at_the_branch(fixture);
+    have_git_begin(&mut lapce);
+    lapce.click_at(600.0, 300.0);
+    settle_but_for_git(&mut lapce);
+    let_git_go_on(&lapce);
+    wait_until_made(&mut lapce);
+    assert_eq!(tabs(&lapce), 1);
+    assert_eq!(messages_in_front(&lapce), ["nothing installed"]);
+}
+
+pub fn a_double_click_on_the_button_opens_the_worktree() {
+    let fixture = fixture();
+    hold_git(&fixture);
+    let mut lapce = at_the_branch(fixture);
+    ask(&mut lapce);
+    let (x, y, w, h) = lapce.node_bounds("Label value=\"Make a Worktree\"");
+    for _ in 0..2 {
+        lapce.click_at(x + w / 2.0, y + h / 2.0);
+    }
+    settle_but_for_git(&mut lapce);
+    assert_eq!(rows(&lapce.snapshot()), [LOOSE, KEYS, BY_GIT, WORK]);
+    let_git_go_on(&lapce);
+    lapce.wait_until_app("a new tab", |lapce| tabs(lapce) == 2);
+}
+
 pub fn what_git_refuses_is_said() {
     let fixture = fixture();
     let folder = beside(&fixture, "made").join("review-panel");

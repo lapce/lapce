@@ -85,19 +85,21 @@ impl WindowTabData {
                 match result {
                     Ok(ProxyResponse::MakeWorktree { made }) => {
                         let MadeWorktree { folder, words } = made;
-                        if let Some(message) = words {
+                        let message = words.map(|message| {
                             let typ = MessageType::WARNING;
-                            let message = ShowMessageParams { typ, message };
                             let title = format!("Worktree for {short}");
-                            tab.show_message(&title, &message);
-                        }
+                            (title, ShowMessageParams { typ, message })
+                        });
                         // It does not come in front under a person's hands.
                         if tab.common.window_common.typing.acts() == acts {
                             let commands = tab.common.window_common.window_command;
                             commands.send(WindowCommand::GoToWorkspace {
                                 workspace: tab.workspace.with_folder(folder),
                                 in_new_window: false,
+                                message,
                             });
+                        } else if let Some((title, message)) = message {
+                            tab.show_message(&title, &message);
                         }
                     }
                     Ok(_) => {}

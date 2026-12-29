@@ -3239,6 +3239,7 @@ impl WindowTabData {
                 commands.send(WindowCommand::GoToWorkspace {
                     workspace,
                     in_new_window,
+                    message: None,
                 });
                 return;
             }

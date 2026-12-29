@@ -66,7 +66,7 @@ use lapce_rpc::{
     file::PathObject,
     source_control::ReferenceKind,
 };
-use lsp_types::{CompletionItemKind, MessageType};
+use lsp_types::{CompletionItemKind, MessageType, ShowMessageParams};
 use notify::Watcher;
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::{filter::Targets, reload::Handle};
@@ -204,6 +204,8 @@ pub enum AppCommand {
     GoToWorkspace {
         workspace: LapceWorkspace,
         from: Option<WindowId>,
+        /// Shown there, under its title. Not in a window of its own.
+        message: Option<(String, ShowMessageParams)>,
     },
     WindowGotFocus(WindowId),
     WindowClosed(WindowId),
@@ -491,10 +493,15 @@ impl AppData {
         Some(window)
     }
 
-    fn go_to_workspace(&self, workspace: LapceWorkspace, from: Option<WindowId>) {
+    /// Gives the tab, if it is not in a window of its own.
+    fn go_to_workspace(
+        &self,
+        workspace: LapceWorkspace,
+        from: Option<WindowId>,
+    ) -> Option<Rc<WindowTabData>> {
         let Some(from) = from else {
             self.new_window_with(vec![workspace], Vec::new(), true);
-            return;
+            return None;
         };
         let windows = self.windows.get_untracked();
         let mut ids: Vec<_> = windows.keys().copied().collect();
@@ -512,25 +519,28 @@ impl AppData {
             if let Some((id, index)) = tab {
                 windows[&id].active.set(index);
                 self.bring_forward(id);
-                return;
+                return windows[&id].active_window_tab();
             }
         }
-        if let Some(window) = windows.get(&from) {
-            let end = false;
-            window.run_window_command(WindowCommand::NewWorkspaceTab {
-                workspace,
-                end,
-            });
-            if let Some(tab) = window.active_window_tab() {
-                tab.open_in_review();
-            }
-        }
+        let window = windows.get(&from)?;
+        let end = false;
+        window.run_window_command(WindowCommand::NewWorkspaceTab { workspace, end });
+        let tab = window.active_window_tab()?;
+        tab.open_in_review();
+        Some(tab)
     }
 
     pub fn run_app_command(&self, cmd: AppCommand) {
         match cmd {
-            AppCommand::GoToWorkspace { workspace, from } => {
-                self.go_to_workspace(workspace, from);
+            AppCommand::GoToWorkspace {
+                workspace,
+                from,
+                message,
+            } => {
+                let tab = self.go_to_workspace(workspace, from);
+                if let (Some(tab), Some((title, message))) = (tab, message) {
+                    tab.show_message(&title, &message);
+                }
             }
             AppCommand::SaveApp => {
                 let db = LapceDb::global();
@@ -991,8 +1001,11 @@ impl AppData {
             )
             .on_event_with_config(listener::PointerDown, capture(), {
                 let typing = composing.clone();
-                move |_, _| {
-                    typing.act(false);
+                move |_, press| {
+                    // The second press of a double click is no act of its own.
+                    if press.state.count < 2 {
+                        typing.act(false);
+                    }
                     EventPropagation::Continue
                 }
             })

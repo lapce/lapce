@@ -107,12 +107,31 @@ fn make_with(
         .ancestors()
         .take_while(|folder| fs::symlink_metadata(folder).is_err())
         .collect();
+    // git knows a worktree that was removed again only if what is above it is there. Else it has
+    // two for one folder, and later takes the new one away as the second.
+    if let Some(above) = new.folder.parent()
+        && let Err(err) = fs::create_dir_all(above)
+    {
+        // git tells why it cannot.
+        tracing::debug!("{}: {err}", above.display());
+    }
+    // Only those that are empty go.
+    let clean_up = || {
+        for folder in &missing {
+            if fs::remove_dir(folder).is_err() && folder.exists() {
+                break;
+            }
+        }
+    };
     let status = match command.start_for_status() {
         Ok(status) => status,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            bail!("Lapce needs the git command for this, and there is none.")
+        Err(err) => {
+            clean_up();
+            if err.kind() == io::ErrorKind::NotFound {
+                bail!("Lapce needs the git command for this, and there is none.")
+            }
+            return Err(err.into());
         }
-        Err(err) => return Err(err.into()),
     };
     let words = last_of(&mut words)?;
     if is_whole(common, branch, &new.folder, status.success()) {
@@ -122,12 +141,7 @@ fn make_with(
             words,
         });
     }
-    // Only those that are empty go.
-    for folder in missing {
-        if fs::remove_dir(folder).is_err() && folder.exists() {
-            break;
-        }
-    }
+    clean_up();
     match words.is_empty() {
         true => bail!("git ended with {status}."),
         false => bail!(words),
@@ -266,7 +280,8 @@ fn holds(own: &Path, branch: &str) -> bool {
 
 /// Whether git would refuse because of worktrees whose folders somebody has removed, and of nothing
 /// else. To force it also overrides a branch that is in use, and one can be on a drive that is not
-/// there now.
+/// there now. Of two that git has for the place it would put the new one in for one, and take it away
+/// later as the second.
 fn is_in_the_way_of_none_but_removed(
     repo: &Repository,
     branch: &str,
@@ -279,8 +294,13 @@ fn is_in_the_way_of_none_but_removed(
     }
     let place = real(&new.folder);
     let within = real(&new.within);
-    let mut in_the_way = Known::all(common)
-        .into_iter()
+    let known = Known::all(common);
+    let at_the_place = known.iter().filter(|known| real(&known.folder) == place);
+    if at_the_place.count() > 1 {
+        return false;
+    }
+    let mut in_the_way = known
+        .iter()
         .filter(|known| holds(&known.own, branch) || real(&known.folder) == place)
         .peekable();
     in_the_way.peek().is_some()
@@ -377,13 +397,12 @@ mod tests {
     };
 
     use anyhow::Result;
-    #[cfg(unix)]
     use git2::Repository;
     use lapce_rpc::source_control::MadeWorktree;
 
     #[cfg(unix)]
     use super::is_in_the_way_of_none_but_removed;
-    use super::{make_with, place};
+    use super::{Known, make_with, place, real};
     use crate::piece_of_work::tests::{Repo, contents};
 
     fn command() -> Command {
@@ -420,8 +439,16 @@ mod tests {
     #[track_caller]
     fn assert_made(repo: &mut Repo, folder: &Path, branch: &str) {
         assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "text\n");
+        let place = real(folder);
         let folder = folder.to_path_buf();
         assert_eq!(repo.git_in(&folder, "symbolic-ref HEAD"), full(branch));
+        assert_eq!(repo.git_in(&folder, "status --porcelain"), "");
+        // git takes one of two entries for one folder away, and with it what is staged there.
+        let git = Repository::open(&folder).unwrap();
+        let known = Known::all(git.commondir());
+        let of_it = known.iter().filter(|of| real(&of.folder) == place);
+        assert_eq!(of_it.count(), 1);
+        repo.git("gc -q --prune=now");
         assert_eq!(repo.git_in(&folder, "status --porcelain"), "");
     }
 
@@ -589,16 +616,77 @@ mod tests {
         // All of them.
         make(&repo.root, "feat/x").unwrap();
         fs::remove_dir_all(&within).unwrap();
-        for branch in ["low", "feat/x"] {
-            let made = make(&repo.root, branch).unwrap().folder;
-            assert_made(&mut repo, &made, branch);
+        let made = ["low", "feat/x"].map(|branch| make(&repo.root, branch).unwrap());
+        for (made, branch) in made.iter().zip(["low", "feat/x"]) {
+            assert_made(&mut repo, &made.folder, branch);
         }
+        // What is above it in that folder.
+        fs::remove_dir_all(within.join("feat")).unwrap();
+        let made = make(&repo.root, "feat/x").unwrap().folder;
+        assert_made(&mut repo, &made, "feat/x");
         // One that was elsewhere.
         repo.git("branch far");
         let far = beside(&repo, "far");
         repo.git("worktree add -q ../far far");
         fs::remove_dir_all(&far).unwrap();
-        assert_eq!(make(&repo.root, "far").unwrap().folder, within.join("far"));
+        let made = make(&repo.root, "far").unwrap().folder;
+        assert_eq!(made, within.join("far"));
+        assert_made(&mut repo, &made, "far");
+    }
+
+    #[test]
+    fn one_whose_place_another_branch_had_is_made() {
+        let mut repo = repo();
+        let made = make(&repo.root, "low").unwrap().folder;
+        repo.git_in(&made, "switch -q -c other");
+        fs::remove_dir_all(&made).unwrap();
+        let made = make(&repo.root, "low").unwrap().folder;
+        assert_made(&mut repo, &made, "low");
+    }
+
+    #[test]
+    fn one_that_was_removed_while_it_was_rebased_is_made_anew() {
+        for file in ["rebase-merge/head-name", "rebase-apply/head-name"] {
+            let mut repo = repo();
+            repo.git("worktree add -q --detach ../far low");
+            let file = repo.root.join(".git/worktrees/far").join(file);
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::write(file, "refs/heads/low\n").unwrap();
+            fs::remove_dir_all(beside(&repo, "far")).unwrap();
+            let made = make(&repo.root, "low").unwrap().folder;
+            assert_made(&mut repo, &made, "low");
+        }
+    }
+
+    /// git finds one of the two to put the new one in its place, and takes that away later as the
+    /// second for one folder.
+    #[test]
+    fn none_is_forced_where_git_has_two_for_the_place() {
+        let mut repo = repo();
+        let within = beside(&repo, "repo.worktrees");
+        for _ in 0..2 {
+            repo.git("worktree add -q -f ../repo.worktrees/low low");
+            fs::remove_dir_all(&within).unwrap();
+        }
+        assert_eq!(Known::all(&repo.root.join(".git")).len(), 2);
+        let words = make(&repo.root, "low").unwrap_err().to_string();
+        assert!(words.contains("already registered"), "{words}");
+        assert!(!within.exists());
+        repo.git("worktree prune");
+        let made = make(&repo.root, "low").unwrap().folder;
+        assert_made(&mut repo, &made, "low");
+    }
+
+    /// The signals that end Lapce or its terminal are sent to all of a session or a group.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_has_a_session_of_its_own() {
+        let repo = repo();
+        write_hook(&repo, "cut -d' ' -f6 /proc/$$/stat; exit 1");
+        let words = make(&repo.root, "low").unwrap().words.unwrap();
+        // SAFETY: it reads a number of this process.
+        let own = unsafe { libc::getsid(0) };
+        assert_ne!(words.parse::<i32>().unwrap(), own);
     }
 
     #[test]
