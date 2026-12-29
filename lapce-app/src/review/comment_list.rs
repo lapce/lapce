@@ -39,7 +39,6 @@ const ROWS_IN_SIGHT: f64 = 5.5;
 const AFTER_NUMBER: f64 = 7.0;
 const BEFORE_PLACE: f64 = 8.0;
 const BEFORE_SIGN: f64 = 7.0;
-/// At the left of the row that the keys are at.
 const BAR: f64 = 3.0;
 /// Below the last row.
 const BELOW: f64 = 4.0;
@@ -450,6 +449,22 @@ impl VirtualVector<String> for Ids {
     }
 }
 
+/// The bar at the left of the row of a list that the keys are at.
+pub fn bar_of_keys(
+    is_there: impl Fn() -> bool + 'static,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    Empty::new().style(move |s| {
+        s.absolute()
+            .inset_left(0.0)
+            .inset_top(0.0)
+            .height_full()
+            .width(BAR)
+            .background(config.get().color(LapceColor::EDITOR_CARET))
+            .apply_if(!is_there(), |s| s.hide())
+    })
+}
+
 /// One comment: its number, how its text begins, its place, and what became of that.
 struct CommentRow {
     of: ListOf,
@@ -628,15 +643,7 @@ impl IntoView for CommentRow {
             Memo::new(move |_| current.with(|current| current.as_ref() == Some(&id)))
         };
         let has_keys = of.has_keys;
-        let bar = Empty::new().style(move |s| {
-            s.absolute()
-                .inset_left(0.0)
-                .inset_top(0.0)
-                .height_full()
-                .width(BAR)
-                .background(config.get().color(LapceColor::EDITOR_CARET))
-                .apply_if(!(is_current.get() && has_keys.get()), |s| s.hide())
-        });
+        let bar = bar_of_keys(move || is_current.get() && has_keys.get(), config);
         Stack::horizontal()
             .children((
                 bar,

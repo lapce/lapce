@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -12,7 +13,7 @@ use floem::{
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     text::{Attrs, AttrsList, TextLayout},
-    ui_events::keyboard::{Key, NamedKey},
+    ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
 };
 use lapce_rpc::source_control::{
@@ -26,11 +27,11 @@ use crate::{
     app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    focus_target::navigable,
     listener::Listener,
     review::{
         ReviewAnswer, ReviewData, Step, UNCOMMITTED, base_name,
-        comment_list::CommentList, short_name,
+        comment_list::{CommentList, bar_of_keys},
+        short_name,
     },
     window_tab::{CommonData, Focus, WindowTabData},
 };
@@ -85,6 +86,8 @@ impl IntoView for ReviewPanel {
             config,
         } = self;
         let width = RwSignal::new(0.0);
+        let has_keys = RwSignal::new(false);
+        let had_g = Cell::new(false);
         let head = ReviewHead::new(review.clone(), config)
             .panel_width(width)
             .on_choose(move || {
@@ -115,6 +118,7 @@ impl IntoView for ReviewPanel {
                     .selected(move || {
                         active.with(|active| active.as_ref() == Some(&path))
                     })
+                    .has_keys(move || has_keys.get())
                     .comments({
                         let (review, path) = (review.clone(), file_path.clone());
                         move || review.comments_in(&path)
@@ -147,24 +151,23 @@ impl IntoView for ReviewPanel {
             .style(|s| s.flex_col().width_full());
         let list = Scroll::new(list)
             .on_event(listener::KeyDown, move |_, key| {
-                if !key.modifiers.is_empty() {
-                    return EventPropagation::Continue;
-                }
-                match &key.key {
-                    Key::Named(NamedKey::ArrowDown) => review.step(Step::Next),
-                    Key::Named(NamedKey::ArrowUp) => review.step(Step::Previous),
-                    Key::Named(NamedKey::Home) => review.open_at_the_end(true),
-                    Key::Named(NamedKey::End) => review.open_at_the_end(false),
-                    Key::Named(NamedKey::Enter) => go_into_text(&review, focus),
-                    _ => return EventPropagation::Continue,
+                match list_key(&key.key, key.modifiers, &had_g) {
+                    ListKey::Step(step) => review.step(step),
+                    ListKey::End { is_first } => review.open_at_the_end(is_first),
+                    ListKey::Enter => go_into_text(&review, focus),
+                    ListKey::Waits => {}
+                    ListKey::Other => return EventPropagation::Continue,
                 }
                 EventPropagation::Stop
             })
+            .on_event_cont(listener::FocusGained, move |_, _| has_keys.set(true))
+            .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
             .semantics(|node| {
                 node.set_role(Role::ListBox);
                 node.set_label("Changed files");
             })
-            .style(move |s| navigable(s, &config.get()))
+            // The bar of the current row says that the list has the keys.
+            .style(|s| s.keyboard_navigable().focus_visible(|s| s.outline(0.0)))
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
             .style(|s| s.absolute().size_full());
         let list = Stack::new().children(list).style(move |s| {
@@ -193,6 +196,50 @@ impl IntoView for ReviewPanel {
 }
 
 /// A row is made again when its key is another.
+/// What a key does in the list of files.
+#[derive(Debug, PartialEq)]
+enum ListKey {
+    Step(Step),
+    End {
+        is_first: bool,
+    },
+    Enter,
+    /// The first of two.
+    Waits,
+    Other,
+}
+
+/// `had_g` is whether the key before was the first "g" of two.
+fn list_key(key: &Key, modifiers: Modifiers, had_g: &Cell<bool>) -> ListKey {
+    let is_second_g = had_g.replace(false);
+    let letter = match key {
+        Key::Character(letter) => letter.as_str(),
+        _ => "",
+    };
+    if letter == "G" && modifiers == Modifiers::SHIFT {
+        return ListKey::End { is_first: false };
+    }
+    if !modifiers.is_empty() {
+        return ListKey::Other;
+    }
+    match (key, letter) {
+        (Key::Named(NamedKey::ArrowDown), _) | (_, "j") => ListKey::Step(Step::Next),
+        (Key::Named(NamedKey::ArrowUp), _) | (_, "k") => {
+            ListKey::Step(Step::Previous)
+        }
+        (_, "g") if !is_second_g => {
+            had_g.set(true);
+            ListKey::Waits
+        }
+        (Key::Named(NamedKey::Home), _) | (_, "g") => {
+            ListKey::End { is_first: true }
+        }
+        (Key::Named(NamedKey::End), _) => ListKey::End { is_first: false },
+        (Key::Named(NamedKey::Enter), _) => ListKey::Enter,
+        _ => ListKey::Other,
+    }
+}
+
 /// Has the text of the file in front take the keys, if that is one of the list.
 fn go_into_text(review: &ReviewData, focus: RwSignal<Focus>) {
     if review.active_in_list().is_some() {
@@ -705,6 +752,7 @@ struct ReviewRow {
     selected: Rc<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
     on_enter: Box<dyn Fn()>,
+    has_keys: Box<dyn Fn() -> bool>,
     comments: Rc<dyn Fn() -> usize>,
     on_comments: Rc<dyn Fn()>,
     config: Config,
@@ -719,6 +767,7 @@ impl ReviewRow {
             selected: Rc::new(|| false),
             on_open: Box::new(|| {}),
             on_enter: Box::new(|| {}),
+            has_keys: Box::new(|| false),
             comments: Rc::new(|| 0),
             on_comments: Rc::new(|| {}),
             config,
@@ -738,6 +787,12 @@ impl ReviewRow {
 
     fn selected(mut self, selected: impl Fn() -> bool + 'static) -> Self {
         self.selected = Rc::new(selected);
+        self
+    }
+
+    /// Whether the list has the keys, which are at the selected row.
+    fn has_keys(mut self, has_keys: impl Fn() -> bool + 'static) -> Self {
+        self.has_keys = Box::new(has_keys);
         self
     }
 
@@ -997,11 +1052,14 @@ impl IntoView for ReviewRow {
             selected,
             on_open,
             on_enter,
+            has_keys,
             ..
         } = self;
         let is_selected = selected.clone();
+        let is_at = selected.clone();
         Stack::new()
             .children((
+                bar_of_keys(move || is_at() && has_keys(), config),
                 Svg::new(move || config.get().file_svg(&path).0).style(move |s| {
                     let config = config.get();
                     let size = config.ui.icon_size() as f32;

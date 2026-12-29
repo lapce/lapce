@@ -1131,10 +1131,27 @@ pub fn the_list_of_files_has_its_keys_until_one_goes_into_the_text() {
     let mut lapce = with_a_click_in_the_list();
     let caret = seat(&lapce);
     assert_eq!(caret.line, 20);
-    for key in ["j", "k", "h", "l", " ", "G"] {
+    for key in ["h", "l", " ", "g"] {
         press(&mut lapce, key);
         assert!(is_list_in_keys(&lapce), "{key}");
         assert_eq!(seat(&lapce), caret, "{key}");
+    }
+    for (keys, name) in [
+        ("j", "b.txt"),
+        ("k", "a.txt"),
+        ("G", "b.txt"),
+        ("gg", "a.txt"),
+        ("G", "b.txt"),
+        ("gkg", "a.txt"),
+        ("j", "b.txt"),
+        // The second is the first of two again.
+        ("gjg", "b.txt"),
+        ("g", "a.txt"),
+    ] {
+        press(&mut lapce, keys);
+        wait_for_kind(&mut lapce, name, true);
+        lapce.settle();
+        assert!(is_list_in_keys(&lapce), "{keys}");
     }
     for (key, name) in [
         ("ArrowDown", "b.txt"),
