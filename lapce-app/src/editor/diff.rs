@@ -326,13 +326,15 @@ impl Commented {
         });
         let work = sides[0].common.commented;
         // Each text by itself, so that a letter in one counts the rows of no other.
-        let of_text: RefCell<HashMap<(String, usize), (Scope, Memo<usize>)>> =
+        let of_text: RefCell<HashMap<(String, bool, usize), (Scope, Memo<usize>)>> =
             RefCell::default();
         cx.create_memo(move |_| {
             shown.with(|shown| {
                 let mut of_text = of_text.borrow_mut();
-                of_text.retain(|(id, _), (cx, _)| {
-                    let is_there = shown.iter().any(|of| of.id == *id);
+                of_text.retain(|(id, is_open, _), (cx, _)| {
+                    let mut now = shown.iter();
+                    let is_there =
+                        now.any(|of| of.id == *id && of.is_open == *is_open);
                     if !is_there {
                         cx.dispose();
                     }
@@ -349,14 +351,18 @@ impl Commented {
                     };
                     let width = widths[side as usize];
                     let height = box_rows(of, || {
-                        let key = (of.id.clone(), side as usize);
+                        let key = (of.id.clone(), of.is_open, side as usize);
                         let (_, rows) = of_text.entry(key).or_insert_with(|| {
                             let (cx, id) = (cx.create_child(), of.id.clone());
+                            let is_open = of.is_open;
                             let rows = cx.create_memo(move |_| {
                                 let (width, config) = (width.get(), config.get());
-                                work.with_text(&id, |text| {
-                                    text_rows(text, width, &config)
-                                })
+                                let rows =
+                                    |text: &str| text_rows(text, width, &config);
+                                match is_open {
+                                    true => work.with_text_in_box(&id, rows),
+                                    false => work.with_text(&id, rows),
+                                }
                             });
                             (cx, rows)
                         });
@@ -988,13 +994,16 @@ impl DiffEditorData {
     /// Whether the line that it opened for is not in view yet.
     fn is_to_arrive(&self) -> bool {
         if self.is_on_its_way.get() {
-            let editor = Effect::untrack(|| self.editor_in_front().clone());
-            let view = editor.viewport().get_untracked();
-            let is_in_view = |top: f64| view.y0 <= top && top < view.y1;
-            let is_there = editor.top_of_caret().is_some_and(is_in_view);
-            self.is_on_its_way.set(!is_there);
+            self.is_on_its_way.set(!self.has_caret_in_view());
         }
         self.is_on_its_way.get()
+    }
+
+    fn has_caret_in_view(&self) -> bool {
+        let editor = Effect::untrack(|| self.editor_in_front().clone());
+        let view = editor.viewport().get_untracked();
+        let is_in_view = |top: f64| view.y0 <= top && top < view.y1;
+        editor.top_of_caret().is_some_and(is_in_view)
     }
 
     /// Notes the changed lines in view, unless the view is on its way to a place. One that is alike on
@@ -1003,7 +1012,12 @@ impl DiffEditorData {
         let editor = Effect::untrack(|| self.editor_in_front().clone());
         let diff = self.clone();
         after_layout(&editor, move || {
-            if diff.scroll_in_front().is_going_to_a_place() || diff.is_to_arrive() {
+            let scroll = diff.scroll_in_front();
+            if scroll.is_going_to_a_place() || diff.is_to_arrive() {
+                return;
+            }
+            // A caret that is moved again and again is in view all the way.
+            if scroll.is_going_to_a_caret() && !diff.has_caret_in_view() {
                 return;
             }
             let changes = Effect::untrack(|| marks.changes());

@@ -52,8 +52,13 @@ impl WorkComments {
     }
 
     /// Adds one for all windows, and on the disk within a second. Does nothing before they are read.
-    pub fn add(&self, comment: Comment) {
+    pub fn add(&self, mut comment: Comment) {
         if self.all().with_untracked(Option::is_some) {
+            // They are numbered by it, and the clock can be set back.
+            let last = self.all().with_untracked(|all| {
+                all.iter().flatten().map(|of| of.written).max()
+            });
+            comment.written = comment.written.max(last.unwrap_or(i64::MIN));
             self.all().inner().push(comment);
             self.has_changed();
         }

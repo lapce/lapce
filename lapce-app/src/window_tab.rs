@@ -2930,7 +2930,7 @@ impl WindowTabData {
                 })
                 .collect(),
             review_base: self.review.choice_untracked(),
-            commit_message: self.source_control.message.get_untracked(),
+            commit_message: self.source_control.message_to_keep(),
             reviewing: self.common.reviewing.get_untracked(),
             diff_view: Some(self.common.diff_view.get_untracked()),
         }
