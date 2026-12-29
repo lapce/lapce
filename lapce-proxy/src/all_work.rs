@@ -511,38 +511,63 @@ fn was_at(
     found
 }
 
-/// The commit that a branch had where it began last: as it was made, rebased, or set to a commit that
-/// was not its own. What it has taken in since is none of what it stands on. None if its log does not
-/// tell.
-fn began_at(repo: &Repository, log: &[Entry]) -> Option<Oid> {
-    let starts = |entry: &Entry, all: &[&str]| {
-        let words = entry.words.to_lowercase();
-        all.iter().any(|start| words.starts_with(start))
-    };
-    // As git has it for `rebase`, `pull --rebase`, and the branches between with `--update-refs`.
-    let rebased = ["rebase finished:", "rewritten during rebase"];
-    let begins = |entry: &Entry| {
-        starts(entry, &["branch: created", "branch: copied"])
-            || starts(entry, &rebased)
-            || entry.words.contains(" (finish): ")
-    };
-    let mut began = log.iter().position(begins);
-    let mut since = began.unwrap_or(log.len());
-    // The newest entry is the first.
-    for n in (0..since).rev() {
-        let entry = &log[n];
-        let is_its_own = || {
-            log[n + 1..log.len().min(since + 1)].iter().any(|before| {
-                before.new == entry.new
-                    || repo.graph_descendant_of(before.new, entry.new) == Ok(true)
-            })
+/// Where a branch, or a HEAD that is on none, began last by its log: as it was made, rebased, or moved
+/// to a commit that did not come of its own. What it has taken in since is none of what it stands on.
+struct Began {
+    /// The commit that it had then.
+    with: Oid,
+    at: i64,
+}
+
+impl Began {
+    /// None if the log does not tell.
+    fn of(repo: &Repository, log: &[Entry]) -> Option<Self> {
+        // As git has it for `rebase`, `pull --rebase`, and the branches between with `--update-refs`.
+        // Those of HEAD have "checkout" and "rebase (start)".
+        let begins = [
+            "branch: created",
+            "branch: copied",
+            "rebase finished:",
+            "rewritten during rebase",
+            "checkout:",
+            "rebase (start)",
+        ];
+        // Those go on from where it is, but for one that is amended, which stands where it stood.
+        let go_on = ["commit", "merge ", "pull", "cherry-pick", "revert", "am:"];
+        let starts = |words: &str, all: &[&str]| {
+            all.iter().any(|start| words.starts_with(start))
         };
-        if starts(entry, &["branch: reset", "reset:"]) && !is_its_own() {
-            began = Some(n);
-            since = n;
+        let has = |of: Oid, commit: Oid| {
+            of == commit || repo.graph_descendant_of(of, commit) == Ok(true)
+        };
+        // The newest entry is the first.
+        let mut began = log.iter().position(|entry| {
+            // That of a new worktree has no words.
+            entry.old.is_zero()
+                || starts(&entry.words.to_lowercase(), &begins)
+                || entry.words.contains(" (finish): ")
+        });
+        for n in (0..began.unwrap_or(log.len())).rev() {
+            let (entry, words) = (&log[n], log[n].words.to_lowercase());
+            let since = &log[n + 1..log.len().min(began.unwrap_or(log.len()) + 1)];
+            let Some(before) = since.first().filter(|_| !starts(&words, &go_on))
+            else {
+                continue;
+            };
+            let is_set_at_first = || {
+                starts(&words, &["reset:", "branch: reset"]) && began == Some(n + 1)
+            };
+            if (!has(entry.new, before.new) || is_set_at_first())
+                && !since.iter().any(|before| has(before.new, entry.new))
+            {
+                began = Some(n);
+            }
         }
+        began.map(|n| Self {
+            with: log[n].new,
+            at: log[n].at,
+        })
     }
-    began.map(|began| log[began].new)
 }
 
 fn came_to(words: &str) -> bool {
@@ -1107,18 +1132,26 @@ impl Looker {
         let own = parted
             .flat_map(|parted| parted.own.iter().copied())
             .collect();
-        let mut begun = Vec::new();
-        let mut began = Vec::new();
-        let logs: Vec<_> = refs
+        let all_logs: Vec<_> = refs
             .branches
             .iter()
-            .map(|(name, _)| {
-                let log = log_of(repo, name);
-                begun.push(log.last().map_or(i64::MAX, |entry| entry.at));
-                began.push(began_at(repo, &log));
-                was_at(repo, &log, &own)
-            })
+            .map(|(name, _)| log_of(repo, name))
             .collect();
+        let logs: Vec<_> =
+            all_logs.iter().map(|log| was_at(repo, log, &own)).collect();
+        // Found for those alone that have commits of another.
+        let began: Vec<OnceCell<Option<Began>>> =
+            rows.iter().map(|_| OnceCell::new()).collect();
+        let began = |n: usize| {
+            let began = began[n].get_or_init(|| match all_logs.get(n) {
+                Some(log) => Began::of(repo, log),
+                None => {
+                    let own = Repository::open(rows[n].worktree.as_ref()?).ok()?;
+                    Began::of(repo, &log_of(&own, "HEAD"))
+                }
+            });
+            began.as_ref()
+        };
         let mut first: HashMap<Oid, (FirstAt, usize)> = HashMap::new();
         for (n, log) in logs.iter().enumerate() {
             for (commit, at) in log {
@@ -1160,8 +1193,7 @@ impl Looker {
                 continue;
             };
             // While git rebases it the log is still that of before.
-            let began =
-                tip.filter(|_| tip == row.head).and_then(|_| *began.get(n)?);
+            let is_as_told = tip.is_none() || tip == row.head;
             let had = OnceCell::new();
             let had = |commit: &Oid, began: Oid| {
                 let had = had.get_or_init(|| parted.from.had_at(repo, began));
@@ -1177,14 +1209,14 @@ impl Looker {
                 if lower == n {
                     return false;
                 }
-                let Some(began) = began else {
+                let Some(began) = began(n).filter(|_| is_as_told) else {
                     return !is_above();
                 };
                 let is_first_here =
                     first.get(&commit).is_some_and(|(_, first)| *first == n);
                 // One without a commit of its own stands on none that has gone on from there.
                 !is_first_here
-                    && had(&commit, began)
+                    && had(&commit, began.with)
                     && !(tip == Some(commit) && is_above())
             };
             // The nearest is the one that itself has the most of them, so no commit that another
@@ -1221,7 +1253,11 @@ impl Looker {
         }
         // Two that were each set to the other at times can have commits of each other. The oldest of
         // such a circle stands on none of them.
-        for n in 0..begun.len() {
+        let begun = |n: usize| {
+            let first = || all_logs[n].last().map(|entry| entry.at);
+            began(n).map(|began| began.at).or_else(first)
+        };
+        for n in 0..all_logs.len() {
             let mut circle = vec![n];
             while let Some(lower) = stands[circle[circle.len() - 1]]
                 && !circle.contains(&lower)
@@ -1229,7 +1265,9 @@ impl Looker {
                 circle.push(lower);
             }
             if stands[circle[circle.len() - 1]] == Some(n) {
-                let oldest = circle.into_iter().min_by_key(|n| (begun[*n], *n));
+                let oldest = circle
+                    .into_iter()
+                    .min_by_key(|n| (begun(*n).unwrap_or(i64::MAX), *n));
                 stands[oldest.unwrap_or(n)] = None;
             }
         }
@@ -2087,6 +2125,8 @@ mod tests {
         repo.git("reset -q --hard HEAD~1");
         repo.git("reset -q --hard HEAD@{1}");
         assert_eq!(told(&repo), both, "the merge is back");
+        repo.git("commit -q --amend -m again");
+        assert_eq!(told(&repo), both, "the merge is amended");
     }
 
     #[test]
@@ -2125,6 +2165,83 @@ mod tests {
         repo.add("mains", 16);
         repo.git("rebase -q --update-refs main high");
         assert_eq!(told(&repo), ["high on middle +4 -0", low, middle]);
+    }
+
+    #[test]
+    fn a_branch_that_was_rebased_onto_a_part_of_it_stands_on_that() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b feature");
+        for (n, name) in ["one", "two", "three"].iter().enumerate() {
+            repo.add(name, 1 << n);
+        }
+        repo.git("checkout -q -b part-1 HEAD~2");
+        repo.add("more", 8);
+        repo.git("rebase -q part-1 feature");
+        let both = ["feature on part-1 +6 -0", "part-1 on main +9 -0"];
+        assert_eq!(told(&repo), both);
+        assert_eq!(settled(&repo.root).files.len(), 2);
+        repo.git("checkout -q part-1");
+        assert_eq!(settled(&repo.root).files.len(), 2);
+    }
+
+    #[test]
+    fn a_stack_that_a_tool_has_moved_stands_on_itself() {
+        for words in ["", "-m moved "] {
+            let mut repo = Repo::with_stack();
+            repo.git("branch old high");
+            repo.git("checkout -q main");
+            repo.add("mains", 16);
+            repo.git("checkout -q --detach");
+            repo.git("cherry-pick old~2 old~1 old");
+            for (n, name) in ["high", "middle", "low"].iter().enumerate() {
+                repo.git(&format!("update-ref {words}refs/heads/{name} HEAD~{n}"));
+            }
+            repo.git("checkout -q high");
+            repo.git("branch -q -D old");
+            let stack = ["high on middle +4 -0", "low on main +1 -0"];
+            let all = [stack[0], stack[1], "middle on low +2 -0"];
+            assert_eq!(told(&repo), all, "{words:?}");
+            assert_eq!(settled(&repo.root).base, "middle", "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_is_set_on_another_before_its_work_stands_on_that() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q -b new main");
+        repo.git("reset -q --hard low");
+        repo.add("new", 8);
+        assert_eq!(told(&repo)[3], "new on low +8 -0");
+    }
+
+    #[test]
+    fn a_worktree_on_no_branch_that_took_others_in_stands_on_none_of_them() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        repo.add("own", 1);
+        for name in ["agent-1", "agent-2"] {
+            repo.git(&format!("checkout -q -b {name} work"));
+            repo.add(&format!("{name}-a"), 2);
+            repo.add(&format!("{name}-b"), 2);
+        }
+        repo.git("checkout -q main");
+        repo.git("worktree add -q --detach ../loose work");
+        let loose = repo.root.with_file_name("loose");
+        repo.git_in(&loose, "merge -q --no-edit agent-1");
+        repo.git_in(&loose, "merge -q --no-edit agent-2");
+        let loose_on = |repo: &Repo| {
+            let work = seen(repo, &repo.root).remove("loose").unwrap();
+            (work.stands_on.short, work.lines.unwrap().added)
+        };
+        assert_eq!(loose_on(&repo), ("work".to_string(), 8));
+        assert_eq!(settled(&loose).files.len(), 4);
+        // It goes on from another commit.
+        repo.git_in(&loose, "checkout -q agent-1");
+        repo.git_in(&loose, "checkout -q --detach");
+        fs::write(loose.join("last"), "last\n").unwrap();
+        repo.git_in(&loose, "add -A");
+        repo.git_in(&loose, "commit -q -m last");
+        assert_eq!(loose_on(&repo), ("agent-1".to_string(), 1));
     }
 
     #[test]
