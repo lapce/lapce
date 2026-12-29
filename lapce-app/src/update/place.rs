@@ -12,7 +12,7 @@ use lapce_core::directory::Directory;
 use super::{Failure, Folder, Step, program, step};
 
 /// A program of the system that takes longer does not come to an end.
-const LONGEST: Duration = Duration::from_secs(180);
+pub const LONGEST: Duration = Duration::from_secs(180);
 
 /// The Lapce that an update replaces.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,6 +145,19 @@ impl Place {
         };
         let _ = std::fs::remove_file(downloaded);
         Ok(new)
+    }
+
+    /// Whether `new` is signed as the app that it replaces, where that is signed by a team.
+    pub fn check_signature(&self, new: &Path) -> Result<(), Failure> {
+        #[cfg(target_os = "macos")]
+        if let Place::App(app) = self
+            && let Some(requirement) = super::signature::requirement_of(app)?
+            && !super::signature::is_signed_as(new, &requirement)?
+        {
+            return Err(Failure::NotReleased);
+        }
+        let _ = new;
+        Ok(())
     }
 
     /// The program of `new`, unless that is an installer.

@@ -3,7 +3,10 @@
 use std::{sync::Arc, time::Duration};
 
 use floem::reactive::{SignalGet, SignalUpdate};
-use lapce_app::{command::LapceWorkbenchCommand, update::testing};
+use lapce_app::{
+    command::LapceWorkbenchCommand,
+    update::{ReleaseInfo, testing},
+};
 use winit::event::{Ime, WindowEvent};
 
 use crate::{
@@ -17,7 +20,9 @@ use crate::{
         open_an_untitled_file, open_confirmed, pass_time, replace_with_a_folder,
         restart, two_files, type_unsaved, with_first_tab,
     },
-    updating::{Installed, NEW, OLD, Server, kinds, release, version_of},
+    updating::{
+        Installed, LATEST, NEW, OLD, REFUSAL, Server, kinds, release, version_of,
+    },
 };
 
 /// Lapce with a release to update to, as if it was the stand-in at `installed`.
@@ -44,7 +49,14 @@ impl Updated {
         testing::run_as(installed.program(), place, Vec::new());
         let server = Server::start(&installed.path().join("release"), false);
         let lapce = Lapce::start(fixture.with_network());
-        let release = release(&server.url, &installed.place().asset());
+        testing::release_from(format!("{}/{LATEST}", server.url));
+        // What was heard of an hour ago, and is gone.
+        let release = ReleaseInfo {
+            tag_name: "nightly".to_string(),
+            target_commitish: "0123456789".to_string(),
+            assets: Vec::new(),
+            version: "1.5.0".to_string(),
+        };
         lapce.with_app(move |app| app.latest_release.set(Arc::new(Some(release))));
         Updated {
             lapce,
@@ -268,7 +280,8 @@ pub fn two_windows_that_ask_for_the_update_get_one() {
             })
         })
     });
-    assert_eq!(updated.server.asked().len(), 1);
+    // The release and its file.
+    assert_eq!(updated.server.asked().len(), 2);
     assert_question(&updated.lapce, "c.txt", RESTART_KEPT);
 }
 
@@ -458,7 +471,7 @@ pub fn enter_gives_no_answer_to_the_updates_question() {
     assert!(updated.is_updating());
     // On an answer that has the focus it gives that one.
     updated.lapce.press_key("Tab", &[]);
-    updated.lapce.press_key("Enter", &[]);
+    updated.lapce.press_key_closing_window("Enter", &[]);
     updated.assert_it_restarts();
     let saved = on_disk(&updated.lapce, "a.txt").unwrap();
     assert_eq!(saved, "MINE alpha\n");
@@ -494,7 +507,9 @@ pub fn quitting_takes_the_place_of_the_updates_question() {
 pub fn a_failed_update_says_why_and_lapce_goes_on() {
     let mut updated = Updated::with_unsaved_text();
     let asset = updated.installed.place().asset();
-    let path = updated.installed.path().join("release").join(&asset);
+    let folder = updated.installed.path().join("release");
+    std::fs::write(folder.join(LATEST), release(&folder, "nightly")).unwrap();
+    let path = folder.join(&asset);
     let away = path.with_extension("away");
     std::fs::rename(&path, &away).unwrap();
     updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
@@ -506,6 +521,155 @@ pub fn a_failed_update_says_why_and_lapce_goes_on() {
     updated.assert_it_stays();
     std::fs::rename(&away, &path).unwrap();
     updated.ask_and_wait_for_the_question();
+}
+
+pub fn an_update_shows_and_takes_the_release_that_is_there_now() {
+    let mut updated = Updated::with_unsaved_text();
+    let shown = |updated: &Updated| {
+        updated.lapce.with_app(|app| {
+            let release = app.latest_release.get_untracked();
+            release.as_ref().as_ref().unwrap().version.clone()
+        })
+    };
+    assert_eq!(shown(&updated), "1.5.0");
+    updated.ask_and_wait_for_the_question();
+    let number = env!("CARGO_PKG_VERSION");
+    assert_eq!(shown(&updated), format!("{number}+Nightly.abcdef0"));
+}
+
+pub fn an_update_to_the_version_that_runs_says_so() {
+    let mut updated = Updated::with_unsaved_text();
+    let folder = updated.installed.path().join("release");
+    let own = lapce_core::meta::VERSION;
+    let told = release(&folder, &format!("v{own}"));
+    std::fs::write(folder.join(LATEST), told).unwrap();
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let expected = format!("Lapce {own} is the latest version already.");
+    assert_eq!(messages(&updated.lapce), [expected]);
+    let is_error = updated.lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        let messages = tab.messages.get_untracked();
+        messages[0].message.typ == lsp_types::MessageType::ERROR
+    });
+    assert!(!is_error, "nothing failed");
+    updated.assert_it_stays();
+    updated.lapce.with_app(move |app| {
+        let release = app.latest_release.get_untracked();
+        assert_eq!(release.as_ref().as_ref().unwrap().version, own);
+    });
+}
+
+/// An update that was heard of if `known`, and a GitHub that then answers with `status`.
+fn refused(known: bool, status: &str) -> Updated {
+    let updated = Updated::with_unsaved_text();
+    let release = lapce_app::update::get_latest_release().unwrap();
+    let release = Arc::new(known.then_some(release));
+    let app = &updated.lapce;
+    app.with_app(move |app| app.latest_release.set(release));
+    let folder = updated.installed.path().join("release");
+    std::fs::write(folder.join(REFUSAL), status).unwrap();
+    updated
+}
+
+/// Within an hour from now, as the clock of the person shows it.
+fn free_again() -> (String, String) {
+    let time = chrono::Local::now() + chrono::TimeDelta::minutes(37);
+    let time_of = time.timestamp();
+    let header = format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset: {time_of}");
+    (header, time.format("%H:%M").to_string())
+}
+
+pub fn an_update_goes_on_with_what_is_known_if_github_takes_no_question() {
+    let (header, _) = free_again();
+    let mut updated = refused(true, &format!("403 Forbidden\r\n{header}"));
+    updated.ask_and_wait_for_the_question();
+    answer(&updated.lapce, WITHOUT);
+    updated.assert_it_restarts();
+}
+
+/// There can be a later one since that was heard.
+pub fn a_refusal_is_not_taken_for_the_latest_version() {
+    let (header, time) = free_again();
+    let mut updated = refused(true, &format!("403 Forbidden\r\n{header}"));
+    let own = lapce_core::meta::VERSION;
+    updated.lapce.with_app(move |app| {
+        let known = app.latest_release.get_untracked();
+        let mut known = known.as_ref().clone().unwrap();
+        known.version = own.to_string();
+        app.latest_release.set(Arc::new(Some(known)));
+    });
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let expected = format!(
+        "GitHub takes no more questions from this network until {time}. Try again then.\nLapce {own} stays as it is."
+    );
+    assert_eq!(messages(&updated.lapce), [expected]);
+    updated.assert_it_stays();
+}
+
+pub fn an_update_to_a_replaced_file_waits_until_github_takes_questions() {
+    let (header, time) = free_again();
+    let mut updated = refused(true, &format!("403 Forbidden\r\n{header}"));
+    let file = updated.installed.place().asset();
+    let file = updated.installed.path().join("release").join(file);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.push(0);
+    std::fs::write(&file, bytes).unwrap();
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let own = lapce_core::meta::VERSION;
+    let expected = format!(
+        "GitHub takes no more questions from this network until {time}. Try again then.\nLapce {own} stays as it is."
+    );
+    assert_eq!(messages(&updated.lapce), [expected]);
+    updated.assert_it_stays();
+}
+
+pub fn an_update_that_nothing_is_known_of_says_that_github_takes_no_question() {
+    let mut updated = refused(false, "429 Too Many Requests");
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let said = messages(&updated.lapce).remove(0);
+    let expected =
+        "GitHub takes no more questions from this network for now. Try again later.";
+    assert_eq!(said.lines().next(), Some(expected));
+    updated.assert_it_stays();
+}
+
+/// GitHub gives `x-ratelimit-reset` with each answer, and a proxy of a company refuses with none.
+pub fn an_update_that_is_refused_for_something_else_says_so() {
+    let (header, _) = free_again();
+    let header = header.replace("remaining: 0", "remaining: 41");
+    let mut updated = refused(false, &format!("403 Forbidden\r\n{header}"));
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let said = messages(&updated.lapce).remove(0);
+    let expected =
+        "The new version can't be downloaded: GitHub answers 403 Forbidden.";
+    assert_eq!(said.lines().next(), Some(expected));
+    updated.assert_it_stays();
+}
+
+pub fn an_update_goes_on_with_what_is_known_if_github_is_refused() {
+    let mut updated = refused(true, "403 Forbidden");
+    updated.ask_and_wait_for_the_question();
+    answer(&updated.lapce, WITHOUT);
+    updated.assert_it_restarts();
+}
+
+/// As for too many questions at a time, whatever is left of the hour's.
+pub fn an_update_waits_as_long_as_github_says() {
+    let (header, _) = free_again();
+    let header = header.replace("remaining: 0", "remaining: 41");
+    let before = chrono::Local::now();
+    let status = format!("403 Forbidden\r\n{header}\r\nretry-after: 7200");
+    let mut updated = refused(false, &status);
+    updated.ask_and_wait("a message", |lapce| !messages(lapce).is_empty());
+    let said = messages(&updated.lapce).remove(0);
+    let after = chrono::Local::now();
+    let mut expected = [before, after].map(|time| {
+        let time = (time + chrono::TimeDelta::hours(2)).format("%H:%M");
+        format!("GitHub takes no more questions from this network until {time}. Try again then.")
+    }).into_iter();
+    let said = said.lines().next().unwrap();
+    assert!(expected.any(|expected| expected == said), "{said}");
+    updated.assert_it_stays();
 }
 
 /// Where it fails last, everything was put in place.
