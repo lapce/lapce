@@ -5,24 +5,32 @@
 //! A program that another thread starts in between gets the pipe's end too, and
 //! whoever reads the pipe to its end then waits until that program ends, which a
 //! language server or a shell may not do for hours. So on macOS one process is
-//! started at a time. Only the start is held, never the wait.
+//! started at a time. Only the start is held, never the wait. A start can hang
+//! too, where the program or its folder is on a drive that does not answer: the
+//! others do not wait for it longer than [`HANGS_AFTER`].
 
 #![allow(clippy::disallowed_methods)]
 
 use std::{
     io::Result,
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
+use parking_lot::{Mutex, MutexGuard};
+
 static STARTING: Mutex<()> = Mutex::new(());
+
+/// Most starts take a few milliseconds.
+const HANGS_AFTER: Duration = Duration::from_secs(3);
 
 /// Hold what this gives while a library starts a process by itself, and no
 /// longer.
 #[must_use]
 pub fn starting() -> Option<MutexGuard<'static, ()>> {
     cfg!(target_os = "macos")
-        .then(|| STARTING.lock().unwrap_or_else(PoisonError::into_inner))
+        .then(|| STARTING.try_lock_for(HANGS_AFTER))
+        .flatten()
 }
 
 /// How a [`Command`] is started in place of its own `spawn`, `output` and
@@ -60,11 +68,25 @@ impl Start for Command {
 mod tests {
     use std::{
         process::{Command, Stdio},
-        sync::Barrier,
+        sync::{Barrier, mpsc},
         time::{Duration, Instant},
     };
 
-    use super::Start;
+    use super::{Start, starting};
+
+    #[test]
+    fn a_start_that_hangs_does_not_hold_up_the_others() {
+        let hangs = starting();
+        let (sender, ended) = mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let status = Command::new("/usr/bin/true").start_for_status();
+            sender.send(status).unwrap();
+        });
+        let ended = ended.recv_timeout(Duration::from_secs(10));
+        drop(hangs);
+        other.join().unwrap();
+        assert!(ended.is_ok_and(|status| status.unwrap().success()));
+    }
 
     #[test]
     fn a_process_does_not_wait_for_one_started_beside_it() {

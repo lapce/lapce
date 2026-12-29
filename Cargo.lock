@@ -3298,6 +3298,7 @@ dependencies = [
  "libloading",
  "lsp-types",
  "once_cell",
+ "parking_lot",
  "regex",
  "remain",
  "slotmap",
