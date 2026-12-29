@@ -1,0 +1,678 @@
+//! New worktrees for branches. git's own command makes them, so that its hooks and filters run.
+
+use std::{
+    fs::{self, File},
+    io::{self, Read, Seek},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Result, anyhow, bail};
+use git2::Repository;
+use lapce_core::{directory::Directory, process::Start};
+use lapce_rpc::source_control::{MadeWorktree, NewWorktree};
+
+use crate::dispatch::WorkspaceRepository;
+
+/// Where the worktrees go unless a setting has another folder.
+const FOLDER: &str = "../{repository}.worktrees";
+
+/// The variables that tell git of a repository, by `git rev-parse --local-env-vars`. They are set
+/// where git has started Lapce, as its editor.
+const OF_A_REPOSITORY: [&str; 16] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// The most of git's words that are told, from their end.
+const WORDS_AT_MOST: usize = 2_000;
+
+/// The place of a new worktree for the branch `branch`, by its full name. `setting` is a folder as
+/// a person wrote it, or nothing.
+pub(crate) fn place(
+    workspace: &Path,
+    branch: &str,
+    setting: &str,
+) -> Result<NewWorktree> {
+    let files = WorkspaceRepository::of(workspace)?;
+    let within = folder_of_worktrees(&files, setting)?;
+    let folder = within.join(short_of(branch)?);
+    is_in_no_other(&folder, &within)?;
+    Ok(NewWorktree {
+        shown: shown(&folder),
+        folder,
+        within,
+    })
+}
+
+/// Makes it, and waits for git however long that takes. An error is for a person to read.
+pub(crate) fn make(
+    workspace: &Path,
+    branch: &str,
+    new: &NewWorktree,
+) -> Result<MadeWorktree> {
+    make_with(Command::new("git"), workspace, branch, new)
+}
+
+fn make_with(
+    mut command: Command,
+    workspace: &Path,
+    branch: &str,
+    new: &NewWorktree,
+) -> Result<MadeWorktree> {
+    let files = WorkspaceRepository::of(workspace)?;
+    let short = short_of(branch)?;
+    is_in_no_other(&new.folder, &new.within)?;
+    let common = files.repo.commondir();
+    command
+        .current_dir(files.path_of(Path::new("")))
+        .args(["worktree", "add", "-q"]);
+    if is_in_the_way_of_none_but_removed(&files.repo, branch, new) {
+        command.arg("-f");
+    }
+    command.arg(&new.folder).arg(short);
+    // Nobody is there to answer, neither at a terminal nor in a window of its own.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+    for name in OF_A_REPOSITORY {
+        command.env_remove(name);
+    }
+    outlive_lapce(&mut command);
+    // Not a pipe: writing into one that nobody reads any more would end git.
+    let mut words = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(words.try_clone()?)
+        .stderr(words.try_clone()?);
+
+    let missing: Vec<_> = new
+        .folder
+        .ancestors()
+        .take_while(|folder| fs::symlink_metadata(folder).is_err())
+        .collect();
+    let status = match command.start_for_status() {
+        Ok(status) => status,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            bail!("Lapce needs the git command for this, and there is none.")
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let words = last_of(&mut words)?;
+    if is_whole(common, branch, &new.folder, status.success()) {
+        let words = (!status.success() && !words.is_empty()).then_some(words);
+        return Ok(MadeWorktree {
+            folder: new.folder.clone(),
+            words,
+        });
+    }
+    // Only those that are empty go.
+    for folder in missing {
+        if fs::remove_dir(folder).is_err() && folder.exists() {
+            break;
+        }
+    }
+    match words.is_empty() {
+        true => bail!("git ended with {status}."),
+        false => bail!(words),
+    }
+}
+
+fn short_of(branch: &str) -> Result<&str> {
+    let short = branch.strip_prefix("refs/heads/");
+    short.ok_or_else(|| anyhow!("{branch} is no branch"))
+}
+
+fn folder_of_worktrees(
+    files: &WorkspaceRepository,
+    setting: &str,
+) -> Result<PathBuf> {
+    let repo = &files.repo;
+    let main = match repo.is_worktree() {
+        false => Some(files.path_of(Path::new(""))),
+        true => {
+            let main = Repository::open(repo.commondir())?;
+            main.workdir().map(Path::to_path_buf)
+        }
+    };
+    let is_bare = main.is_none();
+    let main = main.unwrap_or_else(|| repo.commondir().to_path_buf());
+    // Without a slash at the end.
+    let main: PathBuf = main.components().collect();
+    let above = main.parent().unwrap_or(&main);
+    let name = main.file_name().unwrap_or_default().to_string_lossy();
+    let setting = setting.trim();
+    if is_bare && setting.is_empty() && name.starts_with('.') {
+        return Ok(above.to_path_buf());
+    }
+    let name = match is_bare {
+        true => name.strip_suffix(".git").unwrap_or(&name),
+        false => &name,
+    };
+    let folder = if setting.is_empty() { FOLDER } else { setting };
+    let folder = folder.replace("{repository}", name);
+    let home =
+        || Directory::home_dir().ok_or_else(|| anyhow!("There is no home folder"));
+    let folder = match folder.strip_prefix('~') {
+        Some("") => home()?,
+        Some(rest) if rest.starts_with(['/', std::path::MAIN_SEPARATOR]) => {
+            home()?.join(&rest[1..])
+        }
+        _ => main.join(folder),
+    };
+    Ok(plain(&folder))
+}
+
+/// Without the "..", each of which takes away what a person sees before it.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+fn shown(folder: &Path) -> String {
+    let home = Directory::home_dir();
+    let in_home =
+        home.and_then(|home| folder.strip_prefix(home).ok().map(PathBuf::from));
+    let shown = match in_home {
+        Some(rest) => Path::new("~").join(rest),
+        None => folder.to_path_buf(),
+    };
+    shown.display().to_string()
+}
+
+/// A worktree within another one would be among the changes of that.
+fn is_in_no_other(folder: &Path, within: &Path) -> Result<()> {
+    let above = folder.ancestors().skip(1);
+    let mut between = above.take_while(|above| *above != within);
+    match between.find(|above| above.join(".git").exists()) {
+        Some(other) => bail!(
+            "{} is a worktree, and the new one would be within it.",
+            shown(other)
+        ),
+        None => Ok(()),
+    }
+}
+
+/// What git keeps of a worktree beside it.
+struct Known {
+    /// Its folder in the one of the repository.
+    own: PathBuf,
+    folder: PathBuf,
+}
+
+impl Known {
+    fn all(common: &Path) -> Vec<Self> {
+        let entries = fs::read_dir(common.join("worktrees")).into_iter().flatten();
+        let own = entries.flatten().map(|entry| entry.path());
+        own.filter_map(|own| {
+            let file = fs::read_to_string(own.join("gitdir")).ok()?;
+            // It can be told from here.
+            let folder = plain(&own.join(file.trim_end())).parent()?.to_path_buf();
+            Some(Self { own, folder })
+        })
+        .collect()
+    }
+
+    fn is_locked(&self) -> bool {
+        self.own.join("locked").exists()
+    }
+}
+
+/// Whether the branch is checked out where git's own files are in `own`, or is rebased there.
+fn holds(own: &Path, branch: &str) -> bool {
+    let is_it = |file: &str, before: &str| {
+        let text = fs::read_to_string(own.join(file)).unwrap_or_default();
+        text.trim_end().strip_prefix(before) == Some(branch)
+    };
+    is_it("HEAD", "ref: ")
+        || is_it("rebase-merge/head-name", "")
+        || is_it("rebase-apply/head-name", "")
+}
+
+/// Whether git would refuse because of worktrees whose folders somebody has removed, and of nothing
+/// else. To force it also overrides a branch that is in use, and one can be on a drive that is not
+/// there now.
+fn is_in_the_way_of_none_but_removed(
+    repo: &Repository,
+    branch: &str,
+    new: &NewWorktree,
+) -> bool {
+    let common = repo.commondir();
+    let is_in_main = Repository::open(common).is_ok_and(|main| !main.is_bare());
+    if is_in_main && holds(common, branch) {
+        return false;
+    }
+    let place = real(&new.folder);
+    let within = real(&new.within);
+    let mut in_the_way = Known::all(common)
+        .into_iter()
+        .filter(|known| holds(&known.own, branch) || real(&known.folder) == place)
+        .peekable();
+    in_the_way.peek().is_some()
+        && in_the_way.all(|known| {
+            let folder = real(&known.folder);
+            // The folder of all worktrees is removed as a whole too.
+            let above = match folder.starts_with(&within) {
+                true => within.parent(),
+                false => folder.parent(),
+            };
+            !known.is_locked()
+                && fs::symlink_metadata(&folder).is_err()
+                && above.is_some_and(Path::is_dir)
+        })
+}
+
+/// Whether the worktree is there as git makes it. It is locked till it has all of its files, and a
+/// hook can have switched the branch since.
+fn is_whole(common: &Path, branch: &str, folder: &Path, has_made_it: bool) -> bool {
+    let place = real(folder);
+    folder.join(".git").exists()
+        && Known::all(common).iter().any(|known| {
+            real(&known.folder) == place
+                && !known.is_locked()
+                && (has_made_it || holds(&known.own, branch))
+        })
+}
+
+/// By the real path of as much of it as is there.
+fn real(path: &Path) -> PathBuf {
+    for above in path.ancestors() {
+        if let Ok(real) = above.canonicalize() {
+            let rest = path.strip_prefix(above).unwrap_or(Path::new(""));
+            return real.join(rest).components().collect();
+        }
+    }
+    path.to_path_buf()
+}
+
+fn last_of(file: &mut File) -> Result<String> {
+    file.rewind()?;
+    let mut words = Vec::new();
+    file.read_to_end(&mut words)?;
+    let words = String::from_utf8_lossy(&words);
+    // What is after the last return of a line is what is seen of it.
+    let seen = |line: &str| {
+        line.trim_end()
+            .rsplit('\r')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    let words = words.lines().map(seen).collect::<Vec<_>>().join("\n");
+    let words = words.trim();
+    let mut start = words.len().saturating_sub(WORDS_AT_MOST);
+    while !words.is_char_boundary(start) {
+        start += 1;
+    }
+    Ok(words[start..].to_string())
+}
+
+/// It gets no signal that is sent as Lapce or the terminal around it ends, and has no terminal.
+#[cfg(unix)]
+fn outlive_lapce(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: `setsid` is safe to call between fork and exec, and it touches no memory.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+}
+
+#[cfg(windows)]
+fn outlive_lapce(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+        thread,
+        time::Duration,
+    };
+
+    use anyhow::Result;
+    use lapce_rpc::source_control::MadeWorktree;
+
+    use super::{make_with, place};
+    use crate::piece_of_work::tests::{Repo, contents};
+
+    fn command() -> Command {
+        let mut command = Command::new("git");
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "none");
+        command
+    }
+
+    fn full(branch: &str) -> String {
+        format!("refs/heads/{branch}")
+    }
+
+    fn make(workspace: &Path, branch: &str) -> Result<MadeWorktree> {
+        let new = place(workspace, &full(branch), "")?;
+        make_with(command(), workspace, &full(branch), &new)
+    }
+
+    /// The branches "low" and "feat/x", and a file in the last commit.
+    fn repo() -> Repo {
+        let mut repo = Repo::new();
+        repo.commit_file("text\n");
+        repo.git("branch low");
+        repo.git("branch feat/x");
+        repo
+    }
+
+    fn beside(repo: &Repo, name: &str) -> PathBuf {
+        repo.root.parent().unwrap().join(name)
+    }
+
+    /// It is on its branch, with all of its files.
+    #[track_caller]
+    fn assert_made(repo: &mut Repo, folder: &Path, branch: &str) {
+        assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "text\n");
+        let folder = folder.to_path_buf();
+        assert_eq!(repo.git_in(&folder, "symbolic-ref HEAD"), full(branch));
+        assert_eq!(repo.git_in(&folder, "status --porcelain"), "");
+    }
+
+    #[test]
+    fn a_worktree_is_beside_the_main_folder_by_its_branch() {
+        let mut repo = repo();
+        let within = beside(&repo, "repo.worktrees");
+        let made = make(&repo.root, "low").unwrap();
+        assert_eq!((&made.folder, &made.words), (&within.join("low"), &None));
+        assert_made(&mut repo, &made.folder, "low");
+        // As a person sees it in a worktree.
+        let other = make(&made.folder, "feat/x").unwrap().folder;
+        assert_eq!(other.canonicalize().unwrap(), {
+            within.join("feat/x").canonicalize().unwrap()
+        });
+        assert_made(&mut repo, &other, "feat/x");
+        let taken = make(&repo.root, "main").unwrap_err().to_string();
+        assert!(taken.contains("main"), "{taken}");
+        assert!(!within.join("main").exists());
+    }
+
+    #[test]
+    fn a_setting_has_another_folder() {
+        let repo = repo();
+        let of = |setting: &str| place(&repo.root, &full("low"), setting).unwrap();
+        let home = lapce_core::directory::Directory::home_dir().unwrap();
+        for (setting, folder) in [
+            ("", beside(&repo, "repo.worktrees")),
+            ("  ", beside(&repo, "repo.worktrees")),
+            ("../all", beside(&repo, "all")),
+            (".trees", repo.root.join(".trees")),
+            ("~/trees/{repository}", home.join("trees").join("repo")),
+            ("~", home.clone()),
+        ] {
+            let new = of(setting);
+            assert_eq!(new.within, folder, "{setting:?}");
+            assert_eq!(new.folder, folder.join("low"));
+        }
+        let trees = Path::new("~").join("trees").join("low");
+        assert_eq!(of("~/trees").shown, trees.display().to_string());
+        let far = beside(&repo, "far");
+        assert_eq!(of(far.to_str().unwrap()).within, far);
+    }
+
+    #[test]
+    fn a_bare_clone_has_them_beside_it() {
+        let mut repo = repo();
+        for (bare, within) in [
+            ("clone.git", "clone.worktrees"),
+            ("clone", "clone.worktrees"),
+            ("all/.bare", "all"),
+        ] {
+            let from = repo.root.display().to_string();
+            let folder = beside(&repo, bare);
+            repo.git(&format!("clone -q --bare {from} {}", folder.display()));
+            let first =
+                beside(&repo, &format!("first-of-{}", bare.replace('/', "-")));
+            repo.git_in(
+                &folder,
+                &format!("worktree add -q {} main", first.display()),
+            );
+            let made = make(&first, "low").unwrap().folder;
+            let real = |path: &Path| path.canonicalize().unwrap();
+            assert_eq!(real(&made), real(&beside(&repo, within)).join("low"));
+            assert_made(&mut repo, &made, "low");
+            if within != "all" {
+                fs::remove_dir_all(beside(&repo, within)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_that_is_taken_is_left_as_it_is() {
+        let repo = repo();
+        let within = beside(&repo, "repo.worktrees");
+        fs::create_dir(&within).unwrap();
+        fs::write(within.join("low"), "a file\n").unwrap();
+        fs::write(within.join("feat"), "one above\n").unwrap();
+        let before = contents(&within);
+        for branch in ["low", "feat/x"] {
+            let words = make(&repo.root, branch).unwrap_err().to_string();
+            assert!(!words.is_empty());
+            assert_eq!(contents(&within), before, "{branch}: {words}");
+        }
+        fs::remove_file(within.join("low")).unwrap();
+        fs::create_dir(within.join("low")).unwrap();
+        fs::write(within.join("low/own"), "own\n").unwrap();
+        let before = contents(&within);
+        make(&repo.root, "low").unwrap_err();
+        assert_eq!(contents(&within), before);
+        // An empty one is none that anybody misses.
+        fs::remove_file(within.join("low/own")).unwrap();
+        make(&repo.root, "low").unwrap();
+    }
+
+    #[test]
+    fn none_is_made_within_another() {
+        let mut repo = repo();
+        let low = make(&repo.root, "low").unwrap().folder;
+        repo.git_in(&low, "checkout -q -b other");
+        repo.git("branch -D low");
+        repo.git("branch low/x");
+        let words = make(&repo.root, "low/x").unwrap_err().to_string();
+        let end = "low is a worktree, and the new one would be within it.";
+        assert!(words.ends_with(end), "{words}");
+        assert!(!low.join("x").exists());
+        // Nor in the place of one that is on another branch by now.
+        repo.git("branch -D low/x");
+        repo.git("branch low");
+        make(&repo.root, "low").unwrap_err();
+        assert_made(&mut repo, &low, "other");
+    }
+
+    #[test]
+    fn what_git_made_on_the_way_goes_again() {
+        let mut repo = repo();
+        repo.write(".gitattributes", "b.txt filter=bad\n");
+        repo.write("b.txt", "text\n");
+        repo.git("add -A");
+        repo.commit();
+        repo.git("branch -f feat/x");
+        repo.git("config filter.bad.smudge false");
+        repo.git("config filter.bad.required true");
+        let words = make(&repo.root, "feat/x").unwrap_err().to_string();
+        assert!(words.contains("bad"), "{words}");
+        assert!(!beside(&repo, "repo.worktrees").exists());
+        // The folders that were there stay.
+        fs::create_dir(beside(&repo, "repo.worktrees")).unwrap();
+        make(&repo.root, "feat/x").unwrap_err();
+        assert_eq!(contents(&beside(&repo, "repo.worktrees")).len(), 0);
+        repo.git("config filter.bad.smudge cat");
+        make(&repo.root, "feat/x").unwrap();
+    }
+
+    fn write_hook(repo: &Repo, text: &str) {
+        let hook = repo.root.join(".git/hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\n{text}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let all = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(&hook, all).unwrap();
+        }
+    }
+
+    #[test]
+    fn one_whose_hook_failed_is_there() {
+        let mut repo = repo();
+        write_hook(&repo, "echo all is lost; exit 3");
+        let made = make(&repo.root, "low").unwrap();
+        assert_eq!(made.words.as_deref(), Some("all is lost"));
+        assert_made(&mut repo, &made.folder, "low");
+        write_hook(&repo, "echo all is well");
+        assert_eq!(make(&repo.root, "feat/x").unwrap().words, None);
+    }
+
+    #[test]
+    fn one_whose_folder_was_removed_is_made_anew() {
+        let mut repo = repo();
+        let within = beside(&repo, "repo.worktrees");
+        let made = make(&repo.root, "low").unwrap().folder;
+        fs::remove_dir_all(&made).unwrap();
+        make(&repo.root, "low").unwrap();
+        // All of them.
+        make(&repo.root, "feat/x").unwrap();
+        fs::remove_dir_all(&within).unwrap();
+        for branch in ["low", "feat/x"] {
+            let made = make(&repo.root, branch).unwrap().folder;
+            assert_made(&mut repo, &made, branch);
+        }
+        // One that was elsewhere.
+        repo.git("branch far");
+        let far = beside(&repo, "far");
+        repo.git("worktree add -q ../far far");
+        fs::remove_dir_all(&far).unwrap();
+        assert_eq!(make(&repo.root, "far").unwrap().folder, within.join("far"));
+    }
+
+    #[test]
+    fn a_branch_that_is_in_use_or_on_a_drive_that_is_away_stays_there() {
+        let mut repo = repo();
+        repo.git("worktree add -q ../far low");
+        let refused = |repo: &Repo| {
+            let words = make(&repo.root, "low").unwrap_err().to_string();
+            assert!(words.contains("low"), "{words}");
+            assert!(!beside(repo, "repo.worktrees").exists());
+        };
+        refused(&repo);
+        repo.git("worktree lock ../far");
+        fs::remove_dir_all(beside(&repo, "far")).unwrap();
+        refused(&repo);
+        repo.git("worktree unlock ../far");
+        fs::create_dir(beside(&repo, "drive")).unwrap();
+        repo.git("worktree prune");
+        repo.git("worktree add -q ../drive/far low");
+        fs::remove_dir_all(beside(&repo, "drive")).unwrap();
+        refused(&repo);
+        // One is removed, and the main folder has the branch.
+        fs::create_dir(beside(&repo, "drive")).unwrap();
+        repo.git("symbolic-ref HEAD refs/heads/low");
+        refused(&repo);
+    }
+
+    #[test]
+    fn a_repository_that_the_environment_names_is_not_meant() {
+        let mut repo = repo();
+        let mut other = Repo::new();
+        other.git("branch low");
+        let before = contents(&other.root);
+        let new = place(&repo.root, &full("low"), "").unwrap();
+        let mut command = command();
+        let git = other.root.join(".git");
+        command
+            .env("GIT_INDEX_FILE", git.join("index"))
+            .env("GIT_WORK_TREE", &other.root)
+            .env("GIT_DIR", &git);
+        let made = make_with(command, &repo.root, &full("low"), &new).unwrap();
+        assert_made(&mut repo, &made.folder, "low");
+        assert_eq!(contents(&other.root), before);
+    }
+
+    #[test]
+    fn without_git_it_says_so() {
+        let repo = repo();
+        let new = place(&repo.root, &full("low"), "").unwrap();
+        let none = Command::new("no-git-by-this-name");
+        let err = make_with(none, &repo.root, &full("low"), &new).unwrap_err();
+        let words = "Lapce needs the git command for this, and there is none.";
+        assert_eq!(err.to_string(), words);
+        assert!(!new.within.exists());
+    }
+
+    #[test]
+    fn one_that_is_still_being_made_is_not_there_yet() {
+        let mut repo = repo();
+        repo.write(".gitattributes", "b.txt filter=slow\n");
+        repo.write("b.txt", "text\n");
+        repo.git("add -A");
+        repo.commit();
+        repo.git("branch -f low");
+        let goes_on = beside(&repo, "goes-on");
+        let config = repo.root.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        let path = goes_on.display().to_string().replace('\\', "/");
+        text += &format!(
+            "[filter \"slow\"]\n\
+             smudge = \"until test -e '{path}'; do sleep 0.02; done; cat\"\n"
+        );
+        fs::write(&config, text).unwrap();
+        let folder = beside(&repo, "repo.worktrees").join("low");
+        let made = thread::scope(|scope| {
+            let first = scope.spawn(|| make(&repo.root, "low"));
+            while !folder.join(".git").exists() {
+                assert!(!first.is_finished());
+                thread::sleep(Duration::from_millis(10));
+            }
+            let second = make(&repo.root, "low");
+            let is_kept = folder.exists() && !first.is_finished();
+            // Before anything can fail, as the first one waits for it.
+            fs::write(&goes_on, "").unwrap();
+            let first = first.join().unwrap();
+            second.unwrap_err();
+            assert!(is_kept);
+            first
+        });
+        assert_made(&mut repo, &made.unwrap().folder, "low");
+    }
+}

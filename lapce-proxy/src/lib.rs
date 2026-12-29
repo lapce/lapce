@@ -5,6 +5,7 @@ pub mod buffer;
 pub mod cli;
 pub mod disk;
 pub mod dispatch;
+mod new_worktree;
 mod piece_of_work;
 pub mod plugin;
 mod quiet_paths;
