@@ -72,10 +72,16 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use parking_lot::Mutex;
+
     use super::{Start, starting};
+
+    /// What waits for the start that hangs then starts all at once.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_start_that_hangs_does_not_hold_up_the_others() {
+        let _alone = ONE_AT_A_TIME.lock();
         let hangs = starting();
         let (sender, ended) = mpsc::channel();
         let other = std::thread::spawn(move || {
@@ -94,6 +100,7 @@ mod tests {
         const BESIDE: usize = 4;
         const LONG: Duration = Duration::from_secs(5);
 
+        let _alone = ONE_AT_A_TIME.lock();
         for round in 0..ROUNDS {
             let together = Barrier::new(2 * BESIDE);
             let slowest = std::thread::scope(|scope| {
