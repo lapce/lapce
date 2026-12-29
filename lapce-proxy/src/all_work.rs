@@ -1554,6 +1554,18 @@ mod tests {
         repo.add("l3", 1);
         let both = ["lower on main +3 -0", "upper on lower +1 -0"];
         assert_eq!(told(&repo), both);
+
+        // Within the same second, and whatever they are called.
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b z-lower");
+        repo.add("l1", 1);
+        repo.now -= 120;
+        repo.git("checkout -q -b a-upper");
+        repo.add("u1", 1);
+        repo.git("checkout -q z-lower");
+        repo.add("l3", 1);
+        let both = ["a-upper on z-lower +1 -0", "z-lower on main +2 -0"];
+        assert_eq!(told(&repo), both);
     }
 
     #[test]
@@ -1567,6 +1579,37 @@ mod tests {
         repo.git("branch -q -D gone");
         let same = ["one on main +1 -0", "two on main +1 -0"];
         assert_eq!(told(&repo), same, "two at one commit");
+    }
+
+    #[test]
+    fn a_commit_that_two_were_made_of_in_a_second_goes_by_their_names() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b gone");
+        repo.add("gone", 1);
+        repo.git("branch two");
+        repo.now -= 60;
+        repo.git("branch one");
+        repo.git("checkout -q one");
+        repo.git("branch -q -D gone");
+        repo.add("o", 2);
+        repo.git("checkout -q two");
+        repo.add("t", 4);
+        assert_eq!(told(&repo), ["one on main +3 -0", "two on one +4 -0"]);
+    }
+
+    #[test]
+    fn of_two_that_have_commits_of_each_other_the_oldest_is_the_lower_one() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b old");
+        repo.add("o1", 1);
+        repo.git("checkout -q -b new");
+        repo.add("n1", 1);
+        repo.git("checkout -q old");
+        repo.git("reset -q --hard new");
+        repo.add("o2", 1);
+        repo.git("checkout -q new");
+        repo.add("n2", 1);
+        assert_eq!(told(&repo), ["new on old +1 -0", "old on main +3 -0"]);
     }
 
     #[test]
