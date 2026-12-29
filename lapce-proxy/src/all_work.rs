@@ -2402,6 +2402,8 @@ mod tests {
         repo.commit_file("high\n");
         repo.git("checkout -q low");
         repo.commit_file("more\n");
+        repo.git("reset -q --soft main");
+        repo.git("commit -q -m again");
         repo.git("checkout -q high");
         let root = repo.root.clone();
         assert!(!repo.run(&root, "rebase low").0, "it stops");
