@@ -423,13 +423,21 @@ impl AppData {
         }
     }
 
-    /// Opens what a second start of Lapce was given.
-    pub fn open_paths_of_another_start(&self, paths: Vec<PathObject>) {
-        if let Some(window) = self.open_local_paths(paths) {
-            self.bring_forward(window);
-            // The terminal that it was started from is in front.
-            Window::from(window).focus();
-        }
+    /// Opens what a second start of Lapce was given. Returns the window that comes forward for it,
+    /// unless it is new.
+    pub fn open_paths_of_another_start(
+        &self,
+        paths: Vec<PathObject>,
+    ) -> Option<WindowId> {
+        let window = match self.active_window() {
+            // It is started to get to the Lapce that runs.
+            Some(window) if paths.is_empty() => window.window_id,
+            _ => self.open_local_paths(paths)?,
+        };
+        self.bring_forward(window);
+        // The terminal that it was started from is in front.
+        Window::from(window).focus();
+        Some(window)
     }
 
     pub fn run_app_command(&self, cmd: AppCommand) {

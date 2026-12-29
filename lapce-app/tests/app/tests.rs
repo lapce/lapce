@@ -1571,6 +1571,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("files_from_the_system_open_a_window_when_there_is_none", crate::given::files_from_the_system_open_a_window_when_there_is_none),
     Test::headless_only("a_file_of_this_machine_opens_beside_a_window_of_another", crate::given::a_file_of_this_machine_opens_beside_a_window_of_another),
     Test::headless_only("a_file_of_this_machine_opens_in_a_window_of_it_behind_one_of_another", crate::given::a_file_of_this_machine_opens_in_a_window_of_it_behind_one_of_another),
+    Test::headless_only("a_second_start_with_no_path_leaves_the_window_in_front", crate::given::a_second_start_with_no_path_leaves_the_window_in_front),
+    Test::headless_only("a_second_start_with_no_path_leaves_a_window_behind_where_it_is", crate::given::a_second_start_with_no_path_leaves_a_window_behind_where_it_is),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_opens_a_window_when_there_is_none", crate::no_folder::the_menu_bar_opens_a_window_when_there_is_none),
     #[cfg(target_os = "macos")]

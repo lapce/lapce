@@ -163,11 +163,15 @@ pub fn a_folder_from_the_system_opens_as_a_tab() {
     let mut lapce = Lapce::start(fixture());
     lapce.settle();
     let own = folders(&lapce)[0][0].clone();
-    let other = Some(lapce.fixture.workspace().join("other"));
+    let other = lapce.fixture.workspace().join("other");
     give(&mut lapce, &["other"]);
     lapce.wait_until_app("the folder", |lapce| folders(lapce)[0].len() == 2);
-    let tabs = folders(&lapce).remove(0);
-    assert!(tabs.contains(&own) && tabs.contains(&other), "{tabs:?}");
+    let mut tabs = folders(&lapce).remove(0);
+    let own = tabs.iter().position(|tab| *tab == own);
+    tabs.remove(own.expect("the first folder stays"));
+    // Windows can have the folder of the fixture by a short name.
+    let given = tabs[0].as_ref().unwrap().canonicalize().unwrap();
+    assert_eq!(given, other.canonicalize().unwrap());
 }
 
 #[cfg(target_os = "macos")]
@@ -208,4 +212,33 @@ pub fn a_file_of_this_machine_opens_in_a_window_of_it_behind_one_of_another() {
         files(lapce)[1] == ["a.txt", "c.txt"]
     });
     assert_eq!(folders(&lapce), before);
+}
+
+/// Starts Lapce again with no path, while a window of another machine is in front.
+#[track_caller]
+fn start_again_with_nothing(lapce: &mut Lapce) {
+    let before = folders(lapce);
+    lapce.with_app(|app| {
+        let front = app.active_window.get_untracked();
+        let window = app.open_paths_of_another_start(Vec::new());
+        assert_eq!(window, Some(front));
+    });
+    lapce.with_headless(|lapce| {
+        let _ = lapce.app.settle_within(Duration::from_millis(500));
+    });
+    assert_eq!(folders(lapce), before);
+}
+
+pub fn a_second_start_with_no_path_leaves_the_window_in_front() {
+    let mut lapce = Lapce::start(fixture());
+    lapce.settle();
+    show_another_machine(&mut lapce);
+    start_again_with_nothing(&mut lapce);
+}
+
+pub fn a_second_start_with_no_path_leaves_a_window_behind_where_it_is() {
+    let mut lapce = Lapce::start(fixture());
+    second_window(&mut lapce, "other", "c.txt");
+    show_another_machine(&mut lapce);
+    start_again_with_nothing(&mut lapce);
 }
