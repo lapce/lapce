@@ -37,7 +37,7 @@ pub(crate) fn piece_of_work(
     }))
 }
 
-fn name_of(repo: &Repository) -> Result<WorkName> {
+pub(crate) fn name_of(repo: &Repository) -> Result<WorkName> {
     // git takes the branch off HEAD while it rebases it.
     for state in ["rebase-merge", "rebase-apply"] {
         let name = fs::read_to_string(repo.path().join(state).join("head-name"));
@@ -55,15 +55,15 @@ fn name_of(repo: &Repository) -> Result<WorkName> {
     })
 }
 
-struct Entry {
-    old: Oid,
-    new: Oid,
-    at: i64,
-    words: String,
+pub(crate) struct Entry {
+    pub(crate) old: Oid,
+    pub(crate) new: Oid,
+    pub(crate) at: i64,
+    pub(crate) words: String,
 }
 
 /// The entries of a log, the last one first. A branch can have none.
-fn log_of(repo: &Repository, name: &str) -> Vec<Entry> {
+pub(crate) fn log_of(repo: &Repository, name: &str) -> Vec<Entry> {
     // To read a log that is not there makes it, and git then writes one that nobody wants.
     if !repo.reference_has_log(name).unwrap_or(false) {
         return Vec::new();
@@ -175,7 +175,7 @@ fn renamed_from(words: &str, branch: &str) -> Option<String> {
 }
 
 /// The branch that HEAD left for `branch` as that was made.
-fn left_as_it_was_made(
+pub(crate) fn left_as_it_was_made(
     head: &[Entry],
     made: &Entry,
     branch: &str,
@@ -241,16 +241,16 @@ pub(crate) mod tests {
     use super::piece_of_work;
     use crate::dispatch::{git_without_upkeep, leave_out_settings_of_the_user};
 
-    struct Repo {
+    pub(crate) struct Repo {
         _folder: tempfile::TempDir,
-        root: PathBuf,
+        pub(crate) root: PathBuf,
         /// The time that git writes, which each command puts a minute on.
-        now: i64,
+        pub(crate) now: i64,
     }
 
     impl Repo {
         /// On main, with a commit.
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             leave_out_settings_of_the_user();
             let folder = tempfile::tempdir().unwrap();
             let root = folder.path().join("repo");
@@ -266,19 +266,23 @@ pub(crate) mod tests {
         }
 
         #[track_caller]
-        fn git(&mut self, args: &str) -> String {
+        pub(crate) fn git(&mut self, args: &str) -> String {
             let root = self.root.clone();
             self.git_in(&root, args)
         }
 
         #[track_caller]
-        fn git_in(&mut self, folder: &PathBuf, args: &str) -> String {
+        pub(crate) fn git_in(&mut self, folder: &PathBuf, args: &str) -> String {
             let (is_ok, words) = self.run(folder, args);
             assert!(is_ok, "git {args}: {words}");
             words
         }
 
-        fn run(&mut self, folder: &PathBuf, args: &str) -> (bool, String) {
+        pub(crate) fn run(
+            &mut self,
+            folder: &PathBuf,
+            args: &str,
+        ) -> (bool, String) {
             self.now += 60;
             let mut command = git_without_upkeep();
             command
@@ -300,19 +304,19 @@ pub(crate) mod tests {
         }
 
         /// Gives its id.
-        fn commit(&mut self) -> String {
+        pub(crate) fn commit(&mut self) -> String {
             self.git("commit -q --allow-empty -m more");
             self.head()
         }
 
         /// One that another change of the same file is in the way of.
-        fn commit_file(&mut self, text: &str) -> String {
+        pub(crate) fn commit_file(&mut self, text: &str) -> String {
             fs::write(self.root.join("a.txt"), text).unwrap();
             self.git("add a.txt");
             self.commit()
         }
 
-        fn head(&mut self) -> String {
+        pub(crate) fn head(&mut self) -> String {
             self.git("rev-parse HEAD")
         }
 

@@ -32,7 +32,7 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::{FileDiff, OldText, Reference, ReviewBase, ReviewText},
+    source_control::{FileDiff, OldText, Reference, ReviewBase, ReviewText, WorkId},
     style::SemanticStyles,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
 };
@@ -381,6 +381,11 @@ pub enum ProxyNotification {
     /// from the root of the repository, with slashes, as the two machines can have other ones.
     CommentedFiles {
         paths: Vec<String>,
+    },
+    /// Asks to be told of all work there is in the repository, now and as it changes, with the bases
+    /// that a person chose for some of it. None asks for no more.
+    ListWork {
+        bases: Option<Vec<(WorkId, ReviewBase)>>,
     },
     LspCancel {
         id: i32,
@@ -772,6 +777,10 @@ impl ProxyRpcHandler {
 
     pub fn git_init(&self) {
         self.notification(ProxyNotification::GitInit {});
+    }
+
+    pub fn list_work(&self, bases: Option<Vec<(WorkId, ReviewBase)>>) {
+        self.notification(ProxyNotification::ListWork { bases });
     }
 
     pub fn review(&self, base: Option<ReviewBase>) {
