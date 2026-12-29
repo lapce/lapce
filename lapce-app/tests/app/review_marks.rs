@@ -799,30 +799,25 @@ pub fn a_file_that_nobody_has_marked_has_no_box_with_review_off() {
     assert!(!sees(&mut lapce, "CheckBox \"File,"));
 }
 
-/// Another program changes one of the two before it is marked as well.
+/// Another program writes one of the two before the list is told of it.
 pub fn what_changed_before_it_was_marked_with_others_is_left() {
     let fixture = files(&["a.txt"], &[]);
     let folder = fixture.workspace().to_path_buf();
-    for name in ["one", "two"] {
-        let own = folder.join(name);
-        std::fs::create_dir(&own).unwrap();
-        std::fs::write(own.join("text"), "text\n").unwrap();
-        git_in(&own, &["init", "-q"]);
-        git_in(&own, &["add", "."]);
-        git_in(&own, &["commit", "-qm", name]);
-    }
+    write_picture(&folder, "one.png", 1);
+    write_picture(&folder, "two.png", 2);
     let mut lapce = reading_a(fixture, DiffView::Unified);
-    press(&mut lapce, "r");
-    press(&mut lapce, "r");
-    let words = "All reviewed but one and 1 more, which have no lines to show.";
-    assert_eq!(note(&lapce).as_deref(), Some(words));
-    with_first_tab(&mut lapce, |tab| {
-        // As for one that is not in the list any more.
-        tab.review
-            .mark_files(&["one".to_string(), "gone".to_string()]);
+    lapce.click_node("CheckBox \"File, not reviewed\"");
+    is_reviewed(&mut lapce, &[All, All]);
+    with_first_tab(&mut lapce, move |tab| {
+        write_picture(&folder, "two.png", 3);
+        let names = ["one.png", "two.png"].map(str::to_string);
+        tab.review.mark_files(&names);
     });
-    let words = "All reviewed but two, which has no lines to show.";
-    lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
+    lapce.wait_until_app("the one that is left", |lapce| name(lapce) == "two.png");
+    lapce.settle();
+    assert_eq!(note(&lapce), None);
+    let of = ["one.png", "two.png"].map(|name| in_the_list(&lapce, name));
+    assert_eq!(of, [Some(All), Some(Open)]);
 }
 
 const RUST: &str = "\
