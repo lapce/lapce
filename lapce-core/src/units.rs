@@ -55,18 +55,13 @@ pub fn cuts(units: &Units, tree: &Tree, runs: &[Range<usize>]) -> Vec<Cut> {
                 };
                 continue;
             }
-            if !child.is_named()
-                && let Some(of_the_next) = above_it
-            {
+            if !child.is_named() && above_it.is_some() {
                 // A keyword beside the node that it is of, as Zig's "pub".
-                above = Some(Lines {
-                    last: lines.last,
-                    ..of_the_next
-                });
+                above = above_it;
                 continue;
             }
             last_code = Some(lines.last);
-            if let Some((is_type, unit)) = unit_of(units, child, false) {
+            if let Some((is_type, unit)) = unit_of(units, child, 0) {
                 cuts.push(Cut {
                     line: above_it.map_or(lines.first, |above| above.first),
                     is_end: false,
@@ -142,11 +137,15 @@ fn is_only_declared(node: Node) -> bool {
     }
 }
 
-/// The function or the type that a node is, and whether it is a type.
+/// The most nodes around a function or a type that is still found in them. A chain of assignments
+/// can have thousands.
+const MOST_WRAPS: usize = 8;
+
+/// The function or the type that a node is, within `wraps` others, and whether it is a type.
 fn unit_of<'a>(
     units: &Units,
     node: Node<'a>,
-    is_wrapped: bool,
+    wraps: usize,
 ) -> Option<(bool, Node<'a>)> {
     // A keyword can have the name of the node that it begins.
     if !node.is_named() {
@@ -154,7 +153,7 @@ fn unit_of<'a>(
     }
     let kind = node.kind();
     let is_one = |named: &[&str], unnamed: &[&str]| {
-        named.contains(&kind) || is_wrapped && unnamed.contains(&kind)
+        named.contains(&kind) || wraps > 0 && unnamed.contains(&kind)
     };
     if is_one(units.functions, units.unnamed_functions) {
         return (!is_only_declared(node)).then_some((false, node));
@@ -165,13 +164,13 @@ fn unit_of<'a>(
             && node.child_by_field_name("body").is_none();
         return (!is_used).then_some((true, node));
     }
-    if !units.wraps.contains(&kind) {
+    if wraps == MOST_WRAPS || !units.wraps.contains(&kind) {
         return None;
     }
     let mut cursor = node.walk();
     let mut within = node
         .named_children(&mut cursor)
-        .filter_map(|child| unit_of(units, child, true));
+        .filter_map(|child| unit_of(units, child, wraps + 1));
     let unit = within.next()?;
     within.next().is_none().then_some(unit)
 }
@@ -342,6 +341,14 @@ mod tests {
    return 1;
  };
 >q.r = q.s = () => 1;
+<
+ // It is of the whole.
+ export default {
+>  t() {
+     return 1;
+   },
+<  u: 1,
+ };
 "#;
         let grammar = tree_sitter_typescript::language_typescript();
         check(LapceLanguage::Typescript, grammar, text);
@@ -479,5 +486,28 @@ mod tests {
                 is_end: false
             }]
         );
+    }
+
+    #[test]
+    fn a_long_chain_of_assignments_is_walked() {
+        for between in ["", "\n"] {
+            let chain = format!("a ={between} ").repeat(50_000);
+            let text = format!("{chain}1;\nfunction b() {{}}\n");
+            let lines = text.lines().count();
+            let found = cuts_of(
+                LapceLanguage::Typescript,
+                tree_sitter_typescript::language_typescript(),
+                &text,
+                std::slice::from_ref(&(0..lines)),
+            );
+            let line = lines - 1;
+            assert_eq!(
+                found,
+                [Cut {
+                    line,
+                    is_end: false
+                }]
+            );
+        }
     }
 }
