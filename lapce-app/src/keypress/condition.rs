@@ -82,8 +82,6 @@ pub enum Condition {
     #[strum(serialize = "replace_focus")]
     ReplaceFocus,
     /// A comment of the file in the editor can be brought back.
-    #[strum(serialize = "comment_deleted")]
-    CommentDeleted,
     /// The field of the Search or of the Plugins panel.
     #[strum(serialize = "search_panel_focus")]
     SearchPanelFocus,

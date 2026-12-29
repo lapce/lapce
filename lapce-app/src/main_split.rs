@@ -1544,7 +1544,7 @@ impl MainSplitData {
                         }
                         EditorTabChild::DiffEditor(id) => {
                             if let Some(diff) = diff_editors.get(id)
-                                && diff.origin.get() == DiffOrigin::File
+                                && diff.origin.get_untracked() == DiffOrigin::File
                             {
                                 diff.save_doc_position();
                             }

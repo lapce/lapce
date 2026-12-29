@@ -138,6 +138,7 @@ impl EditorData {
             scroll: scroll.clone(),
         }));
         self.kind.set(EditorViewKind::Diff(DiffInfo {
+            marks: self.scope.create_rw_signal(None),
             is_right: true,
             is_file: true,
             changes: changes.read_only(),

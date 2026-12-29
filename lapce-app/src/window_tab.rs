@@ -102,6 +102,8 @@ use crate::{
         ReviewData, Reviewing, Step,
         comment_box::OpenBoxKeys,
         commented::CommentedWork,
+        diff_marks::Marking,
+        reviewed::ReviewedFiles,
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -182,6 +184,7 @@ pub struct CommonData {
     pub caret_note: RwSignal<Option<CaretNote>>,
     /// The comments of the work that is reviewed.
     pub commented: CommentedWork,
+    pub marking: Marking,
     /// The note's place in the window.
     pub caret_note_rect: RwSignal<Rect>,
     /// The key pressed last found the note that there is no change further on.
@@ -518,6 +521,7 @@ impl WindowTabData {
             ),
             caret_note: cx.create_rw_signal(None),
             commented: CommentedWork::new(cx),
+            marking: Marking::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             no_change_told: Rc::default(),
         });
@@ -580,6 +584,10 @@ impl WindowTabData {
             review_base.unwrap_or(ReviewBase::Automatic),
             main_split.clone(),
         );
+        common
+            .marking
+            .files
+            .set(Some(ReviewedFiles::new(cx, review.clone())));
         let palette = PaletteData::new(
             cx,
             workspace.clone(),
@@ -1598,7 +1606,17 @@ impl WindowTabData {
             DiffFullFile => self.show_diffs_as(|_| DiffView::FullFile),
             NextDiffView => self.show_diffs_as(DiffView::next),
             Comment => self.comment(),
-            UndoDeleteComment => self.bring_back_comment(),
+            UndoReview => self.review.undo(),
+            MarkChange => {
+                self.go_from_the_list_into_the_text();
+                self.review.mark_change();
+            }
+            MarkFunction => {
+                self.go_from_the_list_into_the_text();
+                self.review.mark_function();
+            }
+            MarkFile => self.review.mark_file(),
+            NextOpenChange => self.review.go_to_next_open_change(),
             NextComment => self.review.go_to_next_comment(),
             CopyComments => self.review.copy_comments(false),
             CopyAllComments => self.review.copy_comments(true),
@@ -3215,25 +3233,19 @@ impl WindowTabData {
         LapceDb::global().save_diff_view(view);
     }
 
+    /// Has the text in front take the keys if the Review panel has them.
+    fn go_from_the_list_into_the_text(&self) {
+        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
     /// Opens a comment where the caret is.
     pub fn comment(&self) {
         let Some(editor) = self.main_split.key_editor() else {
             return;
         };
         editor.comment(|comments| comments.comment(&editor));
-    }
-
-    fn bring_back_comment(&self) {
-        // With its last row the list of the comments is gone, which has this key.
-        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
-            return self.review.bring_back_last();
-        }
-        let editor = self.main_split.key_editor();
-        let comments = editor.and_then(|editor| editor.comments.get_untracked());
-        if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {
-            let commented = self.common.commented;
-            commented.change(&id, |comment| comment.bring_back());
-        }
     }
 
     /// The open comment closes as another editor comes to the front, unless that has taken the place

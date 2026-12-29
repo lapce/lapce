@@ -37,6 +37,7 @@ mod review;
 mod review_comments;
 mod review_files;
 mod review_keys;
+mod review_marks;
 mod review_on;
 mod review_panel;
 mod settings_list;

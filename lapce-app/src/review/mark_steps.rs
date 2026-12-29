@@ -1,0 +1,434 @@
+//! Going through a review: a change is marked, and the next one shown that is not reviewed.
+
+use std::ops::Range;
+
+use floem::reactive::{Effect, SignalGet, SignalWith};
+use lapce_core::{buffer::rope_text::RopeText, cursor::Cursor, units::Function};
+use lapce_rpc::source_control::ReviewFile;
+
+use super::{
+    ReviewData, Step,
+    all_marks::AllGiven,
+    beside,
+    diff_marks::{DiffMarks, lines_of},
+    done::Done,
+    mark::{Lines, Reviewed},
+    mark_boxes::turned,
+    reviewed::Whole,
+};
+use crate::{
+    caret_note::{MarkedFunction, Why},
+    editor::{
+        changes::{Change, Changes},
+        diff::{DiffEditorData, Front},
+        diff_rows::Side,
+    },
+    main_split::MainSplitData,
+};
+
+/// The changes that a person is at.
+#[derive(Clone)]
+struct Here {
+    diff: DiffEditorData,
+    marks: DiffMarks,
+    /// Those that the caret is at.
+    at: Range<usize>,
+}
+
+/// The function that the caret is in, if it is in one.
+struct FunctionHere {
+    /// None for one without a name.
+    name: Option<String>,
+    /// The changes that are of it.
+    changes: Vec<usize>,
+}
+
+fn open_one(reviewed: &[Reviewed], among: Range<usize>) -> Option<usize> {
+    among.into_iter().find(|n| reviewed[*n] != Reviewed::All)
+}
+
+fn lines_of_all(changes: &Changes, which: &[usize]) -> [Lines; 2] {
+    let none = [Lines::default(), Lines::default()];
+    which.iter().fold(none, |[old, new], n| {
+        let [more_old, more_new] = lines_of(&changes.all()[*n]);
+        [old.or(&more_old), new.or(&more_new)]
+    })
+}
+
+/// The changes of the innermost of `functions` that one begins in, which are lines of `side`. The
+/// name is that of the innermost one, unless there is a change of one around it.
+fn changes_of_a_function<'a>(
+    changes: &Changes,
+    functions: &'a [Function],
+    side: Side,
+) -> Option<(&'a Function, Vec<usize>)> {
+    let begins_in = |of: &Function, change: &Change| {
+        let lines = &change.lines[side as usize];
+        // One without lines of this side stands above the line that it is at.
+        let first = of.lines.start + lines.is_empty() as usize;
+        (first..of.lines.end).contains(&lines.start)
+    };
+    let touches = |of: &Function, change: &Change| {
+        let lines = &change.lines[side as usize];
+        lines.start < of.lines.end && lines.end > of.lines.start
+    };
+    let all = |is_of: &dyn Fn(&Change) -> bool| {
+        let all = changes.all().iter().enumerate();
+        let all = all.filter(|(_, change)| is_of(change));
+        all.map(|(n, _)| n).collect::<Vec<_>>()
+    };
+    for function in functions.iter().rev() {
+        let begin = all(&|change| begins_in(function, change));
+        // A change goes on through what is within a function.
+        if !begin.is_empty() || all(&|change| touches(function, change)).is_empty() {
+            return Some((function, begin));
+        }
+    }
+    let outermost = functions.first()?;
+    Some((outermost, all(&|change| touches(outermost, change))))
+}
+
+impl MainSplitData {
+    /// The difference of Review that is the active tab, with its marks.
+    fn active_marks(&self) -> Option<(DiffEditorData, DiffMarks)> {
+        Effect::untrack(|| {
+            let diff = self.active_diff()?;
+            let marks = diff.marks().filter(DiffMarks::is_known)?;
+            Some((diff, marks))
+        })
+    }
+
+    fn marks_here(&self) -> Option<Here> {
+        let (diff, marks) = self.active_marks()?;
+        let (side, line) = diff.line_of_caret();
+        let is_beside = Effect::untrack(|| diff.front()) == Front::Sides;
+        let changes = Effect::untrack(|| marks.changes());
+        let at = match changes.at(side, line, is_beside) {
+            at if at.is_empty() => {
+                let next = changes.below(side, line);
+                next..next
+            }
+            at => at,
+        };
+        Some(Here { diff, marks, at })
+    }
+
+    /// The function that the caret is in, by the syntax tree of the text it is in.
+    fn function_here(&self) -> Option<FunctionHere> {
+        let here = self.marks_here();
+        let (doc, side, line) = match &here {
+            Some(Here { diff, .. }) => {
+                let (side, line) = diff.line_of_caret();
+                let editor = match side {
+                    Side::Left => &diff.left,
+                    Side::Right => &diff.right,
+                };
+                (editor.doc(), side, line)
+            }
+            None => {
+                let editor = self.active_editor.get_untracked()?;
+                let offset = editor.cursor().with_untracked(Cursor::offset);
+                let line = editor.editor.line_of_offset(offset);
+                let (side, line) = match editor.doc().both() {
+                    Some(both) => both.table.place(line)?,
+                    None => (Side::Right, line),
+                };
+                (editor.doc(), side, line)
+            }
+        };
+        let functions = doc.functions_around(doc.rev(), line);
+        let changes = here.map(|here| Effect::untrack(|| here.marks.changes()));
+        let changes = changes.unwrap_or_default();
+        let (function, changes) = changes_of_a_function(&changes, &functions, side)?;
+        let name = function.name.clone();
+        let name = name.map(|name| {
+            let text = &doc.buffer;
+            text.with_untracked(|text| text.slice_to_cow(name).into_owned())
+        });
+        Some(FunctionHere { name, changes })
+    }
+
+    /// What a press would make of the change that the caret is at, of its function and of the file.
+    pub fn marks_of_a_menu(&self) -> Option<[Option<Whole>; 3]> {
+        let here = self.marks_here()?;
+        let reviewed = Effect::untrack(|| here.marks.reviewed());
+        let of = |which: &mut dyn Iterator<Item = usize>| {
+            let mut which = which.peekable();
+            which.peek()?;
+            Some(match which.all(|n| reviewed[n] == Reviewed::All) {
+                true => turned(Reviewed::All),
+                false => turned(Reviewed::None),
+            })
+        };
+        let function = self.function_here();
+        let function = function.map_or_else(Vec::new, |of| of.changes);
+        Some([
+            of(&mut here.at.clone()),
+            of(&mut function.into_iter()),
+            of(&mut (0..reviewed.len())),
+        ])
+    }
+
+    /// Marks the change that the caret is at or takes its mark off, and stays there.
+    pub fn turn_change(&self, what: Whole) {
+        if let Some(Here { marks, at, .. }) = self.marks_here() {
+            let changes = Effect::untrack(|| marks.changes());
+            let which: Vec<_> = at.collect();
+            marks.act_as_a_person(lines_of_all(&changes, &which), what);
+        }
+    }
+
+    pub fn turn_function(&self, what: Whole) {
+        if let Some(Here { marks, .. }) = self.marks_here()
+            && let Some(function) = self.function_here()
+        {
+            let changes = Effect::untrack(|| marks.changes());
+            let lines = lines_of_all(&changes, &function.changes);
+            marks.act_as_a_person(lines, what);
+        }
+    }
+
+    pub fn turn_file(&self, what: Whole) {
+        if let Some(diff) = Effect::untrack(|| self.active_diff()) {
+            diff.mark_file(what);
+        }
+    }
+}
+
+impl ReviewData {
+    /// Whether marks can be made, or a note says why not.
+    fn can_mark(&self) -> bool {
+        let is_reviewing = self.main_split.common.is_reviewing_untracked();
+        if !is_reviewing {
+            self.tell(Why::MarksInReview);
+        }
+        is_reviewing
+    }
+
+    /// Marks the change that the caret is at, and goes to the next one that is not reviewed. Where
+    /// something of it was not in sight yet it goes there, and marks nothing.
+    pub fn mark_change(&self) {
+        if !self.can_mark() {
+            return;
+        }
+        let here = self.main_split.marks_here();
+        let has_lines = here.as_ref().is_some_and(|here| {
+            !Effect::untrack(|| here.marks.reviewed()).is_empty()
+        });
+        if !has_lines && self.is_open_without_lines() {
+            return self.mark_file();
+        }
+        let Some(here) = here else {
+            return self.go_to_next_open_change();
+        };
+        let reviewed = Effect::untrack(|| here.marks.reviewed());
+        let Some(n) = open_one(&reviewed, here.at.clone()) else {
+            return self.go_on(&here.diff, &here.marks, here.at.end);
+        };
+        let changes = Effect::untrack(|| here.marks.changes());
+        let change = &changes.all()[n];
+        if let Some((side, line, row)) = here.diff.first_unseen(&here.marks, change)
+        {
+            return here.diff.show_row(side, line, row);
+        }
+        self.mark_and_go_on(&here, lines_of(change), n + 1);
+    }
+
+    /// Whether the active difference, which has no changed lines, is known to be not reviewed.
+    fn is_open_without_lines(&self) -> bool {
+        Effect::untrack(|| {
+            let name = self.main_split.active_diff()?.name_in_review()?;
+            let files = self.main_split.common.marking.files.get()?;
+            files.reviewed(&name)
+        })
+        .is_some_and(|reviewed| reviewed != Reviewed::All)
+    }
+
+    /// Marks what has changed in the function that the caret is in, seen or not, and goes on.
+    pub fn mark_function(&self) {
+        if !self.can_mark() {
+            return;
+        }
+        let here = self.main_split.marks_here();
+        let is_on_a_change = here.as_ref().is_some_and(|here| !here.at.is_empty());
+        let Some(function) = self.main_split.function_here() else {
+            return self.tell(Why::NoFunction { is_on_a_change });
+        };
+        let Some(here) = here.filter(|_| !function.changes.is_empty()) else {
+            let function = MarkedFunction(function.name);
+            return self.tell(Why::NothingChanged {
+                function,
+                is_on_a_change,
+            });
+        };
+        let changes = Effect::untrack(|| here.marks.changes());
+        let lines = lines_of_all(&changes, &function.changes);
+        let next = function.changes.last().map_or(0, |last| last + 1);
+        self.mark_and_go_on(&here, lines, next);
+    }
+
+    /// Marks all that has changed in the file, seen or not, and goes on.
+    pub fn mark_file(&self) {
+        if !self.can_mark() {
+            return;
+        }
+        let Some(diff) = Effect::untrack(|| self.main_split.active_diff()) else {
+            return;
+        };
+        let review = self.clone();
+        let of = diff.clone();
+        let name = Effect::untrack(|| diff.name_in_review());
+        diff.act_on_file(Whole::Mark, move || {
+            if review.is_active(&of) {
+                review.go_to_an_open_file(Vec::from_iter(name));
+            }
+        });
+    }
+
+    fn is_active(&self, diff: &DiffEditorData) -> bool {
+        let active = Effect::untrack(|| self.main_split.active_diff());
+        active.is_some_and(|active| active.id == diff.id)
+    }
+
+    fn mark_and_go_on(&self, here: &Here, lines: [Lines; 2], next: usize) {
+        let (review, commented) = (self.clone(), self.commented);
+        let (diff, marks) = (here.diff.clone(), here.marks.clone());
+        here.marks.act(lines, Whole::Mark, move |given| {
+            commented.has_marked(given);
+            if review.is_active(&diff) {
+                review.go_on(&diff, &marks, next);
+            }
+        });
+    }
+
+    /// Goes to the next change that is not reviewed, after the caret and then in all files.
+    pub fn go_to_next_open_change(&self) {
+        match self.main_split.marks_here() {
+            Some(here) => self.go_on(&here.diff, &here.marks, here.at.end),
+            None => self.go_to_an_open_file(Vec::new()),
+        }
+    }
+
+    /// Goes to the first change from `from` on that is not reviewed, or to another file with one.
+    fn go_on(&self, diff: &DiffEditorData, marks: &DiffMarks, from: usize) {
+        let reviewed = Effect::untrack(|| marks.reviewed());
+        let from = from.min(reviewed.len());
+        match open_one(&reviewed, from..reviewed.len()) {
+            Some(n) => {
+                let changes = Effect::untrack(|| marks.changes());
+                diff.show_change(&changes.all()[n]);
+            }
+            None => self.go_to_an_open_file(Vec::new()),
+        }
+    }
+
+    /// The files of the list from the one after the active one on, which is the last one.
+    fn files_from_here(&self) -> Vec<ReviewFile> {
+        let active = self.main_split.active_path();
+        self.review.with_untracked(|review| {
+            let Some(Ok(review)) = review else {
+                return Vec::new();
+            };
+            let mut files = review.files.clone();
+            let next = beside(&files, active.as_deref(), Step::Next).unwrap_or(0);
+            files.rotate_left(next);
+            files
+        })
+    }
+
+    fn is_reviewed(&self, file: &ReviewFile, marked: &[String]) -> bool {
+        Effect::untrack(|| {
+            let Some(name) = self.name_of(file.diff.path()) else {
+                return false;
+            };
+            let files = self.main_split.common.marking.files.get();
+            marked.contains(&name)
+                || files.and_then(|files| files.reviewed(&name))
+                    == Some(Reviewed::All)
+        })
+    }
+
+    /// Goes to the first change that is not reviewed in the files after the active one, then in
+    /// those before it, and at last in it. Without one it says that all is reviewed. The files of
+    /// `marked` have just been marked, which the list does not tell yet.
+    fn go_to_an_open_file(&self, marked: Vec<String>) {
+        let active = self.main_split.active_path();
+        let here = self.main_split.active_marks();
+        let files = self.files_from_here();
+        if files.is_empty() {
+            return;
+        }
+        for file in &files {
+            let is_here =
+                here.is_some() && active.as_ref() == Some(file.diff.path());
+            // One whose marks are not known yet goes on by itself if nothing is open.
+            if !is_here
+                && !self.is_reviewed(file, &marked)
+                && let Some(diff) = self.open(file)
+            {
+                return diff.start_at_open();
+            }
+        }
+        if let Some((diff, marks)) = here {
+            let reviewed = Effect::untrack(|| marks.reviewed());
+            if let Some(n) = open_one(&reviewed, 0..reviewed.len()) {
+                let changes = Effect::untrack(|| marks.changes());
+                return diff.show_change(&changes.all()[n]);
+            }
+        }
+        let left = files
+            .iter()
+            .filter(|file| file.is_repository && !self.is_reviewed(file, &marked));
+        let names = left
+            .filter_map(|file| Effect::untrack(|| self.name_of(file.diff.path())));
+        let has_comments = self.commented.comments.with_untracked(|comments| {
+            let all = comments.as_ref().map(|comments| comments.all());
+            let is_there = |all: &Option<Vec<super::comment::Comment>>| {
+                all.iter().flatten().any(|comment| !comment.is_deleted)
+            };
+            all.is_some_and(|all| all.with_untracked(is_there))
+        });
+        self.tell(Why::AllReviewed {
+            files: files.len(),
+            left: names.collect(),
+            has_comments,
+        });
+    }
+
+    /// Marks the files of these names, which cannot be opened.
+    pub fn mark_files(&self, names: &[String]) {
+        let Some(files) = self.main_split.common.marking.files.get_untracked()
+        else {
+            return;
+        };
+        let review = self.clone();
+        let mut marked = names.to_vec();
+        files.act_on_files(names, Whole::Mark, move |came| {
+            review.commented.has_marked(came.given);
+            marked.retain(|name| !came.others.contains(name));
+            review.go_to_an_open_file(marked);
+        });
+    }
+
+    /// Takes back what was done last, a mark or a deleted comment, through all files.
+    pub fn undo(&self) {
+        while let Some(done) = self.commented.take_last_done() {
+            match done {
+                Done::Marked(given) => return self.take_back(given),
+                Done::Deleted(comment, texts) => {
+                    // It can have been brought back at its place.
+                    if self.commented.restore(&comment, &texts) {
+                        return;
+                    }
+                }
+            }
+        }
+        self.tell(Why::NothingToUndo);
+    }
+
+    fn take_back(&self, given: AllGiven) {
+        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
+            files.take_back(given, || {});
+        }
+    }
+}

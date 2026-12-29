@@ -8,7 +8,9 @@ use std::{
     rc::Rc,
 };
 
-use floem::reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{
+    Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+};
 use floem_rope::Rope;
 use lapce_core::buffer::rope_text::RopeText;
 use lapce_rpc::{
@@ -26,6 +28,7 @@ use super::{
     },
     name_in, old_path, version_of,
 };
+use crate::main_split::MainSplitData;
 
 /// How many files are read at once.
 const AT_ONCE: usize = 4;
@@ -288,7 +291,11 @@ impl ReviewedFiles {
             for (file, marks) in marked.values() {
                 let open = docs.with(|docs| docs.get(&file.path).cloned());
                 // One that is deleted can still be open with the text that it had.
-                let open = open.filter(|doc| !file.is_deleted && doc.loaded.get());
+                let open = open.filter(|doc| {
+                    // What an open picture has for its text is why it cannot be read.
+                    doc.content.track();
+                    !file.is_deleted && doc.loaded.get() && !doc.has_no_text()
+                });
                 let open = open.map(|doc| {
                     let of = doc.buffer;
                     of.with(|of| ((doc.buffer_id, of.rev()), of.text().clone()))
@@ -333,6 +340,11 @@ impl ReviewedFiles {
             this.look_at_next();
         });
         it
+    }
+
+    /// Where the differences of the window tab are.
+    pub fn main_split(&self) -> &MainSplitData {
+        &self.review.main_split
     }
 
     /// How far a file is reviewed, by its name from the root of the repository, tracked. None for

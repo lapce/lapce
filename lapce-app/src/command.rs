@@ -724,9 +724,25 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "copy_all_comments")]
     CopyAllComments,
 
-    #[strum(message = "Undo Delete Comment")]
-    #[strum(serialize = "undo_delete_comment")]
-    UndoDeleteComment,
+    #[strum(message = "Mark Change as Reviewed")]
+    #[strum(serialize = "mark_change")]
+    MarkChange,
+
+    #[strum(message = "Mark Function as Reviewed")]
+    #[strum(serialize = "mark_function")]
+    MarkFunction,
+
+    #[strum(message = "Mark File as Reviewed")]
+    #[strum(serialize = "mark_file")]
+    MarkFile,
+
+    #[strum(message = "Go to Next Change Not Reviewed")]
+    #[strum(serialize = "next_open_change")]
+    NextOpenChange,
+
+    #[strum(message = "Undo Last Mark or Deleted Comment")]
+    #[strum(serialize = "undo_review")]
+    UndoReview,
 
     #[strum(serialize = "export_current_theme_settings")]
     #[strum(message = "Export current settings to a theme file")]
@@ -930,7 +946,11 @@ impl LapceWorkbenchCommand {
             | NextComment
             | CopyComments
             | CopyAllComments
-            | UndoDeleteComment
+            | MarkChange
+            | MarkFunction
+            | MarkFile
+            | NextOpenChange
+            | UndoReview
             | ExportCurrentThemeSettings
             | ChangeFileLanguage
             | NextEditorTab

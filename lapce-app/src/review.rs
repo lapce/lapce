@@ -9,12 +9,17 @@ pub mod comment_box;
 pub mod comment_list;
 pub mod commented;
 pub mod copied_text;
+pub mod diff_marks;
+pub mod done;
 pub mod kept_folder;
 pub mod listed;
 pub mod mark;
+pub mod mark_boxes;
+pub mod mark_steps;
 pub mod place;
 pub mod places;
 pub mod reviewed;
+pub mod seen;
 
 use std::{
     collections::{BTreeSet, HashMap},

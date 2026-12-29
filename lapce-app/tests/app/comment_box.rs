@@ -136,14 +136,14 @@ fn a_box_is_written_in(fixture: Fixture) {
         assert!(is_open(&lapce), "{view:?}");
         lapce.type_keys("c");
         lapce.press_key("J", &["shift"]);
-        lapce.type_keys("s u:/ dd");
+        lapce.type_keys("s ru:/ dd");
         press(&mut lapce, "Tab");
         press(&mut lapce, "Enter");
         lapce.type_keys("x");
         lapce.settle();
         let now = texts(&lapce);
         assert_eq!(now.len(), i + 1, "{view:?}: {now:?}");
-        assert!(now[i].starts_with("cJs u:/ dd"), "{view:?}: {now:?}");
+        assert!(now[i].starts_with("cJs ru:/ dd"), "{view:?}: {now:?}");
         assert!(now[i].ends_with("\nx"), "{view:?}: {now:?}");
         press(&mut lapce, "Escape");
         assert!(!is_open(&lapce), "{view:?}");
@@ -269,7 +269,7 @@ fn lines(lapce: &Lapce) -> Vec<Vec<(usize, usize)>> {
 }
 
 /// Where a line of the new side is in the window, a little into its text.
-fn point_of(lapce: &Lapce, line: usize) -> (f64, f64) {
+pub fn point_of(lapce: &Lapce, line: usize) -> (f64, f64) {
     read_first_tab(lapce, move |tab| {
         let editor = active(tab);
         let at = match editor.doc().both() {
@@ -480,7 +480,7 @@ const BAR: f64 = 10.0;
 
 const DELETED: &str = "Comment deleted.";
 
-pub fn a_deleted_comment_comes_back_until_another_file_is_shown() {
+pub fn a_deleted_comment_comes_back_after_another_file_too() {
     let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
     put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
     press(&mut lapce, "c");
@@ -518,7 +518,7 @@ pub fn a_deleted_comment_comes_back_until_another_file_is_shown() {
     wait_for_kind(&mut lapce, "a.txt", true);
     assert!(!has_words(&lapce.snapshot(), DELETED));
     press(&mut lapce, "u");
-    assert_eq!(texts(&lapce), [""; 0]);
+    assert_eq!(texts(&lapce), ["why"]);
 }
 
 pub fn what_a_narrow_box_has_is_all_within_it() {
@@ -1473,10 +1473,9 @@ pub fn u_brings_the_one_back_that_was_deleted_last() {
     for i in [1, 2, 0] {
         let id = ids[i].clone();
         read_first_tab(&lapce, move |tab| {
-            tab.review.comments().unwrap().change(&id, Comment::delete);
+            tab.common.commented.delete(&id);
         });
         lapce.settle();
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     for wanted in [&["one"][..], &["one", "three"], &["one", "two", "three"]] {
         press(&mut lapce, "u");

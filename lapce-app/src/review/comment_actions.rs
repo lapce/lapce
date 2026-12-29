@@ -162,7 +162,7 @@ impl ReviewData {
     }
 
     /// Says it under the caret of the editor that has the keys, if one has them.
-    fn tell(&self, why: Why) {
+    pub(super) fn tell(&self, why: Why) {
         let has_keys =
             self.main_split.common.focus.get_untracked() == Focus::Workbench;
         if let Some(editor) = self.main_split.key_editor().filter(|_| has_keys) {
@@ -227,7 +227,7 @@ impl ReviewData {
     }
 
     /// The name of a file from the root of the repository, tracked.
-    fn name_of(&self, file: &Path) -> Option<String> {
+    pub(super) fn name_of(&self, file: &Path) -> Option<String> {
         let work = self.commented.work;
         work.with(|work| super::name_in(&work.as_ref()?.as_ref()?.root, file))
     }
@@ -266,22 +266,6 @@ impl ReviewData {
                 same_editor_tab: false,
             };
             self.main_split.go_to_location(location, None);
-        }
-    }
-
-    /// Brings the one back that was deleted last, in whatever file.
-    pub fn bring_back_last(&self) {
-        let Some(comments) = self.commented.comments.get_untracked() else {
-            return;
-        };
-        let last = comments.all().with_untracked(|all| {
-            let deleted = all.iter().flatten();
-            let deleted = deleted.filter(|of| of.is_deleted && !of.is_over);
-            let last = deleted.max_by_key(|of| of.changed);
-            last.map(|of| of.id.clone())
-        });
-        if let Some(id) = last {
-            comments.change(&id, |comment| comment.bring_back());
         }
     }
 
