@@ -25,6 +25,7 @@ use crate::{
 pub struct TabName {
     /// The branch that is checked out, or else the folder.
     pub name: String,
+    is_branch: bool,
     /// The folder of a branch, where another tab has the same name.
     pub folder: Option<String>,
 }
@@ -61,13 +62,23 @@ impl TabName {
             Some(name) => TabName {
                 folder: (times[&name] > 1).then_some(folder),
                 name,
+                is_branch: true,
             },
             None => TabName {
                 name: folder,
+                is_branch: false,
                 folder: None,
             },
         };
         tabs.into_iter().map(name).collect()
+    }
+
+    /// Under the pointer, for the folder at `path`.
+    fn told(&self, path: &str) -> String {
+        match self.is_branch {
+            true => format!("{}\n{path}", self.name),
+            false => path.to_string(),
+        }
     }
 
     /// For a screen reader.
@@ -110,7 +121,7 @@ pub fn path_of(workspace: &LapceWorkspace) -> Option<String> {
     Some(with_machine(workspace, &path.to_string_lossy()))
 }
 
-/// The name of a tab, with the whole path of its folder under the pointer.
+/// The name of a tab, with its whole branch and the path of its folder under the pointer.
 pub struct TabNameView {
     name: Memo<TabName>,
     path: String,
@@ -172,9 +183,11 @@ impl IntoView for TabNameView {
             .style(|s| s.min_width(0.0).width_full());
         match path.is_empty() {
             true => words.into_any(),
-            false => tooltip_label(config, words, move || path.clone())
-                .style(|s| s.min_width(0.0).width_full())
-                .into_any(),
+            false => tooltip_label(config, words, move || {
+                name.with(|name| name.told(&path))
+            })
+            .style(|s| s.min_width(0.0).width_full())
+            .into_any(),
         }
     }
 }
@@ -189,7 +202,12 @@ mod tests {
             let folder = folder.map(str::to_string);
             let name = name.to_string();
             // Ten points for each letter.
-            shown(&TabName { name, folder }, room, |t| t.len() as f64 * 10.0)
+            let name = TabName {
+                name,
+                is_branch: true,
+                folder,
+            };
+            shown(&name, room, |t| t.len() as f64 * 10.0)
         };
         let branch = "claude/ui/scroll";
         assert_eq!(shown(branch, None, 160.0), branch);
@@ -226,5 +244,15 @@ mod tests {
         // On no branch, and in no repository.
         let none = [("lapce", ""), ("floem", "main"), ("main", "")];
         assert_eq!(names(&none), ["lapce", "main, floem", "main"]);
+    }
+
+    #[test]
+    fn the_whole_branch_is_over_the_path_under_the_pointer() {
+        let told = |branch: Option<&str>| {
+            let tab = ("lapce".to_string(), branch.map(str::to_string));
+            TabName::of_each(vec![tab])[0].told("/work/lapce")
+        };
+        assert_eq!(told(Some("a/long/name")), "a/long/name\n/work/lapce");
+        assert_eq!(told(None), "/work/lapce");
     }
 }

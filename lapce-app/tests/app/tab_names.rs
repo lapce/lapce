@@ -9,8 +9,8 @@ use lapce_app::{
 };
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, has_node, nodes},
-    tests::git_in,
+    driver::{Fixture, Lapce, bounds, has_node, nodes, subtree},
+    tests::{git_in, move_pointer, pass_time},
 };
 
 fn open(lapce: &Lapce, workspace: LapceWorkspace) {
@@ -122,8 +122,17 @@ pub fn a_branch_in_parts_loses_its_front_in_its_tab() {
     // The status bar has the whole name.
     lapce.wait_for("the end", |o| {
         let tab = subtree(o, &format!("Tab \"{branch}\"")).unwrap_or_default();
-        ends.iter().any(|end| tab.iter().any(|node| node.starts_with(end)))
+        ends.iter()
+            .any(|end| tab.iter().any(|node| node.starts_with(end)))
     });
+    let o = lapce.snapshot();
+    let tab = nodes(&o).find(|node| node.starts_with("Tab \"someone"));
+    let (x, y, _, _) = bounds(tab.unwrap()).unwrap();
+    move_pointer(&lapce, x + 30.0, y + 17.0);
+    pass_time(&mut lapce, 1000);
+    let whole = format!("{branch}\n{}", other.display());
+    let whole = format!("Label value={whole:?}");
+    lapce.wait_for("the whole name", |o| has_node(o, &whole));
 }
 
 pub fn a_long_name_of_a_branch_stays_in_its_tab() {
