@@ -66,6 +66,7 @@
 - A search of the Settings shows the title of a group only where a setting of it matches, and the file explorer of a window without a folder has no row without a name
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
+- Fix typing after disabling modal editing in Normal mode (<https://github.com/lapce/lapce/issues/3811>)
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
 - With a Chinese input method on macOS the shortcuts on sign keys work, as Cmd+\\ and Ctrl+\`. Its layout gives those keys Chinese signs, also with Cmd held
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner
@@ -110,7 +111,7 @@
 - Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - C# files, Kotlin build scripts (`.kts`), OCaml interfaces (`.mli`) and `.gitconfig` have their syntax highlighting. So do Nushell, Go templates, Git's commit messages, rebase lists and attributes, LLVM MIR and WebAssembly text where the language is picked by hand
-- Fix typing after disabling modal editing in Normal mode (<https://github.com/lapce/lapce/issues/3811>)
+- Toggle Line Comment puts the end of the comment too where the language needs one, as in HTML, CSS, Handlebars, Jinja and OCaml. It wrote the start alone, and the rest of the file was a comment. In C#, Elm and XML it wrote another language's sign, and in some fifty languages, as Scala, F#, Makefiles, Markdown, Verilog and VHDL, it did nothing
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
 - Fix a file that is open going back to the place it had when it was last closed, when it is opened again from the explorer or the palette
