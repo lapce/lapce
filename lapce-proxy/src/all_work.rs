@@ -1526,6 +1526,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{ListedWork, ReviewBase, ReviewError, WorkId, WorkName},
@@ -2393,7 +2394,7 @@ mod tests {
             .args(["fast-import", "--quiet"])
             .current_dir(&repo.root)
             .stdin(fs::File::open(path).unwrap())
-            .status();
+            .start_for_status();
         assert!(status.unwrap().success());
         repo.git("reset -q --hard");
         for n in 0..14 {
