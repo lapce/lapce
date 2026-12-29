@@ -3124,7 +3124,7 @@ pub fn open_confirmed(lapce: &mut Lapce, name: &str) {
     lapce.click_node(&format!("Label value=\"{name}\""));
     lapce.settle();
     lapce.focus_editor();
-    lapce.run_command("Go to Location");
+    lapce.go_to_location();
 }
 
 /// Closes the focused editor tab child, as the user's Cmd/Ctrl+W does.
@@ -3349,7 +3349,7 @@ fn open_two_files_in_a_split(lapce: &mut Lapce) {
     lapce.run_command("Split Vertical");
     lapce.click_node("Label value=\"b.txt\"");
     lapce.settle();
-    lapce.run_command("Go to Location");
+    lapce.go_to_location();
 }
 
 /// A workspace with editors in a split, the terminal open, and the palette used.
@@ -7462,7 +7462,7 @@ fn editor_tabs_are_named_selected_and_marked_preview_and_modified() {
     let c = node_line(&lapce.snapshot(), "Tab \"c.txt\"");
     assert_eq!(description_of(&c), Some("preview"), "{c}");
     lapce.focus_editor();
-    lapce.run_command("Go to Location");
+    lapce.go_to_location();
     let c = node_line(&lapce.snapshot(), "Tab \"c.txt\"");
     assert_eq!(
         description_of(&c),
@@ -11282,7 +11282,7 @@ fn a_file_open_in_two_other_groups_opens_in_the_leftmost() {
     click_group(&mut lapce, 1);
     click_explorer_row(&mut lapce, "b.txt");
     lapce.settle();
-    lapce.run_command("Go to Location");
+    lapce.go_to_location();
     lapce.run_command("Split Vertical");
     lapce.settle();
     let on_screen = groups_on_screen(&lapce);
@@ -12117,7 +12117,7 @@ fn open_path(lapce: &mut Lapce, path: std::path::PathBuf) {
             .send(InternalCommand::OpenFile { path });
     });
     lapce.focus_editor();
-    lapce.run_command("Go to Location");
+    lapce.go_to_location();
 }
 
 /// Deletes a.txt with unsaved text, closes its tab, answers `button`, then saves b.txt, which has
