@@ -23,6 +23,7 @@ use lapce_core::mode::Mode;
 
 use super::commented::{CommentsShown, ShownComment};
 use crate::{
+    action_button::{Action, ActionButton, ActionKey},
     app::clickable_icon,
     command::{CommandExecuted, LapceCommand, LapceWorkbenchCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
@@ -37,10 +38,9 @@ use crate::{
 const MOST_ROWS: usize = 10;
 const RIGHT_OF_BOX: f64 = 4.0;
 const LEFT_OF_TEXT: f64 = 34.0;
-/// Where the buttons are.
-const RIGHT_OF_TEXT: f64 = 66.0;
-/// The part of that which the scroll bar of a long text has.
+/// The scroll bar of a long text.
 const BAR: f64 = 10.0;
+const RIGHT_OF_TEXT: f64 = BAR + 2.0;
 /// The line around a box.
 const BORDER: f64 = 1.0;
 /// What a field leaves for the caret at the end of a full row.
@@ -158,6 +158,7 @@ impl CommentLayer {
                         comments,
                         id,
                         typed: RwSignal::new(()),
+                        is_hovered: RwSignal::new(false),
                     },
                 )
                 .style(|s| s.size_full()),
@@ -331,6 +332,7 @@ struct CommentBox {
     id: String,
     /// Told of each change that is made in its field.
     typed: RwSignal<()>,
+    is_hovered: RwSignal<bool>,
 }
 
 impl CommentBox {
@@ -500,33 +502,28 @@ impl CommentBox {
                 .color(config.color(LapceColor::PANEL_FOREGROUND))
                 .class(PlaceholderTextClass, move |s| s.color(dim))
         });
-        let done = Stack::horizontal()
-            .children((
-                Label::new("Done"),
-                Label::new("Esc").style(move |s| {
-                    let dim = LapceColor::PANEL_FOREGROUND_DIM;
-                    s.margin_left(6.0).color(config.get().color(dim))
-                }),
-            ))
-            .on_event_stop(listener::Click, move |_, _| common.commented.close())
-            .semantics(|node| {
-                node.set_role(Role::Button);
-                node.set_label("Done");
+        let done = ActionButton::new(&common, || {
+            Some(Action {
+                name: "Done".to_string(),
+                key: ActionKey::Named("Esc"),
             })
-            .style(move |s| {
-                s.height(config.get().editor.line_height() as f32)
-                    .items_center()
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
-            });
+        })
+        .on_press(move || common.commented.close());
+        let done = Stack::horizontal().children(done).style(move |s| {
+            s.height(config.get().editor.line_height() as f32)
+                .items_center()
+                .line_height(LineHeightValue::Normal(1.0))
+        });
         Stack::vertical()
             .children((field, done))
             .style(|s| s.size_full().min_height(0.0))
             .into_any()
     }
 
+    /// They are over the end of the text while the pointer is over the box.
     fn buttons(&self) -> impl View + use<> {
         let config = self.editor.common.config;
+        let is_hovered = self.is_hovered;
         let work = self.editor.common.commented;
         let edit = {
             let (id, editor) = (self.id.clone(), self.editor.id());
@@ -555,56 +552,32 @@ impl CommentBox {
                 ),
             ))
             .style(move |s| {
+                let config = config.get();
                 s.absolute()
-                    .inset_right(8.0)
-                    .height(config.get().editor.line_height() as f32)
+                    .inset_right(RIGHT_OF_TEXT)
+                    .height(config.editor.line_height() as f32)
                     .items_center()
+                    .background(config.color(LapceColor::PANEL_BACKGROUND))
+                    .apply_if(!is_hovered.get(), |s| s.hide())
             })
     }
 
     fn deleted(&self) -> AnyView {
-        let config = self.editor.common.config;
-        let keypress = self.editor.common.keypress;
-        let work = self.editor.common.commented;
+        let common = &self.editor.common;
+        let config = common.config;
+        let work = common.commented;
         let id = self.id.clone();
-        let key = move || {
-            keypress.with(|keypress| {
-                let command: &'static str =
-                    LapceWorkbenchCommand::UndoDeleteComment.into();
-                let keymaps = keypress.command_keymaps.get(command)?;
-                let keys = keymaps.first()?.key.iter().map(|key| key.label());
-                Some(keys.collect::<Vec<_>>().join(" "))
+        let undo = ActionButton::new(common, || {
+            Some(Action {
+                name: "Undo".to_string(),
+                key: ActionKey::Of(LapceWorkbenchCommand::UndoDeleteComment.into()),
             })
-        };
-        let undo = Stack::horizontal()
-            .children((
-                Label::new("Undo"),
-                Label::new(move || key().unwrap_or_default()).style(move |s| {
-                    let dim = LapceColor::PANEL_FOREGROUND_DIM;
-                    s.margin_left(6.0).color(config.get().color(dim))
-                }),
-            ))
-            .on_event_stop(listener::Click, move |_, _| {
-                work.change(&id, |comment| comment.bring_back());
-            })
-            .semantics(|node| {
-                node.set_role(Role::Button);
-                node.set_label("Undo");
-            })
-            .style(move |s| {
-                let config = config.get();
-                s.margin_left(12.0)
-                    .flex_shrink(0.0)
-                    .padding_horiz(6.0)
-                    .border_radius(6.0)
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
-                    .hover(|s| {
-                        s.background(
-                            config.color(LapceColor::PANEL_HOVERED_BACKGROUND),
-                        )
-                    })
-            });
+        })
+        .on_press(move || work.change(&id, |comment| comment.bring_back()));
+        let undo = undo.into_view().style(|s| {
+            s.margin_left(12.0)
+                .line_height(LineHeightValue::Normal(1.0))
+        });
         Stack::horizontal()
             .children((
                 Label::new("Comment deleted.")
@@ -630,14 +603,12 @@ impl CommentBox {
         let column = Stack::vertical()
             .children(Vec::from_iter(head))
             .children(text)
-            .style(move |s| {
-                // The way back is there without the buttons.
-                let right = if is_deleted { 0.0 } else { RIGHT_OF_TEXT };
+            .style(|s| {
                 s.height_full()
                     .flex_grow(1.0)
                     .flex_basis(0.0)
                     .min_width(0.0)
-                    .padding_right(right)
+                    .padding_right(RIGHT_OF_TEXT)
             });
         Stack::horizontal()
             .children(self.number())
@@ -682,12 +653,15 @@ impl IntoView for CommentBox {
         let id = self.id.clone();
         let named = id.clone();
         let comments = self.comments.clone();
+        let is_hovered = self.is_hovered;
         self.keep_open_in_view(state, place);
         Stack::new()
             .children_from(
                 move || state.get(),
                 move |state| self.body(state, comment),
             )
+            .on_event_cont(listener::PointerEnter, move |_, _| is_hovered.set(true))
+            .on_event_cont(listener::PointerLeave, move |_, _| is_hovered.set(false))
             // A key that the field has no use for.
             .on_event(listener::KeyDown, move |_, key| {
                 match closes(key) && state.get_untracked() == State::Open {

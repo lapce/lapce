@@ -1531,6 +1531,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_press_that_closes_a_box_selects_nothing", crate::comment_box::a_press_that_closes_a_box_selects_nothing),
     Test::headless_only("one_caret_is_drawn_while_a_box_is_open", crate::comment_box::one_caret_is_drawn_while_a_box_is_open),
     Test::headless_only("a_box_closes_what_the_pointer_told", crate::comment_box::a_box_closes_what_the_pointer_told),
+    Test::headless_only("boxes_of_both_sides_are_beside_each_other", crate::comment_box::boxes_of_both_sides_are_beside_each_other),
     Test::headless_only("a_press_on_the_first_row_of_a_difference_stays_there", crate::comment_box::a_press_on_the_first_row_of_a_difference_stays_there),
     Test::headless_only("c_on_the_same_selection_opens_the_same_comment", crate::comment_box::c_on_the_same_selection_opens_the_same_comment),
     Test::headless_only("the_difference_of_source_control_shows_the_comments_of_its_file", crate::comment_box::the_difference_of_source_control_shows_the_comments_of_its_file),

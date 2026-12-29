@@ -12,7 +12,6 @@ use lapce_app::{
     app::{AppCommand, AppData},
     caret_note::{CaretNote, ReadOnly, Why},
     command::WindowCommand,
-    config::color::LapceColor,
     editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
     review::{
         all_comments::WorkComments,
@@ -95,6 +94,21 @@ fn is_open(lapce: &Lapce) -> bool {
 
 fn file(lapce: &Lapce) -> String {
     read_first_tab(lapce, |tab| active_diff(tab).right.text().to_string())
+}
+
+/// Presses a button that a box has while the pointer is over it.
+fn click_in_a_box(lapce: &mut Lapce, name: &str) {
+    let button = format!("Button \"{name}\"");
+    move_pointer(lapce, 5.0, 5.0);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(find_node(&outline, &button).is_none(), "{outline}");
+    let of_box = nodes(&outline).find(|node| node.starts_with("Group \"Comment"));
+    let (x, y, _, _) = of_box.and_then(bounds).expect(&outline);
+    move_pointer(lapce, x + 5.0, y + 5.0);
+    lapce.settle();
+    lapce.click_node(&button);
+    lapce.settle();
 }
 
 fn press(lapce: &mut Lapce, key: &str) {
@@ -465,7 +479,7 @@ pub fn a_deleted_comment_comes_back_until_another_file_is_shown() {
     lapce.type_keys("why");
     press(&mut lapce, "Escape");
     let delete = |lapce: &mut Lapce| {
-        lapce.click_node("Button \"Delete Comment\"");
+        click_in_a_box(lapce, "Delete Comment");
         lapce.settle();
         assert_eq!(texts(lapce), [""; 0]);
         assert!(has_words(&lapce.snapshot(), DELETED));
@@ -510,18 +524,25 @@ pub fn what_a_narrow_box_has_is_all_within_it() {
         let outline = lapce.snapshot();
         find_node(&outline, node).and_then(bounds).expect(&outline)
     };
-    // The bar of a text that scrolls is beside it, and before the buttons.
+    // The bar of a text that scrolls is beside it, and the buttons over its end.
     let text = at(&mut lapce, "Label value=\"More words");
     let outline = lapce.snapshot();
     let scrolls = nodes(&outline).filter(|node| node.starts_with("ScrollView"));
     let of_text = scrolls.filter_map(bounds).find(|at| at.0 == text.0);
     let (x, _, width, _) = of_text.expect(&outline);
-    let button = at(&mut lapce, "Button \"Edit Comment\"").0;
+    let of_box = at(&mut lapce, "Group \"Comment");
+    let end = of_box.0 + of_box.2;
     assert!(text.0 + text.2 + BAR <= x + width, "{text:?}, {x} {width}");
-    assert!(x + width <= button, "{x} {width} and {button}");
-
-    lapce.click_node("Button \"Delete Comment\"");
+    assert!(
+        (0.0..4.0).contains(&(end - x - width)),
+        "{x} {width}, {end}"
+    );
+    move_pointer(&lapce, of_box.0 + 5.0, of_box.1 + 5.0);
     lapce.settle();
+    let button = at(&mut lapce, "Button \"Delete Comment\"");
+    assert!(button.0 + button.2 <= end, "{button:?} and {end}");
+
+    click_in_a_box(&mut lapce, "Delete Comment");
     let outline = lapce.snapshot();
     let deleted = nodes(&outline).find(|node| node.starts_with("Group \"Comment"));
     let of_box = deleted.and_then(bounds).expect(&outline);
@@ -707,14 +728,14 @@ pub fn the_difference_of_source_control_shows_the_comments_of_its_file() {
     assert!(!read_first_tab(&lapce, |tab| tab
         .common
         .is_reviewing_untracked()));
-    lapce.click_node("Button \"Edit Comment\"");
+    click_in_a_box(&mut lapce, "Edit Comment");
     lapce.settle();
     assert!(is_open(&lapce));
     lapce.type_keys("x");
     press(&mut lapce, "Escape");
     assert!(!is_open(&lapce));
     assert_eq!(texts(&lapce)[0].len(), 4);
-    lapce.click_node("Button \"Delete Comment\"");
+    click_in_a_box(&mut lapce, "Delete Comment");
     lapce.settle();
     assert_eq!(texts(&lapce), [""; 0]);
     lapce.click_node("Button \"Undo\"");
@@ -1659,4 +1680,66 @@ pub fn a_press_on_the_first_row_of_a_difference_stays_there() {
     lapce.click_at(at.x + 60.0, at.y + 8.0);
     lapce.settle();
     assert_eq!(seat(&lapce).line, line);
+}
+
+/// Two on the same line, one of each side.
+pub fn boxes_of_both_sides_are_beside_each_other() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for (side, text) in [(Side::Right, "right"), (Side::Left, "left")] {
+        put(&mut lapce, DiffView::SideBySide, side, 20);
+        press(&mut lapce, "c");
+        lapce.type_keys(text);
+        press(&mut lapce, "Escape");
+    }
+    let tops = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        ["Comment 1 on line 20", "Comment 2 on removed line 20"].map(|name| {
+            let node = format!("Group \"{name}\"");
+            let (_, y, _, height) =
+                find_node(&outline, &node).and_then(bounds).expect(&outline);
+            (y, height)
+        })
+    };
+    lapce.wait_until_app("the numbers", |lapce| {
+        kept(lapce).iter().all(|of| of.number.is_some())
+    });
+    lapce.settle();
+    let [right, left] = tops(&mut lapce);
+    assert_eq!(right, left);
+    let below = point_of(&lapce, 21).1;
+    let row = read_first_tab(&lapce, |tab| line_height(&active(tab)));
+
+    // The lines below go down as it gets higher than the other one: it has a row for "Done" too.
+    press(&mut lapce, "c");
+    press(&mut lapce, "Enter");
+    let [now, open] = tops(&mut lapce);
+    assert_eq!(now, right);
+    assert_eq!(open, (left.0, left.1 + 2.0 * row));
+    assert_eq!(point_of(&lapce, 21).1, below + 2.0 * row);
+    press(&mut lapce, "Escape");
+
+    // The other one moves nothing until it is the higher one.
+    put(&mut lapce, DiffView::SideBySide, Side::Left, 20);
+    press(&mut lapce, "c");
+    lapce.type_text(&"\nmore".repeat(4));
+    press(&mut lapce, "Escape");
+    let high = point_of(&lapce, 21).1;
+    assert_eq!(high, below + 5.0 * row);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 20);
+    press(&mut lapce, "c");
+    lapce.settle();
+    assert_eq!(point_of(&lapce, 21).1, high);
+    lapce.type_text(&"\nmore".repeat(5));
+    lapce.settle();
+    assert!(point_of(&lapce, 21).1 > high);
+    press(&mut lapce, "Escape");
+
+    // The caret goes past both in one step.
+    for side in Side::BOTH {
+        put(&mut lapce, DiffView::SideBySide, side, 20);
+        press(&mut lapce, "ArrowDown");
+        assert_eq!(seat(&lapce).line, 21, "{side:?}");
+        press(&mut lapce, "ArrowUp");
+        assert_eq!(seat(&lapce).line, 20, "{side:?}");
+    }
 }

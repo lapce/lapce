@@ -84,8 +84,10 @@ enum Kind {
     },
     /// Hidden lines, one row in all.
     Hidden,
-    /// A box, by its number among those that were given, and on the other side as many rows.
-    Box { side: Side, index: usize },
+    /// The boxes of each side, one under the other, and those of the two beside each other: as high
+    /// as the higher ones, with nothing below the others. Each by its number among those that were
+    /// given, and its height.
+    Boxes([Vec<(usize, usize)>; 2]),
 }
 
 /// What stands at a row of one side.
@@ -216,7 +218,7 @@ impl DiffRows {
     }
 
     fn add(&mut self, height: usize, lines: [Range<usize>; 2], kind: Kind) {
-        let is_box = matches!(kind, Kind::Box { .. });
+        let is_box = matches!(kind, Kind::Boxes(_));
         if is_box || lines.iter().any(|lines| !lines.is_empty()) {
             self.blocks.push(Block {
                 top: self.height(),
@@ -228,10 +230,23 @@ impl DiffRows {
         }
     }
 
-    fn add_box(&mut self, (index, of): (usize, &BoxUnder), at: [usize; 2]) {
-        let side = of.side;
-        let lines = at.map(|at| at..at);
-        self.add(of.height, lines, Kind::Box { side, index });
+    /// Those that are told by their numbers, above the lines `at`.
+    fn add_boxes(
+        &mut self,
+        under: impl Iterator<Item = usize>,
+        boxes: &[BoxUnder],
+        at: [usize; 2],
+    ) {
+        let mut sides = [Vec::new(), Vec::new()];
+        for index in under {
+            let of = &boxes[index];
+            sides[of.side as usize].push((index, of.height));
+        }
+        let height = sides
+            .each_ref()
+            .map(|side| side.iter().map(|(_, height)| height).sum());
+        let height = height.into_iter().max().unwrap_or(0);
+        self.add(height, at.map(|at| at..at), Kind::Boxes(sides));
     }
 
     /// Says of the blocks from `first` on that they are one run, but for boxes below its last line.
@@ -267,10 +282,11 @@ impl DiffRows {
             .collect();
         under.sort();
         let mut start = 0;
-        for (n, i) in under {
-            self.add_alike_part([at(start), at(n + 1)], &heights[start..n + 1]);
-            start = n + 1;
-            self.add_box((i, &boxes[i]), at(start));
+        for of_line in under.chunk_by(|(a, _), (b, _)| a == b) {
+            let end = of_line[0].0 + 1;
+            self.add_alike_part([at(start), at(end)], &heights[start..end]);
+            start = end;
+            self.add_boxes(of_line.iter().map(|(_, i)| *i), boxes, at(start));
         }
         self.add_alike_part([at(start), at(heights.len())], &heights[start..]);
         self.is_one_run(first);
@@ -305,12 +321,14 @@ impl DiffRows {
             let (stop, _, i) = stops
                 .min_by_key(|(stop, index, _)| (stop.row, stop.end, *index))
                 .expect("there is one");
-            let next = left.remove(i);
-            let free = (stop.end < stop.row).then_some(next.1.side);
+            let free = (stop.end < stop.row).then_some(left[i].1.side);
             self.add_changed_part([done, stop.done], &lines, &heights, free);
             done = stop.done;
             let at = [0, 1].map(|side| lines[side].start + done[side]);
-            self.add_box(next, at);
+            let is_above = |of: &BoxUnder| of.line < at[of.side as usize];
+            let here = left.extract_if(.., |(_, of)| is_above(of));
+            let here: Vec<_> = here.map(|(index, _)| index).collect();
+            self.add_boxes(here.into_iter(), boxes, at);
         }
         let all = heights.each_ref().map(Vec::len);
         self.add_changed_part([done, all], &lines, &heights, None);
@@ -331,16 +349,26 @@ impl DiffRows {
         self.add(height, lines, Kind::Changed { tops, free });
     }
 
-    /// The boxes, from the top.
+    /// The boxes, from the top, and of those beside each other the left ones first.
     pub fn boxes(&self) -> impl Iterator<Item = BoxAt> + '_ {
-        self.blocks.iter().filter_map(|block| match block.kind {
-            Kind::Box { side, index } => Some(BoxAt {
-                index,
-                side,
-                top: block.top,
-                height: block.height,
-            }),
-            _ => None,
+        self.blocks.iter().flat_map(|block| {
+            let sides = match &block.kind {
+                Kind::Boxes(sides) => sides.each_ref().map(Vec::as_slice),
+                _ => [&[][..]; 2],
+            };
+            Side::BOTH.into_iter().flat_map(move |side| {
+                let mut below = block.top;
+                side.of(&sides).iter().map(move |(index, height)| {
+                    let top = below;
+                    below += height;
+                    BoxAt {
+                        index: *index,
+                        side,
+                        top,
+                        height: *height,
+                    }
+                })
+            })
         })
     }
 
@@ -420,7 +448,7 @@ impl DiffRows {
         if row >= block.height {
             return Place::End;
         }
-        if let Kind::Box { .. } = block.kind {
+        if let Kind::Boxes(_) = block.kind {
             let first = side.of(&block.lines).start;
             let line = self.shown(side, first.saturating_sub(1), false);
             return Place::Comment { line };
@@ -577,7 +605,7 @@ impl DiffRows {
 
 impl Block {
     fn is_box(&self) -> bool {
-        matches!(self.kind, Kind::Box { .. })
+        matches!(self.kind, Kind::Boxes(_))
     }
 
     /// `None` for hidden lines.
@@ -585,7 +613,7 @@ impl Block {
         match &self.kind {
             Kind::Alike { tops } => Some(tops),
             Kind::Changed { tops, .. } => Some(side.of(tops)),
-            Kind::Hidden | Kind::Box { .. } => None,
+            Kind::Hidden | Kind::Boxes(_) => None,
         }
     }
 }
@@ -743,6 +771,16 @@ mod tests {
 
     const COMMENT: Place = Place::Comment { line: None };
 
+    /// The rows that boxes take of both sides: those of one stand on each other, and the higher side
+    /// counts.
+    fn beside<'a>(boxes: impl Iterator<Item = &'a BoxUnder>) -> Vec<Place> {
+        let mut heights = [0, 0];
+        for of in boxes {
+            heights[of.side as usize] += of.height;
+        }
+        [COMMENT].repeat(heights[0].max(heights[1]))
+    }
+
     /// The rows of changed lines, as one would write them from the top: a side that has a box to
     /// put waits till the other one has ended its line.
     fn changed_row_by_row(
@@ -758,10 +796,8 @@ mod tests {
         let mut waiting: Vec<usize> = Vec::new();
         loop {
             if within == [None, None] && !waiting.is_empty() {
-                for index in waiting.drain(..) {
-                    let more = [COMMENT].repeat(boxes[index].height);
-                    sides.iter_mut().for_each(|side| side.extend(&more));
-                }
+                let more = beside(waiting.drain(..).map(|n| &boxes[n]));
+                sides.iter_mut().for_each(|side| side.extend(&more));
             }
             for i in 0..2 {
                 let is_free = waiting.iter().any(|n| boxes[*n].side as usize == i);
@@ -835,12 +871,11 @@ mod tests {
                                 ),
                             }
                         }
-                        for of in boxes {
-                            if lines[of.side as usize] == Some(of.line) {
-                                let more = [COMMENT].repeat(of.height);
-                                sides.iter_mut().for_each(|s| s.extend(&more));
-                            }
-                        }
+                        let more =
+                            beside(boxes.iter().filter(|of| {
+                                lines[of.side as usize] == Some(of.line)
+                            }));
+                        sides.iter_mut().for_each(|s| s.extend(&more));
                     }
                 }
                 (first, second) => {
@@ -1029,5 +1064,61 @@ mod tests {
                 assert!(next.is_none_or(|next| next >= at.top + at.height));
             }
         }
+    }
+    /// The top and the height of each box, by its number, and the rows in all.
+    fn placed(
+        changes: &[DiffLines],
+        boxes: &[BoxUnder],
+        rows: impl Fn(Side, usize) -> usize,
+    ) -> (Vec<(usize, usize)>, usize) {
+        let table = DiffRows::with_boxes(changes, boxes, rows);
+        let mut at: Vec<_> = table.boxes().collect();
+        at.sort_by_key(|at| at.index);
+        let at = at.iter().map(|at| (at.top, at.height)).collect();
+        (at, table.height())
+    }
+
+    #[test]
+    fn boxes_of_both_sides_stand_beside_each_other() {
+        let alike = vec![DiffLines::Both(DiffBothInfo {
+            left: 0..9,
+            right: 0..9,
+            skip: None,
+        })];
+        let changed = vec![DiffLines::Left(0..9), DiffLines::Right(0..9)];
+        let one_row = |_: Side, _: usize| 1;
+        let under = |side: Side, height: usize| BoxUnder {
+            side,
+            line: 4,
+            height,
+        };
+        for changes in [alike, changed] {
+            for height in 1..6 {
+                let boxes = [under(Side::Right, height), under(Side::Left, 3)];
+                let (at, rows) = placed(&changes, &boxes, one_row);
+                assert_eq!(at, [(5, height), (5, 3)], "each under its line");
+                assert_eq!(rows, 9 + height.max(3), "{changes:?}");
+            }
+            // Those of one side stand on each other.
+            let boxes = [
+                under(Side::Left, 2),
+                under(Side::Right, 1),
+                under(Side::Left, 2),
+                under(Side::Right, 1),
+            ];
+            let (at, rows) = placed(&changes, &boxes, one_row);
+            assert_eq!(at, [(5, 2), (5, 1), (7, 2), (6, 1)]);
+            assert_eq!(rows, 9 + 4);
+            // One alone is where it was.
+            let (at, rows) = placed(&changes, &boxes[..1], one_row);
+            assert_eq!((at, rows), (vec![(5, 2)], 9 + 2));
+        }
+        // The left line has more rows, and both begin below them.
+        let changes = vec![DiffLines::Left(0..9), DiffLines::Right(0..9)];
+        let boxes = [under(Side::Left, 2), under(Side::Right, 3)];
+        let is_long = |side: Side, line: usize| side == Side::Left && line == 4;
+        let rows = |side: Side, line: usize| 1 + 2 * is_long(side, line) as usize;
+        let (at, _) = placed(&changes, &boxes, rows);
+        assert_eq!(at, [(7, 2), (7, 3)]);
     }
 }
