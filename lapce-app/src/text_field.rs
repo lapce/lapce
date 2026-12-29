@@ -155,6 +155,8 @@ impl IntoView for TextField {
 
     fn into_intermediate(self) -> AnyView {
         let composed = self.composed.unwrap_or_default();
+        // The letters of a field that this one takes the place of are not in this one.
+        composed.take();
         let of_change = composed.clone();
         let of_key = composed.clone();
         let of_command = composed.clone();
