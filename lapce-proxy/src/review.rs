@@ -20,8 +20,8 @@ use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
         ChangedLines, FileDiff, INDEX, PieceOfWork, Reference, ReferenceKind,
-        Review, ReviewBase, ReviewError, ReviewFile, ReviewText, TextIds, text_id,
-        text_id_of,
+        Review, ReviewBase, ReviewError, ReviewFile, ReviewText, StandsOn, TextIds,
+        WorkName, text_id, text_id_of,
     },
 };
 use parking_lot::Mutex;
@@ -32,7 +32,7 @@ use crate::dispatch::{
 };
 use crate::{
     all_work::{Looker, commit_named, fork_point},
-    piece_of_work::piece_of_work,
+    piece_of_work::{name_of, piece_of_work},
 };
 
 /// The lines of a file with more bytes than this on a side are not counted.
@@ -76,7 +76,9 @@ struct Work {
     told_work: Option<(u64, Option<PieceOfWork>)>,
     ids: Ids,
     partings: Partings,
-    /// Finds what the work stands on.
+    /// What the work stands on, as it was found last, with the name of the work then.
+    stands_on: Option<(WorkName, StandsOn)>,
+    /// Finds that.
     looker: Option<Looker>,
     seen: Seen,
     #[cfg(test)]
@@ -149,19 +151,19 @@ impl Reviews {
             return;
         }
         work.told = told;
-        // It is told before, as this can take a while the first time.
-        if base == ReviewBase::Automatic
-            && let Some(looker) = &mut work.looker
-        {
-            match looker.settle() {
-                Ok(true) => {
-                    drop(work);
-                    self.look(workspace, core_rpc);
-                }
-                Ok(false) => {}
-                Err(err) => tracing::error!("{err:?}"),
-            }
+        // It is told before, as this can take a while.
+        if base == ReviewBase::Automatic && work.settle() {
+            drop(work);
+            self.look(workspace, core_rpc);
         }
+    }
+
+    /// The name of what [`ReviewBase::Automatic`] comes to.
+    pub(crate) fn automatic(&self, workspace: &Path) -> Result<String> {
+        let mut work = self.work.lock();
+        let files = WorkspaceRepository::of(workspace)?;
+        let on = work.automatic(workspace, &files.repo)?;
+        Ok(on.map_or_else(|| "HEAD".to_string(), |on| on.short))
     }
 
     /// Whether the app still wants what it had asked for as the one of these `times`.
@@ -402,8 +404,7 @@ fn review(
     let found = match base {
         ReviewBase::Named(name) => find_named(&files.repo, name, &mut work.partings),
         ReviewBase::Automatic => {
-            let looker = work.looker.get_or_insert_with(|| Looker::new(workspace));
-            let found = looker.stands_on();
+            let found = work.automatic(workspace, &files.repo);
             found.map(|on| {
                 let on = on.ok_or_else(|| "HEAD".to_string())?;
                 let commit = on.commit.map(|commit| Oid::from_str(&commit));
@@ -427,6 +428,57 @@ fn review(
         is_related,
         files: changed_files(&files, commit, &mut work.seen, Some(&mut work.ids))
             .map_err(told)?,
+    })
+}
+
+impl Work {
+    /// What the work stands on. While HEAD goes on from there this is as it was found last, and
+    /// [`Self::settle`] tells of another: a look at all branches takes longer than all the rest where
+    /// there are many.
+    fn automatic(
+        &mut self,
+        workspace: &Path,
+        repo: &Repository,
+    ) -> Result<Option<StandsOn>> {
+        let name = name_of(repo)?;
+        if let Some((of, on)) = &self.stands_on
+            && *of == name
+            && goes_on_from(repo, on)
+        {
+            return Ok(Some(on.clone()));
+        }
+        let looker = self.looker.get_or_insert_with(|| Looker::new(workspace));
+        let on = looker.stands_on()?;
+        self.stands_on = on.clone().map(|on| (name, on));
+        Ok(on)
+    }
+
+    /// Whether the work stands on something else than it was taken to.
+    fn settle(&mut self) -> bool {
+        let (Some(looker), Some((_, before))) =
+            (&mut self.looker, &mut self.stands_on)
+        else {
+            return false;
+        };
+        match looker.settle() {
+            Ok(Some(now)) if now != *before => {
+                *before = now;
+                true
+            }
+            Ok(_) => false,
+            Err(err) => {
+                tracing::error!("{err:?}");
+                false
+            }
+        }
+    }
+}
+
+fn goes_on_from(repo: &Repository, on: &StandsOn) -> bool {
+    let commit = on.commit.as_ref().and_then(|id| Oid::from_str(id).ok());
+    let head = repo.head().ok().and_then(|head| head.target());
+    commit.zip(head).is_some_and(|(commit, head)| {
+        commit == head || repo.graph_descendant_of(head, commit) == Ok(true)
     })
 }
 
@@ -1553,7 +1605,7 @@ pub(crate) fn settled(workspace: &Path) -> Review {
     let mut work = Work::default();
     let automatic = ReviewBase::Automatic;
     let first = review(workspace, &automatic, &mut work).unwrap();
-    let has_changed = work.looker.as_mut().unwrap().settle().unwrap();
+    let has_changed = work.settle();
     let last = review(workspace, &automatic, &mut work).unwrap();
     assert!(has_changed || first == last, "{first:?} {last:?}");
     last
@@ -1666,7 +1718,11 @@ mod tests {
         }
 
         fn review(&mut self, base: &ReviewBase) -> Result<Review, ReviewError> {
-            review(self.folder.path(), base, &mut self.work)
+            let first = review(self.folder.path(), base, &mut self.work);
+            match *base == ReviewBase::Automatic && self.work.settle() {
+                true => review(self.folder.path(), base, &mut self.work),
+                false => first,
+            }
         }
 
         #[track_caller]

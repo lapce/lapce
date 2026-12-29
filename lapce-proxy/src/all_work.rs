@@ -639,26 +639,28 @@ impl Looker {
     pub(crate) fn stands_on(&mut self) -> Result<Option<StandsOn>> {
         self.look_at_branches()?;
         let files = WorkspaceRepository::of(&self.workspace)?;
+        Ok(self.own_stands_on(&files.repo))
+    }
+
+    fn own_stands_on(&mut self, repo: &Repository) -> Option<StandsOn> {
         if self.is_to_arrange {
-            self.arrange_again(&files.repo);
+            self.arrange_again(repo);
         }
-        let Some(n) = self.own_row() else {
-            return Ok(None);
-        };
+        let n = self.own_row()?;
         if self.commit_of(&self.rows[n]).is_none() {
-            self.find_begun(&files.repo);
+            self.find_begun(repo);
         }
         // What is merged is open work again with changes.
         if self.is_in_default(&self.rows[n]) {
             self.look_at_worktree(n);
         }
-        Ok(Some(self.stands_on_of(&self.rows[n])))
+        Some(self.stands_on_of(&self.rows[n]))
     }
 
-    /// Finds out whether the default branch has the changes of the workspace's own work, or of what
-    /// that stands on. The first time reads many commits. Whether it stands on something else now.
-    pub(crate) fn settle(&mut self) -> Result<bool> {
-        let before = self.stands_on()?;
+    /// As [`Self::stands_on`], once it is found out whether the default branch has the changes of the
+    /// work, or of what that stands on. The first time reads many commits.
+    pub(crate) fn settle(&mut self) -> Result<Option<StandsOn>> {
+        self.look_at_branches()?;
         let files = WorkspaceRepository::of(&self.workspace)?;
         while let Some(n) = self.own_row() {
             let lower = self.rows.iter().position(|row| match &row.id {
@@ -684,7 +686,7 @@ impl Looker {
                 self.arrange_again(&files.repo);
             }
         }
-        Ok(self.stands_on()? != before)
+        Ok(self.own_stands_on(&files.repo))
     }
 
     fn own_row(&self) -> Option<usize> {
@@ -1603,14 +1605,15 @@ mod tests {
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
-            ChangedLines, ListedWork, ReviewBase, ReviewError, WorkId, WorkName,
+            ChangedLines, ListedWork, Review, ReviewBase, ReviewError, WorkId,
+            WorkName,
         },
     };
 
     use super::{Done, Looker, TellsAllWork};
     use crate::{
         piece_of_work::tests::{Repo, assert_is_as_before, contents},
-        review::settled,
+        review::{Reviews, settled},
     };
 
     impl Looker {
@@ -1650,8 +1653,11 @@ mod tests {
     /// A review by a window on the worktree `tree` counts what the entry counts.
     #[track_caller]
     fn assert_reviewed_as(tree: &Path, work: &ListedWork) {
-        let review = settled(tree);
-        let name = &work.short;
+        assert_counts_as(&settled(tree), work, &work.short);
+    }
+
+    #[track_caller]
+    fn assert_counts_as(review: &Review, work: &ListedWork, name: &str) {
         assert_eq!(review.commit, work.stands_on.commit, "{name}");
         assert_eq!(review.base, work.stands_on.short, "{name}");
         let mut lines = ChangedLines {
@@ -2177,6 +2183,120 @@ mod tests {
                         assert_ne!(next, start, "seed {seed}: {on:?} {done:#?}");
                         at = next;
                     }
+                }
+            }
+        }
+    }
+
+    /// What an app that asks for the review hears after each step, as its last word.
+    struct Reviewed {
+        reviews: Reviews,
+        core_rpc: CoreRpcHandler,
+        last: Option<Review>,
+    }
+
+    impl Reviewed {
+        fn new() -> Self {
+            let reviews = Reviews::default();
+            reviews.want(Some(ReviewBase::Automatic));
+            Self {
+                reviews,
+                core_rpc: CoreRpcHandler::new(),
+                last: None,
+            }
+        }
+
+        fn look(&mut self, repo: &Repo) -> &Review {
+            self.reviews.look(&repo.root, &self.core_rpc);
+            for heard in self.core_rpc.rx().try_iter() {
+                if let CoreRpc::Notification(heard) = heard
+                    && let CoreNotification::Review { review, .. } = *heard
+                {
+                    self.last = Some(review.unwrap());
+                }
+            }
+            self.last.as_ref().unwrap()
+        }
+    }
+
+    #[test]
+    fn a_review_follows_the_branch_that_its_work_stands_on() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b low");
+        repo.add("low", 1);
+        repo.git("checkout -q -b high");
+        repo.add("high", 1);
+        let mut reviewed = Reviewed::new();
+        let mut is_on = |repo: &mut Repo, base: &str, commit: &str, when: &str| {
+            let commit = repo.git(&format!("rev-parse {commit}"));
+            let review = reviewed.look(repo);
+            assert_eq!(review.base, base, "{when}");
+            assert_eq!(review.commit.as_ref(), Some(&commit), "{when}");
+        };
+        let old = repo.git("rev-parse low");
+        is_on(&mut repo, "low", "low", "at first");
+        repo.add("own", 1);
+        is_on(&mut repo, "low", "low", "it goes on");
+        repo.git("checkout -q low");
+        repo.add("more", 1);
+        repo.git("checkout -q high");
+        is_on(&mut repo, "low", &old, "the lower one goes on");
+        repo.git("rebase -q low");
+        is_on(&mut repo, "low", "low", "it is rebased");
+        let old = repo.git("rev-parse low");
+        repo.git("checkout -q low");
+        repo.git("commit -q --amend --allow-empty -m other");
+        repo.git("checkout -q high");
+        is_on(&mut repo, "low", &old, "the lower one is amended");
+        repo.git("rebase -q --onto low high~3");
+        repo.git("checkout -q main");
+        repo.git("merge -q --no-ff --no-edit low");
+        repo.git("checkout -q high");
+        is_on(&mut repo, "main", "low", "the lower one is merged");
+        repo.git("branch -D low");
+        is_on(&mut repo, "main", "main^2", "the lower one is gone");
+    }
+
+    #[test]
+    fn a_review_says_the_same_as_the_entry_whatever_was_done() {
+        for seed in 1..=4 {
+            let mut random = Random(seed * 0x9E37_79B9);
+            let mut repo = Repo::new();
+            repo.commit();
+            let mut names = vec!["main".to_string()];
+            let mut reviewed = Reviewed::new();
+            let mut done = Vec::new();
+            for step in 0..30 {
+                let other = names[random.below(names.len())].clone();
+                let what = match random.below(12) {
+                    0..3 => {
+                        repo.add(&format!("file-{step}"), step % 5);
+                        "add".to_string()
+                    }
+                    3 | 4 => {
+                        names.push(format!("b{step}"));
+                        format!("checkout -q -b b{step}")
+                    }
+                    5 => format!("commit -q --amend --allow-empty -m a{step}"),
+                    6 => format!("rebase -q {other}"),
+                    7 => format!("merge -q --no-edit {other}"),
+                    8 => format!("merge -q --squash {other}"),
+                    9 => format!("reset -q --hard {other}"),
+                    _ => format!("checkout -q {other}"),
+                };
+                if what != "add" {
+                    let root = repo.root.clone();
+                    // What stands in the way of a step is part of the test.
+                    repo.run(&root, &what);
+                }
+                done.push(what);
+                let mut looker = Looker::new(&repo.root);
+                looker.see_all();
+                let list = looker.list();
+                let review = reviewed.look(&repo);
+                if let Some(own) = list.iter().find(|work| work.is_this_windows) {
+                    let when = format!("seed {seed}: {done:#?}");
+                    assert_counts_as(review, own, &when);
                 }
             }
         }

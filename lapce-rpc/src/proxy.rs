@@ -462,6 +462,8 @@ pub enum ProxyResponse {
     },
     GitReferences {
         references: Vec<Reference>,
+        /// What an automatic base comes to, as it is shown.
+        automatic: Option<String>,
     },
     TerminalInFront {
         in_front: InFront,
