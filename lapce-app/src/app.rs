@@ -3222,14 +3222,17 @@ fn palette_item(
                 .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
-        PaletteItemContent::ReviewBase { kind, .. } => {
+        PaletteItemContent::ReviewBase {
+            kind, automatic, ..
+        } => {
             let text = item.filter_text;
             let indices = item.indices;
-            let kind = match kind {
-                None => "",
-                Some(ReferenceKind::Branch) => "branch",
-                Some(ReferenceKind::RemoteBranch) => "remote branch",
-                Some(ReferenceKind::Tag) => "tag",
+            let shrink: f32 = if kind.is_none() { 1.0 } else { 0.0 };
+            let beside = match kind {
+                None => automatic.clone().unwrap_or_default(),
+                Some(ReferenceKind::Branch) => "branch".to_string(),
+                Some(ReferenceKind::RemoteBranch) => "remote branch".to_string(),
+                Some(ReferenceKind::Tag) => "tag".to_string(),
             };
             Stack::new().children(
                 Stack::new()
@@ -3240,8 +3243,10 @@ fn palette_item(
                             move || config.get().color(LapceColor::EDITOR_FOCUS),
                         )
                         .style(|s| s.min_width(0.0).margin_right(6.0)),
-                        Label::new(kind).style(move |s| {
-                            s.flex_shrink(0.0f32)
+                        Label::new(beside).style(move |s| {
+                            s.flex_shrink(shrink)
+                                .min_width(0.0)
+                                .text_ellipsis()
                                 .color(config.get().color(LapceColor::EDITOR_DIM))
                                 .selectable(false)
                         }),

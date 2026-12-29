@@ -1264,7 +1264,11 @@ impl PaletteData {
 
     fn get_review_bases(&self) {
         let item = |base, name: &str, kind| PaletteItem {
-            content: PaletteItemContent::ReviewBase { base, kind },
+            content: PaletteItemContent::ReviewBase {
+                base,
+                kind,
+                automatic: None,
+            },
             filter_text: name.to_string(),
             score: 0,
             indices: Vec::new(),
@@ -1283,16 +1287,25 @@ impl PaletteData {
             {
                 return;
             }
-            let references = match result {
-                Ok(ProxyResponse::GitReferences { references }) => references,
-                _ => Vec::new(),
+            let (references, on) = match result {
+                Ok(ProxyResponse::GitReferences {
+                    references,
+                    automatic,
+                }) => (references, automatic),
+                _ => (Vec::new(), None),
             };
+            let mut first = first.clone();
+            if let PaletteItemContent::ReviewBase { automatic, .. } =
+                &mut first[0].content
+            {
+                *automatic = on;
+            }
             let references = references.into_iter().map(|reference| {
                 let base = ReviewBase::Named(reference.name);
                 item(base, &reference.short, Some(reference.kind))
             });
             let items: im::Vector<_> =
-                first.iter().cloned().chain(references).collect();
+                first.into_iter().chain(references).collect();
             // Of what is left once something is typed the first is the best.
             if palette.input.with_untracked(|input| input.input.is_empty()) {
                 let is_choice = |item: &PaletteItem| {
