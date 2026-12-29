@@ -41,6 +41,9 @@ const PAUSE_BY_LOOK: u32 = 10;
 /// How long lines that were counted wait for others, to be told together.
 const TOGETHER: Duration = Duration::from_millis(100);
 
+/// How long the looks fail before it is told: git can be at work, and the next one finds all.
+const FAILS_FOR: Duration = Duration::from_secs(3);
+
 /// How many of the default branch's last commits are looked through for what another changes.
 const LOOKED_THROUGH: usize = 1_000;
 
@@ -110,13 +113,18 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
             };
             match news.recv_timeout(wait) {
                 Ok(news) => Some(news),
-                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Timeout) => {
+                    #[cfg(test)]
+                    thread::sleep(looker.late);
+                    None
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         };
         let mut answers = false;
-        let is_news = first.is_some();
-        for news in first.into_iter().chain(news.try_iter()) {
+        let all: Vec<_> = first.into_iter().chain(news.try_iter()).collect();
+        let is_news = !all.is_empty();
+        for news in all {
             match news {
                 News::Want(bases) => {
                     is_asked = bases.is_some();
@@ -134,19 +142,7 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
             match (looker.look_at_branches(), answers) {
                 (Ok(()), true) => core_rpc.notification(looker.all()),
                 (Ok(()), false) => looker.tell_changes(core_rpc),
-                (Err(err), true) => {
-                    // All is told once there is a repository again.
-                    looker.told = None;
-                    looker.refs = None;
-                    core_rpc.notification(CoreNotification::AllWork {
-                        all: Err(match is_no_repository(&err) {
-                            true => ReviewError::NoRepository,
-                            false => ReviewError::Git(git_message(&err)),
-                        }),
-                        now: seconds_since_1970(),
-                    });
-                }
-                (Err(err), false) => tracing::debug!("{err:?}"),
+                (Err(err), _) => looker.tell_error(&err, answers, core_rpc),
             }
             is_left = true;
             told_at = Instant::now();
@@ -158,7 +154,7 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
             done == Done::Worktree
         } else if begun >= next_look {
             if let Err(err) = looker.look_at_branches() {
-                tracing::debug!("{err:?}");
+                looker.tell_error(&err, false, core_rpc);
             }
             looker.look_at_next();
             is_left = true;
@@ -216,8 +212,15 @@ struct Looker {
     counts: HashMap<(Option<Oid>, Oid), Option<ChangedLines>>,
     /// Which the app has. None till it was answered.
     told: Option<HashMap<WorkId, ListedWork>>,
+    /// Which the app has instead of them.
+    told_error: Option<ReviewError>,
+    /// Since when no look has found the branches.
+    failing_since: Option<Instant>,
     #[cfg(test)]
     counted: usize,
+    /// How long after a wait without news it is looked for once more.
+    #[cfg(test)]
+    late: Duration,
 }
 
 /// What the rows come from. Nothing in them is another while this is the same.
@@ -518,8 +521,12 @@ impl Looker {
             changed_by: None,
             counts: HashMap::new(),
             told: None,
+            told_error: None,
+            failing_since: None,
             #[cfg(test)]
             counted: 0,
+            #[cfg(test)]
+            late: Duration::ZERO,
         }
     }
 
@@ -536,6 +543,35 @@ impl Looker {
             }),
             now: seconds_since_1970(),
         }
+    }
+
+    /// Tells why nothing is found, if the app asks for it or has not heard it yet.
+    fn tell_error(
+        &mut self,
+        err: &anyhow::Error,
+        is_asked: bool,
+        core_rpc: &CoreRpcHandler,
+    ) {
+        tracing::debug!("{err:?}");
+        let begun = *self.failing_since.get_or_insert_with(Instant::now);
+        // What is not found can also be a branch that git deletes just now.
+        let error = match WorkspaceRepository::of(&self.workspace) {
+            Err(err) if is_no_repository(&err) => ReviewError::NoRepository,
+            _ => ReviewError::Git(git_message(err)),
+        };
+        let stays =
+            error == ReviewError::NoRepository || begun.elapsed() >= FAILS_FOR;
+        if !is_asked && (!stays || self.told_error.as_ref() == Some(&error)) {
+            return;
+        }
+        self.told_error = Some(error.clone());
+        // All is told once there is a repository again.
+        self.told = None;
+        self.refs = None;
+        core_rpc.notification(CoreNotification::AllWork {
+            all: Err(error),
+            now: seconds_since_1970(),
+        });
     }
 
     fn tell_changes(&mut self, core_rpc: &CoreRpcHandler) {
@@ -669,6 +705,7 @@ impl Looker {
         let files = WorkspaceRepository::of(&self.workspace)?;
         let refs = self.read_refs(&files)?;
         if self.refs.as_ref() == Some(&refs) {
+            self.has_found();
             return Ok(());
         }
         let common = files.repo.commondir();
@@ -678,7 +715,13 @@ impl Looker {
             refs.worktrees.iter().any(|tree| tree.folder == *folder)
         });
         self.refs = Some(refs);
+        self.has_found();
         Ok(())
+    }
+
+    fn has_found(&mut self) {
+        self.told_error = None;
+        self.failing_since = None;
     }
 
     fn read_refs(&self, files: &WorkspaceRepository) -> Result<Refs> {
@@ -1583,7 +1626,7 @@ mod tests {
         source_control::{ListedWork, ReviewBase, ReviewError, WorkId, WorkName},
     };
 
-    use super::{Done, Looker, TellsAllWork};
+    use super::{Done, Looker, News, TellsAllWork, run, unbounded};
     use crate::piece_of_work::tests::{Repo, assert_is_as_before, contents};
 
     impl Looker {
@@ -2155,16 +2198,18 @@ mod tests {
         mut is_it: impl FnMut(&CoreNotification) -> bool,
     ) -> CoreNotification {
         let end = Instant::now() + Duration::from_secs(20);
+        let mut all = Vec::new();
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let heard = core_rpc.rx().recv_timeout(left);
             let Ok(heard) = heard else {
-                panic!("{what} is not told")
+                panic!("{what} is not told, but: {all:#?}")
             };
-            if let CoreRpc::Notification(heard) = heard
-                && is_it(&heard)
-            {
-                return *heard;
+            if let CoreRpc::Notification(heard) = heard {
+                if is_it(&heard) {
+                    return *heard;
+                }
+                all.push(format!("{heard:?}").chars().take(300).collect::<String>());
             }
         }
     }
@@ -2427,6 +2472,98 @@ mod tests {
         let heard = core_rpc.rx().recv_timeout(Duration::from_secs(3));
         assert!(heard.is_err(), "nothing of what was there");
         fs::rename(&away, &git).unwrap();
+        wait_for(&core_rpc, "all again", is_told);
+    }
+
+    fn is_error(heard: &CoreNotification, is_it: fn(&ReviewError) -> bool) -> bool {
+        matches!(heard, CoreNotification::AllWork { all: Err(err), .. } if is_it(err))
+    }
+
+    #[test]
+    fn a_question_that_comes_as_a_wait_ends_is_answered() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let (sender, news) = unbounded();
+        let mut looker = Looker::new(&repo.root);
+        looker.late = Duration::from_millis(300);
+        let tells = core_rpc.clone();
+        let thread = thread::spawn(move || run(looker, news, &tells));
+        for _ in 0..5 {
+            sender.send(News::Want(Some(Vec::new()))).unwrap();
+            wait_for(&core_rpc, "all", |heard| {
+                matches!(heard, CoreNotification::AllWork { .. })
+            });
+            thread::sleep(Duration::from_millis(100));
+        }
+        drop(sender);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_repository_that_goes_is_told_of_without_a_question() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        let is_told = |heard: &CoreNotification| changes(heard, "low").is_some();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        wait_for(&core_rpc, "all", is_told);
+        let git = repo.root.join(".git");
+        let away = repo.root.with_file_name("away");
+        for has_news in [true, false] {
+            fs::rename(&git, &away).unwrap();
+            if has_news {
+                tells.has_news();
+            }
+            wait_for(&core_rpc, "that there is none", |heard| {
+                is_error(heard, |err| *err == ReviewError::NoRepository)
+            });
+            let heard = core_rpc.rx().recv_timeout(Duration::from_secs(5));
+            assert!(heard.is_err(), "it is told once");
+            fs::rename(&away, &git).unwrap();
+            wait_for(&core_rpc, "all again", is_told);
+        }
+    }
+
+    #[test]
+    fn an_error_that_is_another_is_told_once_it_stays() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        let is_told = |heard: &CoreNotification| changes(heard, "low").is_some();
+        let is_of_git = |err: &ReviewError| matches!(err, ReviewError::Git(_));
+        let config = repo.root.join(".git/config");
+        let as_it_was = fs::read(&config).unwrap();
+        let git = repo.root.join(".git");
+        let away = repo.root.with_file_name("away");
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        wait_for(&core_rpc, "all", |heard| {
+            changes(heard, "low").is_some_and(|low| low.lines.is_some())
+        });
+        while core_rpc.rx().recv_timeout(Duration::from_secs(1)).is_ok() {}
+
+        fs::write(&config, "[no config").unwrap();
+        tells.has_news();
+        thread::sleep(Duration::from_millis(500));
+        fs::write(&config, &as_it_was).unwrap();
+        tells.has_news();
+        let heard = core_rpc.rx().recv_timeout(Duration::from_secs(1));
+        assert!(heard.is_err(), "one that passes takes nothing away");
+
+        fs::write(&config, "[no config").unwrap();
+        wait_for(&core_rpc, "what git said", |heard| {
+            is_error(heard, is_of_git)
+        });
+        fs::rename(&git, &away).unwrap();
+        wait_for(&core_rpc, "that there is none", |heard| {
+            is_error(heard, |err| *err == ReviewError::NoRepository)
+        });
+        fs::rename(&away, &git).unwrap();
+        wait_for(&core_rpc, "what git said again", |heard| {
+            is_error(heard, is_of_git)
+        });
+        let heard = core_rpc.rx().recv_timeout(Duration::from_secs(5));
+        assert!(heard.is_err(), "it is told once");
+        fs::write(&config, &as_it_was).unwrap();
         wait_for(&core_rpc, "all again", is_told);
     }
 
