@@ -161,15 +161,15 @@ fn seen_of(tab: &WindowTabData) -> Seen {
 }
 
 /// Sequences over all the bindings of normal and visual mode that stay in the file, with letters
-/// that have none.
+/// that have none. C opens the box of a comment, which takes the letters after it.
 const SEQUENCES: &[&str] = &[
     "h", "j", "k", "l", "w", "e", "b", "0", "^", "$", "G", "gg", "3l", "2j", "2w",
     "10l", "f(", "F(", "f(;", "2f(", "%", "])", "[(", "]}", "[{", "*", "*n", "*N",
     "v", "vl", "vj", "vjj", "ve", "v$", "vh", "vk", "vG", "vlv", "vf(", "V", "Vj",
     "VV", "vV", "vly", "vky", "Vjy", "yy", "yw", "yj", "y$", "ygg", "yh", "zz",
-    "zt", "zb", "x", "X", "dd", "dw", "d", "vd", "Vd", "vc", "S", "cc", "cw", "ce",
-    "C", "o", "O", "a", "A", "i", "I", "p", "P", "u", ">", "<", "v>", "v<", "q",
-    "Q", "é", "vq", "ma", " ", "  ", "vlx",
+    "zt", "zb", "x", "X", "dd", "dw", "d", "vd", "Vd", "S", "C", "o", "O", "a", "A",
+    "i", "I", "p", "P", "u", ">", "<", "v>", "v<", "q", "Q", "é", "vq", "ma", " ",
+    "  ", "vlx",
 ];
 
 /// The keys go to the window tab with nothing drawn between them: there are many.

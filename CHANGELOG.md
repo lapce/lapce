@@ -6,8 +6,11 @@
 - A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text. "Review: Next File" and "Review: Previous File" go through them
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
+- Next and Previous Change stop at each function and type of a new file, and of any other run of changed lines, where the syntax of its language is there. The comment and the attributes right above one belong to it
 - While review is on, a file that differs from the base is shown as its difference with it, from wherever it is opened. Open files turn in their tabs, on the same line, and are files again once review is off
 - A difference is shown side by side, unified in one column, or as the full file with its changes marked, by the switch at the right of its path, "Diff: Side by Side", "Diff: Unified" and "Diff: Full File", or S while review is on. The caret stays on its line. One column is read only and has a button to open the file. A new or a deleted file has one column
+- While review is on, C writes a comment on the line of the caret or on the selected lines, and so do the button at the end of a line, its menu and the command "Comment". It stands under its line, in every view and in the difference that Source Control opens, goes along with the line and shows the old text of one that has changed. Escape ends it, and U brings back one that was deleted. Comments are kept on this computer for each branch
+- The Review panel lists the comments over the files, with what became of the line of each. "Copy Comments", Shift+Y while review is on, puts those that are new or changed on the clipboard as text for an agent, "Copy All Comments" all of them. Shift+C goes to the next comment through all files, and so does the number of comments beside a file in the panel
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
 - Files of some fifty more languages have their syntax highlighting, indentation and comments by their names, as `.scala`, `.gradle`, `.graphql`, `.f90`, `.nu`, `.typ`, `.gleam`, `.ron`, `.ini`, `Makefile`, `go.mod`, `meson.build` and Git's commit messages. The language had to be picked by hand. `CMakeLists.txt` is no longer plain text
@@ -47,6 +50,7 @@
 - Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
 - Closing a diff asks whether to save unsaved text that no other tab has, of either side, as closing a file does. The text was lost. A diff keeps it over a restart too, and a tab in italics that has such text does not give way to the next file
 - A diff is where it was after a restart: its caret, the side that has it, its first line and how far it is scrolled sideways. A split of a diff that is scrolled sideways shows both sides there
+- A click on the first rows of a diff puts the caret there. In a file with functions or classes it went to the line of the one around
 - Typing in a commit message of thousands of lines is as quick as in a short one, and undo after a commit no longer brings the message back
 - New File, Open Settings and Open Keyboard Shortcuts give the keys to what they open. A terminal or a panel that had them kept them
 - Cut, Copy, Paste, Undo and Redo of the window's Edit menu act on the field or terminal that has the focus, and no longer on the file behind it
@@ -91,6 +95,7 @@
 - A paste of an empty text no longer stops a terminal from taking keys
 - The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
 - An input method, such as Pinyin, types into a terminal. What it composed was lost, and with it every letter typed while it was on. It shows at the caret, and the candidates beside it
+- Letters beyond ASCII can be typed and pasted in a terminal on a Mac that is set to English and a region of another language, such as Sweden. They were lost, and in bash a pasted one could run a command from the text
 - An input method's candidates open beside the palette's field while it is empty, not over it, and with vim's keys or in review it stays on there while a line or a symbol is previewed
 - Cmd and a click open a file named in a terminal on macOS, as in the editor. It was Ctrl
 - A selection in a terminal is drawn to the end of its lines, over colours too, and right where it began above the first row
@@ -137,6 +142,12 @@
 - Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
 - Fix a plugin whose uninstall failed during its update staying at "Installing": it says that the update has ended too
+- "Restart to update" asks about unsaved text, as quitting does, once nobody has typed for a second. It ended Lapce without a word, and the text of a window that no session keeps was lost
+- An update that fails says why, and leaves the Lapce that runs as it is. On macOS it deleted Lapce.app before it copied the new one. The new version is tried before it is put in place
+- After an update Lapce comes back with its `--profile-dir`, `--offline`, `--disable-plugins` and `--plugin-path`
+- The packages for Fedora offer no update, which the system's package manager brings
+- An update is checked before it is taken: its size and checksum are those that GitHub gives, and on macOS it is signed as the Lapce that it replaces
+- An update to a nightly gets the one that is there now. It could take the files of a later one under the version of the first
 - Show a message, with the reason, when a plugin stops, does not start or cannot be downloaded. Its button in the list no longer says "Installing" after a failed download, or after an install and an uninstall
 - Show a message, with the program and the reason, when a language server that a plugin starts can't be started. The plugin is told as well: it waited for good, and so did one that was turned off, reloaded or updated while its server started
 - Show a message when a file can't be saved
@@ -156,6 +167,7 @@
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
 - The strip of tabs is scrolled to the tab of a file that opens, and to the tab in front after a restart. With more tabs than fit it stayed where it was
 - Fix the file in front opening at its caret after a restart, and not at the lines that were in view. A file whose lines wrap did so behind another too, and when it was closed and opened again
+- A window that was opened by New Window and never moved is where it was at the next start, and one opened from it is beside it. Both went to the corner of the screen
 - Fix a folder having two sessions, one for its path with "/" at the end and one without
 - Fix a view that jumped to its caret on a save, on an edit in another split and on a change by another program: it goes to the caret only when that has moved in the view itself
 - Fix an editor or a diff that showed other lines after a split, after its tab was moved or came back to the front, at another width, or after lines came in above by another split or another program: the first line in view stays the first

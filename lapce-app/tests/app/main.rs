@@ -10,7 +10,11 @@
 mod brackets;
 mod breakpoints;
 mod caret;
+mod changes;
 mod closing_tabs;
+mod comment_box;
+mod comment_list;
+mod comment_rows;
 mod commit_box;
 mod diff;
 mod drag_selection;
@@ -26,6 +30,7 @@ mod line_comment;
 mod line_errors;
 mod no_folder;
 mod quit;
+mod restarting;
 mod review;
 mod review_comments;
 mod review_files;
@@ -39,6 +44,7 @@ mod tests;
 mod typed_shortcut;
 mod unified;
 mod unsaved_diff;
+mod updating;
 mod wrapped;
 
 use std::{
