@@ -215,7 +215,7 @@ pub fn an_act_is_taken_back_where_its_marks_still_are() {
     wait_for(&mut lapce, &[("a.txt", ALL), ("b.txt", ALL)]);
     with_files(&lapce, |_, files| {
         let given = SHOWN.with_borrow_mut(|shown| shown.given.take()).unwrap();
-        files.take_back(given, || {});
+        files.take_back(given, |_| {});
     });
     wait_for(&mut lapce, &[("a.txt", ALL), ("b.txt", NONE)]);
 }
@@ -229,7 +229,7 @@ pub fn an_act_is_taken_back_after_its_file_was_renamed() {
     wait_for(&mut lapce, &[("c.txt", ALL)]);
     with_files(&lapce, |_, files| {
         let given = SHOWN.with_borrow_mut(|shown| shown.given.take()).unwrap();
-        files.take_back(given, || {
+        files.take_back(given, |_| {
             SHOWN.with_borrow_mut(|shown| shown.given = Some(Vec::new()));
         });
     });

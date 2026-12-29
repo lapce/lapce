@@ -56,6 +56,11 @@ key = "meta+z"
 command = "undo"
 
 [[keymaps]]
+key = "meta+z"
+command = "undo_review"
+when = "review_on"
+
+[[keymaps]]
 key = "meta+shift+z"
 command = "redo"
 

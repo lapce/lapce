@@ -72,8 +72,21 @@ impl Lines {
         self.iter().filter(|line| !others.contains(*line)).collect()
     }
 
-    fn or(&self, others: &Self) -> Self {
-        self.iter().chain(others.iter()).collect()
+    pub fn or(&self, others: &Self) -> Self {
+        let mut runs = [&self.0[..], &others.0[..]].concat();
+        runs.sort_by_key(|run| run.start);
+        // By runs: `all` has more lines than can be counted out.
+        let joined = runs.into_iter().fold(Vec::new(), |mut runs, run| {
+            match runs.last_mut() {
+                Some(Range { end, .. }) if *end >= run.start => {
+                    *end = run.end.max(*end);
+                }
+                _ if run.is_empty() => {}
+                _ => runs.push(run),
+            }
+            runs
+        });
+        Self(joined)
     }
 }
 
@@ -670,6 +683,20 @@ mod tests {
             z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
             z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             ((z ^ (z >> 31)) % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn lines_are_joined_by_their_runs() {
+        let mut random = Random(1);
+        for _ in 0..500 {
+            let [one, other] = [(); 2].map(|_| {
+                let lines = (0..12).filter(|_| random.below(2) == 0);
+                lines.collect::<Lines>()
+            });
+            let joined: Lines = one.iter().chain(other.iter()).collect();
+            assert_eq!(one.or(&other), joined);
+            assert_eq!(one.or(&Lines::all()), Lines::all());
         }
     }
 

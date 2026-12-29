@@ -438,6 +438,17 @@ impl DiffRows {
         Some(block.top + rows.start..block.top + rows.end)
     }
 
+    /// The rows of lines of a side with what stands between them. None for no line.
+    pub fn rows_of_lines(
+        &self,
+        side: Side,
+        lines: &Range<usize>,
+    ) -> Option<Range<usize>> {
+        let last = lines.end.checked_sub(1).filter(|_| !lines.is_empty())?;
+        let start = self.rows_or_bar(side, lines.start)?.start;
+        Some(start..self.rows_or_bar(side, last)?.end)
+    }
+
     /// What stands at `row` on a side.
     pub fn at(&self, side: Side, row: usize) -> Place {
         let after = self.blocks.partition_point(|block| block.top <= row);

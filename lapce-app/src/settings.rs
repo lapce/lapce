@@ -839,19 +839,32 @@ pub fn checkbox(
     checked: impl Fn() -> bool + 'static,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    const CHECKBOX_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 16 16"><polygon points="5.19,11.83 0.18,7.44 1.82,5.56 4.81,8.17 10,1.25 12,2.75" /></svg>"#;
-    let checked = Rc::new(checked);
-    let svg_checked = checked.clone();
-    let svg_str = move || if svg_checked() { CHECKBOX_SVG } else { "" }.to_string();
+    let toggled = move || match checked() {
+        true => Toggled::True,
+        false => Toggled::False,
+    };
+    checkbox_of_a_part(toggled, config)
+}
 
-    Svg::new(svg_str)
+/// One that has a dash where only a part is checked, as [`Toggled::Mixed`].
+pub fn checkbox_of_a_part(
+    toggled: impl Fn() -> Toggled + 'static,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    const TICK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 16 16"><polygon points="5.19,11.83 0.18,7.44 1.82,5.56 4.81,8.17 10,1.25 12,2.75" /></svg>"#;
+    const DASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 16 16"><rect x="1" y="5" width="10" height="2" /></svg>"#;
+    let toggled = Rc::new(toggled);
+    let shown = toggled.clone();
+    let icon = move || match shown() {
+        Toggled::True => TICK.to_string(),
+        Toggled::Mixed => DASH.to_string(),
+        Toggled::False => String::new(),
+    };
+
+    Svg::new(icon)
         .semantics(move |node| {
             node.set_role(Role::CheckBox);
-            node.set_toggled(if checked() {
-                Toggled::True
-            } else {
-                Toggled::False
-            });
+            node.set_toggled(toggled());
         })
         .style(move |s| {
             let config = config.get();

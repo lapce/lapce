@@ -64,6 +64,95 @@ pub fn starts(
     starts
 }
 
+/// The changes of a difference, from the top. They are the same ones in each view of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    runs: Vec<Lines>,
+    all: Vec<Change>,
+}
+
+/// One of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// At least one side has a line.
+    pub lines: Lines,
+    /// The run of changed lines that it is of.
+    run: usize,
+}
+
+impl Changes {
+    /// `starts` are the lines of each side that a change begins at within a run, in order.
+    pub fn new(changes: &[DiffLines], starts: &[Vec<usize>; 2]) -> Self {
+        let runs = runs(changes);
+        let mut all = Vec::new();
+        for (n, run) in runs.iter().enumerate() {
+            let side = side_of(run) as usize;
+            let (own, other) = (&run[side], &run[1 - side]);
+            let starts = &starts[side];
+            let first = starts.partition_point(|start| *start <= own.start);
+            let end = starts.partition_point(|start| *start < own.end);
+            let mut start = own.start;
+            let ends = starts[first..end.max(first)].iter().copied();
+            for (i, end) in ends.chain([own.end]).enumerate() {
+                let mut lines = [start..end, start..end];
+                lines[1 - side] = match i {
+                    0 => other.clone(),
+                    _ => other.end..other.end,
+                };
+                all.push(Change { lines, run: n });
+                start = end;
+            }
+        }
+        Self { runs, all }
+    }
+
+    pub fn all(&self) -> &[Change] {
+        &self.all
+    }
+
+    /// Those that a caret on a line of `side` is at. With `is_beside` the other side stands beside
+    /// it, and a run without lines here is at the line above, as [`Difference`] has it. Several, if
+    /// the other side is the one that cuts the run.
+    ///
+    /// [`Difference`]: super::diff_rows::Difference
+    pub fn at(&self, side: Side, line: usize, is_beside: bool) -> Range<usize> {
+        let at = side as usize;
+        let of_run = |run: usize| {
+            let first = self.all.partition_point(|change| change.run < run);
+            first..self.all.partition_point(|change| change.run <= run)
+        };
+        let is_at = |run: &Lines| match run[at].is_empty() {
+            true => is_beside && run[at].start.saturating_sub(1) == line,
+            false => run[at].contains(&line),
+        };
+        // The runs are in order, and no line is of more than one but the first one of a side.
+        let near = self.runs.partition_point(|run| run[at].end < line);
+        let found = (near..self.runs.len())
+            .take_while(|n| self.runs[*n][at].start <= line + 1)
+            .find(|n| is_at(&self.runs[*n]));
+        let Some(run) = found else {
+            return 0..0;
+        };
+        let of_run = of_run(run);
+        if is_beside && side_of(&self.runs[run]) != side {
+            return of_run;
+        }
+        let own = self.all[of_run.clone()].iter();
+        let within = own.take_while(|change| {
+            change.lines[at].is_empty() || change.lines[at].end <= line
+        });
+        let own = of_run.start + within.count();
+        own..(own + 1).min(of_run.end)
+    }
+
+    /// The first one that begins below a line of `side`, or how many there are.
+    pub fn below(&self, side: Side, line: usize) -> usize {
+        let at = side as usize;
+        self.all
+            .partition_point(|change| change.lines[at].start <= line)
+    }
+}
+
 pub fn is_word(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }
@@ -122,6 +211,55 @@ mod tests {
                 (self.below(3) == 0).then_some(Cut { line, is_end })
             });
             cuts.collect()
+        }
+    }
+
+    #[test]
+    fn a_caret_is_at_the_change_that_a_step_goes_to() {
+        let mut random = Random(0x2545_f491_4f6c_dd1d);
+        for _ in 0..3000 {
+            let lines = random.changes();
+            let mut all_starts = [Vec::new(), Vec::new()];
+            for run in runs(&lines) {
+                let side = side_of(&run);
+                let cuts = random.cuts(&run[side as usize]);
+                all_starts[side as usize].extend(starts(&run, &cuts, |_| true));
+            }
+            let changes = Changes::new(&lines, &all_starts);
+            let context = format!("{lines:?} {all_starts:?}");
+            // Each line is in one, and they go down on each side.
+            for side in 0..2 {
+                let of_runs =
+                    runs(&lines).into_iter().flat_map(|run| run[side].clone());
+                let of_all = changes.all().iter();
+                let of_all = of_all.flat_map(|of| of.lines[side].clone());
+                assert!(of_all.eq(of_runs), "{context}");
+            }
+            let rows = DiffRows::new(&lines, |_, _| 1);
+            for side in Side::BOTH {
+                let own = &all_starts[side as usize];
+                let mut next = 0;
+                for stop in rows.differences(side, own) {
+                    let at = changes.at(side, stop.lines.0, true);
+                    assert_eq!(at.start, next, "{side:?} {stop:?} {context}");
+                    assert!(!at.is_empty(), "{side:?} {stop:?} {context}");
+                    assert_eq!(
+                        changes.at(side, stop.lines.1, true),
+                        at,
+                        "{context}"
+                    );
+                    next = at.end;
+                }
+                assert_eq!(next, changes.all().len(), "{context}");
+            }
+            for (n, change) in changes.all().iter().enumerate() {
+                for side in Side::BOTH {
+                    for line in change.lines[side as usize].clone() {
+                        let at = changes.at(side, line, false);
+                        assert_eq!(at, n..n + 1, "{side:?} {line} {context}");
+                    }
+                }
+            }
         }
     }
 

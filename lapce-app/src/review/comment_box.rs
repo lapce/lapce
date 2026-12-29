@@ -535,7 +535,7 @@ impl CommentBox {
             move || comments.open(&id, editor)
         };
         let id = self.id.clone();
-        let delete = move || work.change(&id, |comment| comment.delete());
+        let delete = move || work.delete(&id);
         Stack::horizontal()
             .children((
                 clickable_icon(
@@ -574,7 +574,7 @@ impl CommentBox {
         let undo = ActionButton::new(common, || {
             Some(Action {
                 name: "Undo".to_string(),
-                key: ActionKey::Of(LapceWorkbenchCommand::UndoDeleteComment.into()),
+                key: ActionKey::Of(LapceWorkbenchCommand::UndoReview.into()),
             })
         })
         .on_press(move || work.change(&id, |comment| comment.bring_back()));
