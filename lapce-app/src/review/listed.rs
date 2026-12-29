@@ -168,12 +168,15 @@ impl InText {
             it.read(|send| {
                 let proxy = &it.review.proxy;
                 proxy.get_buffer_head(path, version, move |answer| {
-                    send(match answer {
-                        Ok(ProxyResponse::BufferHeadResponse {
-                            content: OldText::Text(text),
-                            ..
-                        }) => Some(Rope::from(text)),
-                        _ => None,
+                    let Ok(ProxyResponse::BufferHeadResponse { content, .. }) =
+                        answer
+                    else {
+                        return send(None);
+                    };
+                    send(match content {
+                        OldText::Text(text) => Some(Rope::from(text)),
+                        OldText::Absent => Some(Rope::from("")),
+                        OldText::Unreadable(_) => None,
                     });
                 });
             });
@@ -193,6 +196,7 @@ impl InText {
         });
         let it = self.clone();
         self.scope.create_effect(move |_| {
+            it.asked.track();
             let Some(path) = path.get() else {
                 return;
             };
@@ -202,7 +206,6 @@ impl InText {
             let doc = doc.filter(|doc| doc.loaded.get());
             if let Some(doc) = doc {
                 // One that is open counts with its text here, saved or not.
-                it.asked.track();
                 let (text, rev) = doc
                     .buffer
                     .with(|buffer| (buffer.text().clone(), buffer.rev()));
@@ -210,14 +213,7 @@ impl InText {
                 it.latest.set(Some(stamp));
                 return it.look(text, stamp);
             }
-            let is_as_written = on_disk.with(|id| {
-                let id = id.as_ref();
-                it.asked
-                    .with(|all| all.iter().all(|of| Some(&of.text) == id))
-            });
-            if is_as_written {
-                return it.take_as_written();
-            }
+            on_disk.track();
             it.read(|send| {
                 it.review.proxy.read_disk_text(path, move |answer| {
                     send(match answer {
@@ -265,7 +261,7 @@ impl InText {
         self.places.look(text, stamp, wanted.collect());
     }
 
-    /// They are where they were written, or there is no text to look in.
+    /// They are told where they were written, as there is no text to look in.
     fn take_as_written(&self) {
         let place = |of: &Asked| {
             let lines = of.lines.clone();
@@ -647,15 +643,17 @@ fn listed(
         None => sought.about.first()?.path.clone(),
     };
     let in_list = files.and_then(|files| files.get(&file)).copied();
+    let is_file_gone = in_list.is_none() && matches!(on_disk.get(&file), Some(None));
     let place = |(n, of): (usize, &About)| {
         let at = sought.texts[n].as_ref();
-        let found = at.and_then(|at| texts.get(at)).and_then(|text| {
+        let look_in = at.filter(|_| !is_file_gone);
+        let found = look_in.and_then(|at| texts.get(at)).and_then(|text| {
             let key = (sought.id.clone(), n);
             let found = text.places.found();
             found.with(|found| found.as_ref()?.1.get(&key).cloned())
         });
         let is_gone = at.is_none() && of.side == CommentSide::New;
-        // As it was written, till it is found.
+        // As it was written, till it is found and where there is no file.
         let place = found.unwrap_or(CommentPlace {
             lines: of.lines.clone(),
             sign: is_gone.then_some(Sign::Gone),
@@ -672,7 +670,6 @@ fn listed(
     let had_changes = comments.is_some_and(|comments| {
         comments.one(&sought.id).had_changes().try_get() == Some(true)
     });
-    let is_file_gone = in_list.is_none() && matches!(on_disk.get(&file), Some(None));
     Some(ListedComment {
         id: sought.id.clone(),
         is_file_gone,

@@ -1384,6 +1384,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("shift_c_goes_on_where_comments_cannot_be_saved", crate::comment_list::shift_c_goes_on_where_comments_cannot_be_saved),
     Test::headless_only("the_only_comment_is_deleted_and_brought_back_in_the_panel", crate::comment_list::the_only_comment_is_deleted_and_brought_back_in_the_panel),
     Test::headless_only("a_comment_whose_file_is_gone_is_passed_over", crate::comment_list::a_comment_whose_file_is_gone_is_passed_over),
+    Test::headless_only("a_comment_on_a_removed_line_of_a_gone_file_is_passed_over", crate::comment_list::a_comment_on_a_removed_line_of_a_gone_file_is_passed_over),
+    Test::headless_only("a_removed_line_that_the_base_has_no_file_for_is_gone", crate::comment_list::a_removed_line_that_the_base_has_no_file_for_is_gone),
     Test::headless_only("the_list_has_its_keys", crate::comment_list::the_list_has_its_keys),
     Test::headless_only("shift_c_goes_through_all_comments", crate::comment_list::shift_c_goes_through_all_comments),
     Test::headless_only("a_comment_is_kept_over_a_restart_with_its_text", crate::review_comments::a_comment_is_kept_over_a_restart_with_its_text),

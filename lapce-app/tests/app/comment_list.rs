@@ -829,6 +829,46 @@ pub fn a_comment_whose_file_is_gone_is_passed_over() {
     assert!(text.contains(wanted), "{text}");
 }
 
+/// A comment on a removed line alone knows it too, once the base has no such file either.
+pub fn a_comment_on_a_removed_line_of_a_gone_file_is_passed_over() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    write(&mut lapce, Side::Left, 20, "on old");
+    show(&mut lapce, "b.txt", true);
+    write(&mut lapce, Side::Right, 20, "on b");
+    wait_for_numbers(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    std::fs::remove_file(folder.join("a.txt")).unwrap();
+    git_in(&folder, &["commit", "-q", "-m", "gone", "a.txt"]);
+    lapce.wait_for("the sign", |o| {
+        o.contains("on old, a.txt line 20, its file is gone")
+    });
+    show(&mut lapce, "b.txt", true);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    for _ in 0..2 {
+        press_shift(&mut lapce, "C");
+        assert_eq!(caret(&lapce), (Side::Right, 20));
+    }
+    set_clipboard(&lapce, "nothing");
+    send(&mut lapce, LapceWorkbenchCommand::CopyComments);
+    lapce.wait_until_app("the text", |lapce| clipboard(lapce) != "nothing");
+    let text = clipboard(&lapce);
+    let wanted = "a.txt (the file is gone, this was line 20)";
+    assert!(text.contains(wanted), "{text}");
+}
+
+/// As when another base is chosen, or a file that was added is commented on by its old name.
+pub fn a_removed_line_that_the_base_has_no_file_for_is_gone() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    write(&mut lapce, Side::Left, 20, "on old");
+    wait_for_numbers(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["rm", "-q", "--cached", "a.txt"]);
+    git_in(&folder, &["commit", "-q", "-m", "not of git"]);
+    lapce.wait_for("the sign", |o| {
+        o.contains("on old, a.txt line 1, its line is gone")
+    });
+}
+
 /// The keys fall to the panel as the list goes with its last row.
 pub fn the_only_comment_is_deleted_and_brought_back_in_the_panel() {
     let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
