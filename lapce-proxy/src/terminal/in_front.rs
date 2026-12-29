@@ -215,3 +215,17 @@ fn words(process: i32) -> Vec<String> {
 fn read(_process: i32) -> Option<Process> {
     None
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    /// The kernel of macOS gives the environment right behind them, but not that of a program of
+    /// the system.
+    #[test]
+    fn the_arguments_of_a_process_are_told_without_its_environment() {
+        assert!(std::env::vars_os().next().is_some());
+        let own = super::read(std::process::id() as i32).unwrap();
+        let mut words = std::env::args();
+        assert_eq!(own.called, words.next().unwrap());
+        assert_eq!(own.args, words.collect::<Vec<_>>());
+    }
+}

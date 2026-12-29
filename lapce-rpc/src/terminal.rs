@@ -72,3 +72,31 @@ pub enum PasteAnswer {
     /// Nothing was written, as this is in front.
     NotWritten(InFront),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ProgramKind, TerminalProgram};
+
+    #[test]
+    fn a_program_is_the_same_in_another_folder_alone() {
+        let program = TerminalProgram {
+            process: 7,
+            started: 100,
+            name: "agent".into(),
+            kind: ProgramKind::TakesText,
+            folder: Some("/one".into()),
+            branch: Some("one".into()),
+        };
+        let with = |change: fn(&mut TerminalProgram)| {
+            let mut other = program.clone();
+            change(&mut other);
+            other.is_same(&program) && program.is_same(&other)
+        };
+        assert!(with(|it| it.folder = Some("/two".into())));
+        assert!(with(|it| it.branch = None));
+        assert!(!with(|it| it.process = 8));
+        assert!(!with(|it| it.started = 101));
+        assert!(!with(|it| it.name = "other".into()));
+        assert!(!with(|it| it.kind = ProgramKind::RunsLines));
+    }
+}
