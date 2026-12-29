@@ -1050,6 +1050,51 @@ pub fn modal_editing_can_be_turned_on_and_off_in_review() {
     assert_ne!(active_editor_text(&lapce), text, "it can be typed in");
 }
 
+/// A file with the caret at its first word, where `keys` are pressed before modal editing is
+/// turned off. Review is never on.
+fn turned_off_after(keys: &str) -> Lapce {
+    let mut lapce = start(with_text());
+    open_confirmed(&mut lapce, "a.txt");
+    set_modal(&mut lapce, true);
+    put_caret(&mut lapce, 3);
+    press(&mut lapce, keys);
+    assert!(!matches!(cursor(&lapce), CursorMode::Insert(_)));
+    set_modal(&mut lapce, false);
+    lapce
+}
+
+fn assert_starts_with(lapce: &Lapce, start: &str) {
+    let text = active_editor_text(lapce);
+    assert!(text.starts_with(start), "{start:?} in {text:?}");
+}
+
+pub fn a_letter_is_typed_once_modal_editing_is_off() {
+    let mut lapce = turned_off_after("x");
+    press(&mut lapce, "k");
+    assert_starts_with(&lapce, "fn kne(");
+}
+
+pub fn a_letter_takes_the_place_of_a_visual_selection_once_modal_editing_is_off() {
+    let mut lapce = turned_off_after("vl");
+    press(&mut lapce, "k");
+    assert_starts_with(&lapce, "fn ke(");
+}
+
+/// Undo and Redo bring back the caret of normal mode that was saved with the edit.
+pub fn a_letter_is_typed_after_undo_and_redo_once_modal_editing_is_off() {
+    let mut lapce = turned_off_after("x");
+    lapce.press_command_key("z", &[]);
+    lapce.press_command_key("z", &["shift"]);
+    press(&mut lapce, "k");
+    assert_starts_with(&lapce, "fn kne(");
+    lapce.press_command_key("z", &[]);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_starts_with(&lapce, "fn one(");
+    press(&mut lapce, "k");
+    assert_starts_with(&lapce, "fn kone(");
+}
+
 /// Review found an editor of a person with modal editing in insert mode.
 pub fn review_ends_the_insert_mode_of_modal_editing() {
     let fixture = with_text().settings("[core]\nmodal = true\n");
