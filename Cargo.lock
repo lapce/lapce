@@ -3392,6 +3392,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "strum_macros",
  "tracing 0.2.0",
  "url",
 ]

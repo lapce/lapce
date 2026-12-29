@@ -10,6 +10,8 @@
 //! Window: the Lapce binary, started with `--automation`.
 
 use std::{
+    collections::HashMap,
+    fmt::Write,
     path::Path,
     sync::{OnceLock, mpsc},
     time::{Duration, Instant},
@@ -144,6 +146,9 @@ fn on_main<T: Send + 'static>(
         .unwrap();
     result.recv().expect("the main thread ran the job")
 }
+
+/// What floem's settle says before the work that is left.
+const NOT_SETTLED: &str = "still pending when the settle bound ran out:";
 
 /// The time left until [`test_bound`].
 fn remaining() -> Duration {
@@ -398,11 +403,51 @@ impl Lapce {
     /// Waits until Lapce has no work left, failing with what is pending at the test's bound.
     #[track_caller]
     pub fn settle(&mut self) {
-        let timeout_ms = remaining().as_millis() as u64;
-        if let Err(err) =
-            self.mcp.call("settle", json!({ "timeout_ms": timeout_ms }))
-        {
-            panic!("Lapce did not settle: {err}");
+        let before = test_bound() - remaining();
+        if let Err(pending) = self.settle_within(remaining()) {
+            panic!(
+                "Lapce did not settle. The test's {:?} are over, {before:.1?} of them before \
+                 this wait. {pending}",
+                test_bound()
+            );
+        }
+    }
+
+    /// Waits until Lapce has no work left, or tells what is pending after `bound`, and how long.
+    pub fn settle_within(&mut self, bound: Duration) -> Result<(), String> {
+        const STEP: Duration = Duration::from_millis(500);
+        let until = Instant::now() + bound;
+        let mut seen = HashMap::new();
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let step = json!({ "timeout_ms": left.min(STEP).as_millis() as u64 });
+            let Err(error) = self.mcp.call("settle", step) else {
+                return Ok(());
+            };
+            let Some((_, pending)) = error.split_once(NOT_SETTLED) else {
+                return Err(error);
+            };
+            let now = Instant::now();
+            seen = pending
+                .lines()
+                .filter(|item| !item.trim().is_empty())
+                .map(|item| {
+                    (item.to_string(), seen.get(item).copied().unwrap_or(now))
+                })
+                .collect();
+            if now >= until {
+                let mut items: Vec<_> = seen.into_iter().collect();
+                items.sort_by_key(|(_, since)| *since);
+                let mut told = "Still pending:".to_string();
+                for (item, since) in items {
+                    let age = now - since;
+                    let _ = write!(
+                        told,
+                        "\n{item}, for {age:.1?} or up to {STEP:?} more"
+                    );
+                }
+                return Err(told);
+            }
         }
     }
 
@@ -832,9 +877,7 @@ impl Lapce {
             // floem's settle reports pending work this way. Any other failure means there is
             // no window to settle, so the moment is as settled as it gets.
             let error = self.mcp.call("settle", json!({ "timeout_ms": 1000 })).err();
-            let left = error.filter(|error| {
-                error.contains("still pending when the settle bound ran out")
-            });
+            let left = error.filter(|error| error.contains(NOT_SETTLED));
             if let Some(left) = left {
                 pending = left;
             } else {
