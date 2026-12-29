@@ -1879,6 +1879,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_text_that_waits_for_its_file_is_kept_by_a_quit", crate::kept_texts::a_text_that_waits_for_its_file_is_kept_by_a_quit),
     Test::headless_only("a_text_whose_file_cannot_be_read_is_shown_and_saved_elsewhere", crate::kept_texts::a_text_whose_file_cannot_be_read_is_shown_and_saved_elsewhere),
     Test::headless_only("letters_that_are_composed_are_text_at_a_quit", crate::kept_texts::letters_that_are_composed_are_text_at_a_quit),
+    Test::headless_only("letters_that_are_composed_are_stored_as_the_system_ends_lapce", crate::kept_texts::letters_that_are_composed_are_stored_as_the_system_ends_lapce),
     Test::headless_only("letters_that_are_composed_are_text_at_a_save_and_a_close", crate::kept_texts::letters_that_are_composed_are_text_at_a_save_and_a_close),
     Test::headless_only("letters_that_are_composed_are_text_as_their_window_tab_closes", crate::kept_texts::letters_that_are_composed_are_text_as_their_window_tab_closes),
     Test::headless_only("an_autosave_leaves_what_is_composed_alone", crate::kept_texts::an_autosave_leaves_what_is_composed_alone),

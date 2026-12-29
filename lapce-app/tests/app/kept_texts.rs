@@ -597,7 +597,9 @@ pub fn letters_that_are_composed_are_text_at_a_quit() {
 
 pub fn letters_that_are_composed_are_text_at_a_save_and_a_close() {
     let mut lapce = composing();
-    save(&mut lapce);
+    // A click into the text would end the composition before the key.
+    lapce.press_command_key("s", &[]);
+    lapce.settle();
     wait_saved(&mut lapce, "a.txt", "nialpha\n");
     put_caret(&mut lapce, 2);
     compose(&mut lapce, "hao");
@@ -607,6 +609,14 @@ pub fn letters_that_are_composed_are_text_at_a_save_and_a_close() {
     assert!(has_node(&o, "AlertDialog"), "{o}");
     give_answer(&mut lapce, "Save");
     wait_saved(&mut lapce, "a.txt", "nihaoalpha\n");
+}
+
+pub fn letters_that_are_composed_are_stored_as_the_system_ends_lapce() {
+    let lapce = composing();
+    lapce.with_app(|app| app.will_terminate());
+    let kept = std::fs::read_dir(db(&lapce).join("unsaved")).unwrap();
+    let mut texts = kept.map(|file| std::fs::read(file.unwrap().path()).unwrap());
+    assert!(texts.any(|text| text == b"nialpha\n"));
 }
 
 pub fn letters_that_are_composed_are_text_as_their_window_tab_closes() {

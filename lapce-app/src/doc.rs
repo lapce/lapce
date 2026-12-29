@@ -3593,6 +3593,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_on_the_disk_has_its_number_before_its_end() {
+        for (name, file) in [
+            ("a.rs (2)", "a (2).rs"),
+            ("a.tar.gz (12)", "a.tar (12).gz"),
+            ("Makefile (2)", "Makefile (2)"),
+            ("a.rs", "a.rs"),
+        ] {
+            assert_eq!(super::numbered_file(name), file);
+        }
+    }
+
+    #[test]
     fn a_line_extra_style_spans_the_glyphs_from_ascent_to_descent() {
         let layout = layout("let x = 1;");
         let baseline = layout.cursor_point(0, Affinity::Downstream).y;

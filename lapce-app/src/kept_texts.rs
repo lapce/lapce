@@ -52,6 +52,8 @@ impl Place {
 #[derive(Serialize, Deserialize)]
 struct Index {
     place: Place,
+    /// The name of the tab, which it has over a restart too. Those of the files are never used again.
+    tab: String,
     /// With the name of its file in the place of each text.
     kept: Vec<Unsaved>,
 }
@@ -100,10 +102,9 @@ struct Held {
 /// What nobody had, for the one that takes it.
 struct Free {
     name: String,
+    tab: String,
     kept: Vec<Unsaved>,
     lock: File,
-    /// The files of its texts by the ends of their names.
-    texts: HashSet<String>,
     files: Vec<PathBuf>,
     /// Those that no list names.
     others: Vec<PathBuf>,
@@ -192,46 +193,27 @@ impl KeptTexts {
         let of_others: Vec<_> = awaited.iter().map(|one| one.name.clone()).collect();
         drop(awaited);
 
-        let mut all = before;
-        let take = |name: &str| {
-            self.take(name, place).unwrap_or_else(|err| {
-                tracing::error!("{name}: {err:?}");
-                None
-            })
-        };
-        let mut tab = OpenTab::new(name.unwrap_or_else(new_name));
-        let mut others = Vec::new();
-        if let Some(own) = take(&tab.name) {
-            all.extend(own.kept);
-            others = own.others;
-            tab.held = Some(Held {
-                name: tab.name.clone(),
-                lock: own.lock,
-                texts: own.texts,
-                message: String::new(),
-                written: 0,
-                is_there: true,
-            });
-        }
-        self.tabs.lock().insert(id, tab);
+        let name = name.unwrap_or_else(new_name);
+        let takes_rest = this.is_none_or(|this| this.takes_rest);
+        let is_for_it =
+            |tab: &String| *tab == name || takes_rest && !of_others.contains(tab);
         let mut taken = Vec::new();
-        if this.is_none_or(|this| this.takes_rest) {
-            let names = self.names().into_iter();
-            taken.extend(
-                names
-                    .filter(|name| !of_others.contains(name))
-                    .filter_map(|name| take(&name)),
-            );
+        for of in self.names() {
+            match self.take(&of, place, is_for_it) {
+                Ok(free) => taken.extend(free),
+                Err(err) => tracing::error!("{of}: {err:?}"),
+            }
         }
+        // Its own is before that of others.
+        taken.sort_by_key(|free| free.tab != name);
+        let mut all = before;
         all.extend(taken.iter().flat_map(|free| free.kept.iter().cloned()));
 
+        self.tabs.lock().insert(id, OpenTab::new(name));
         let own = match self.keep(id, place, &all) {
             Ok(own) => own,
             Err(err) => return (all, Err(err)),
         };
-        for file in others {
-            self.files.remove(file, &own);
-        }
         for free in taken {
             // It is there as its own before that of the other goes.
             for file in free.files.into_iter().chain(free.others) {
@@ -240,8 +222,9 @@ impl KeptTexts {
             let lock_file = self.file(&free.name, LOCK);
             let lock = Mutex::new(Some(free.lock));
             self.files.run(&own, move || {
-                lock.lock().take();
+                let lock = lock.lock().take();
                 let _ = fs::remove_file(&lock_file);
+                drop(lock);
             });
         }
         let this = self.clone();
@@ -303,11 +286,17 @@ impl KeptTexts {
         names
     }
 
-    /// What `name` keeps, if that is for `place` and nobody has it.
-    fn take(&self, name: &str, place: &Place) -> Result<Option<Free>> {
+    /// What `name` keeps, if that is for `place` and nobody has it, and `is_for_it` says so of its tab.
+    fn take(
+        &self,
+        name: &str,
+        place: &Place,
+        is_for_it: impl Fn(&String) -> bool,
+    ) -> Result<Option<Free>> {
         let path = self.file(name, INDEX);
+        let is_it = |index: &Index| index.place == *place && is_for_it(&index.tab);
         match self.files.read::<Index>(&path) {
-            Ok(index) if index.place != *place => return Ok(None),
+            Ok(index) if !is_it(&index) => return Ok(None),
             Err(err) if is_missing(&err) => return Ok(None),
             Err(err) if !is_broken(&err) => return Err(err),
             _ => {}
@@ -321,22 +310,20 @@ impl KeptTexts {
             return Ok(None);
         };
         // Another Lapce can have taken it since.
-        let mut kept = match self.files.read_or_put_aside::<Index>(&path) {
-            Ok(index) if index.place == *place => index.kept,
+        let read = self.files.read_or_put_aside::<Index>(&path);
+        let Index { tab, mut kept, .. } = match read {
+            Ok(index) if is_it(&index) => index,
             Err(err) if !is_missing(&err) => return Err(err),
             _ => return Ok(None),
         };
-        let mut texts = HashSet::new();
         let mut files = vec![path.clone()];
         let mut is_whole = true;
         let mut failed = None;
         let mut read = |text: &mut Rope| {
-            let name_of_text = text.to_string();
-            let file = self.file(name, &name_of_text);
+            let file = self.file(name, &text.to_string());
             match self.files.read_text(&file) {
                 Ok(read) => {
                     *text = Rope::from(read);
-                    texts.insert(name_of_text);
                     files.push(file);
                     true
                 }
@@ -375,9 +362,9 @@ impl KeptTexts {
         let name = name.to_string();
         Ok(Some(Free {
             name,
+            tab,
             kept,
             lock,
-            texts,
             files,
             others,
         }))
@@ -463,15 +450,15 @@ impl KeptTexts {
         let made = match &tab.held {
             Some(_) => None,
             None if kept.is_empty() => return Ok(Vec::new()),
-            None => Some(self.make(tab.name.clone(), &tabs)?),
+            None => Some(self.make(&tabs)?),
         };
         let Some(tab) = tabs.get_mut(&id) else {
             return Ok(Vec::new());
         };
-        if let Some(made) = made {
-            tab.name = made.name.clone();
-            tab.held = Some(made);
+        if made.is_some() {
+            tab.held = made;
         }
+        let tab_name = tab.name.clone();
         let held = tab.held.as_mut().expect("it has one now");
         let mut files = Vec::new();
         let mut now = HashSet::new();
@@ -500,9 +487,12 @@ impl KeptTexts {
         (held.message, held.written) = (message, written);
         let index = self.file(&held.name, INDEX);
         if !kept.is_empty() {
-            let place = place.clone();
-            self.files
-                .put_safely(index.clone(), Index { place, kept }, &files);
+            let of_tab = Index {
+                place: place.clone(),
+                tab: tab_name,
+                kept,
+            };
+            self.files.put_safely(index.clone(), of_tab, &files);
             files.push(index.clone());
             held.is_there = true;
         } else if held.is_there {
@@ -567,17 +557,12 @@ impl KeptTexts {
         Ok(Some(file))
     }
 
-    /// Begins to keep by `name`, or by another if somebody has that one.
-    fn make(
-        &self,
-        mut name: String,
-        tabs: &HashMap<WindowTabId, OpenTab>,
-    ) -> Result<Held> {
+    /// Begins to keep by a name of its own.
+    fn make(&self, tabs: &HashMap<WindowTabId, OpenTab>) -> Result<Held> {
         fs::create_dir_all(&self.folder)?;
         loop {
-            let lock = self.lock_beside(&name, || has(tabs, &name))?;
-            // What another has kept by it since is not written over.
-            if let Some(lock) = lock.filter(|_| !self.file(&name, INDEX).exists()) {
+            let name = new_name();
+            if let Some(lock) = self.lock_beside(&name, || has(tabs, &name))? {
                 return Ok(Held {
                     name,
                     lock,
@@ -587,7 +572,6 @@ impl KeptTexts {
                     is_there: false,
                 });
             }
-            name = new_name();
         }
     }
 
@@ -611,9 +595,11 @@ impl KeptTexts {
         let ending = self.ending.clone();
         self.files.run(&after, move || {
             // Else another tab has taken it already.
-            if ending.lock().remove(&name).is_some() && !is_there {
+            let mut ending = ending.lock();
+            if ending.contains_key(&name) && !is_there {
                 let _ = fs::remove_file(&lock_file);
             }
+            ending.remove(&name);
         });
     }
 }
@@ -1004,6 +990,40 @@ mod tests {
         }
     }
 
+    /// Whoever finds the lock of such a name open can have it as another makes it anew.
+    #[test]
+    fn files_are_never_written_by_a_name_that_was_there_before() {
+        let folder = tempfile::tempdir().unwrap();
+        let [ours, theirs] = [(); 2].map(|()| kept_in(folder.path()));
+        let one = WindowTabId::next();
+        ours.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        let name = ours.name_of(one);
+        let mut before = HashSet::new();
+        for n in 0..3 {
+            ours.files.write_all().unwrap();
+            let names = ours.names();
+            assert_eq!(names.len(), 1);
+            assert!(before.insert(names[0].clone()), "at start {n}");
+            ours.begin();
+            let (id, name) = (WindowTabId::next(), name.clone());
+            let (all, own) = ours.open(id, name, &place("/a"), Vec::new());
+            own.unwrap();
+            assert_eq!(texts(all), ["text of x"]);
+        }
+        // Two that were started with the same windows.
+        ours.files.write_all().unwrap();
+        let two = WindowTabId::next();
+        let (all, _) = theirs.open(two, name.clone(), &place("/a"), Vec::new());
+        assert!(all.is_empty());
+        theirs.keep(two, &place("/a"), &typed(&["y"])).unwrap();
+        theirs.files.write_all().unwrap();
+        ours.begin();
+        theirs.begin();
+        let next = kept_in(folder.path());
+        let (all, _) = next.open(one, name, &place("/a"), Vec::new());
+        assert_eq!(texts(all), ["text of x", "text of y"]);
+    }
+
     /// As with a virus scanner, or with too many open files.
     #[cfg(unix)]
     #[test]
@@ -1037,7 +1057,7 @@ mod tests {
         let one = WindowTabId::next();
         theirs.keep(one, &place("/a"), &typed(&["x"])).unwrap();
         theirs.files.write_all().unwrap();
-        let list = theirs.file(&theirs.name_of(one).unwrap(), INDEX);
+        let list = theirs.file(&theirs.names()[0], INDEX);
         fs::write(&list, "of a later Lapce").unwrap();
         assert!(open(&ours, WindowTabId::next(), "/a").is_empty());
         assert!(list.exists());
@@ -1081,7 +1101,7 @@ mod tests {
         let [one, two, three] = [(); 3].map(|()| WindowTabId::next());
         kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
         kept.files.write_all().unwrap();
-        let name = kept.name_of(one).unwrap();
+        let name = kept.names().remove(0);
         let put = |file: &str| {
             let path = kept.folder.join(file);
             fs::write(&path, "given up").unwrap();
