@@ -17,7 +17,7 @@ use lapce_rpc::{
     source_control::ReviewBase,
     terminal::{TermId, TerminalProfile},
 };
-use lsp_types::{CodeActionOrCommand, Position, WorkspaceEdit};
+use lsp_types::{CodeActionOrCommand, Position, ShowMessageParams, WorkspaceEdit};
 use serde_json::Value;
 use strum::{EnumMessage, IntoEnumIterator};
 use strum_macros::{Display, EnumIter, EnumString, IntoStaticStr};
@@ -1239,6 +1239,8 @@ pub enum WindowCommand {
     GoToWorkspace {
         workspace: LapceWorkspace,
         in_new_window: bool,
+        /// Shown there, under its title.
+        message: Option<(String, ShowMessageParams)>,
     },
     NextWorkspaceTab,
     PreviousWorkspaceTab,

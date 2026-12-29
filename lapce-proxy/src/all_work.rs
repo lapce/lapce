@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
+    new_worktree::is_being_made,
     piece_of_work::{Entry, log_of, name_of},
     review::{
         COUNTED_AT_MOST, LARGEST_COUNTED, Seen, all_default_branches, changed_files,
@@ -945,6 +946,7 @@ impl Looker {
         let own = real(repo.path());
         let mut add_other = |other: Repository| {
             if real(other.path()) != own
+                && !is_being_made(other.path())
                 && let Some(folder) = other.workdir()
                 && folder.is_dir()
             {
@@ -1992,7 +1994,7 @@ mod tests {
     }
 
     impl Repo {
-        fn write(&self, name: &str, text: &str) {
+        pub(crate) fn write(&self, name: &str, text: &str) {
             let path = self.root.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
@@ -2558,6 +2560,38 @@ mod tests {
         let work = now(&repo).unwrap();
         assert_eq!(work.worktree, None, "its folder is gone");
         assert_eq!(told(&repo), ["work on main +2 -0"]);
+    }
+
+    /// While git writes its files, each that is not there yet would count as a deleted one.
+    #[test]
+    fn a_worktree_that_git_still_makes_is_none_yet() {
+        let mut repo = Repo::new();
+        repo.git("branch work");
+        repo.git("worktree add -q ../work work");
+        let folder = repo.root.with_file_name("work");
+        fs::write(folder.join("new"), "1\n").unwrap();
+        repo.git_in(&folder, "add -A");
+        repo.git_in(&folder, "commit -q -m new");
+        repo.git("worktree add -q --detach ../loose");
+        let loose = repo.root.with_file_name("loose");
+        for folder in [&folder, &loose] {
+            fs::write(folder.join("not-committed"), "1\n").unwrap();
+        }
+        let own = repo.root.join(".git/worktrees");
+        let all = ["loose on main +1 -0", "work on main +2 -0"];
+        assert_eq!(told(&repo), all);
+        for name in ["work", "loose"] {
+            let own = own.join(name);
+            fs::write(own.join("locked"), "initializing").unwrap();
+            fs::rename(own.join("index"), own.join("kept")).unwrap();
+        }
+        assert_eq!(told(&repo), ["work on main +1 -0"]);
+        assert_eq!(seen(&repo, &repo.root)["work"].worktree, None);
+        for name in ["work", "loose"] {
+            fs::rename(own.join(name).join("kept"), own.join(name).join("index"))
+                .unwrap();
+        }
+        assert_eq!(told(&repo), all, "a person can lock one too");
     }
 
     #[test]

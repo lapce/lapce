@@ -8,6 +8,7 @@ custom-titlebar = true
 file-explorer-double-click = false
 auto-reload-plugin = false
 shortcuts-by-position = false
+worktrees-folder = ""
 
 [editor]
 font-family = "monospace"
