@@ -254,7 +254,8 @@ pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
 
     move_pointer(&lapce, 100.0, 600.0);
     lapce.settle();
-    commit(&panel, "a.txt", "More files", 0);
+    // Later than what is there, which can be of the same second.
+    commit(&panel, "a.txt", "More files", -20);
     let o = lapce.wait_for("a title of now", |o| has(o, "More files"));
     assert_eq!(names(&o), ["loose", by_keys, "More files", own]);
     move_pointer(&lapce, 700.0, 600.0);
@@ -264,8 +265,7 @@ pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
 
     give_keys_to_the_panel(&mut lapce);
     lapce.press_key("ArrowDown", &[]);
-    // Later than the other one, which can be of the same second.
-    commit(&keys, "b.txt", "More keys", -20);
+    commit(&keys, "b.txt", "More keys", -40);
     let o = lapce.wait_for("a title of now", |o| has(o, "More keys"));
     assert_eq!(names(&o), ["More files", "loose", "More keys", own]);
     with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
