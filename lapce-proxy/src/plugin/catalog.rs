@@ -61,6 +61,8 @@ pub struct PluginCatalog {
     installs: u64,
     /// The plugins that were ended. One can still have a server on its way to start.
     ended: HashSet<PluginId>,
+    /// The servers that ended before the plugin that waits for each was there, by the plugin.
+    ended_early: HashMap<PluginId, Vec<PluginId>>,
     open_files: HashMap<PathBuf, String>,
     extra_plugin_paths: Vec<PathBuf>,
 }
@@ -86,6 +88,7 @@ impl PluginCatalog {
             installing: HashMap::new(),
             installs: 0,
             ended: HashSet::new(),
+            ended_early: HashMap::new(),
             open_files: HashMap::new(),
             extra_plugin_paths: extra_plugin_paths.clone(),
         };
@@ -229,8 +232,27 @@ impl PluginCatalog {
         }
     }
 
+    /// Tells the plugin `to` that `server`, which it has asked for, does not run.
+    fn tell_failed(&self, to: PluginId, server: PluginId) {
+        if let Some(plugin) = self.plugins.get(&to) {
+            plugin.handle_rpc(PluginServerRpc::Handler(
+                PluginHandlerNotification::SpawnedPluginFailed {
+                    plugin_id: server,
+                    why: STOPPED_EARLY.to_string(),
+                },
+            ));
+        }
+    }
+
     fn end(&mut self, plugin: PluginServerRpcHandler) {
         self.ended.insert(plugin.plugin_id);
+        if let Some(spawned_by) = plugin.spawned_by
+            && !self.plugins.contains_key(&spawned_by)
+            && !self.ended.contains(&spawned_by)
+        {
+            let early = self.ended_early.entry(spawned_by).or_default();
+            early.push(plugin.plugin_id);
+        }
         // Without this request the thread that a plugin runs on would wait for the next message.
         plugin.server_request_async(
             lsp_types::request::Shutdown::METHOD,
@@ -566,15 +588,8 @@ impl PluginCatalog {
                     None => self.stopped.contains(&plugin.volt_id),
                 };
                 if is_ended || self.ended.contains(&plugin.plugin_id) {
-                    let spawner =
-                        plugin.spawned_by.and_then(|id| self.plugins.get(&id));
-                    if let Some(spawner) = spawner {
-                        spawner.handle_rpc(PluginServerRpc::Handler(
-                            PluginHandlerNotification::SpawnedPluginFailed {
-                                plugin_id: plugin.plugin_id,
-                                why: STOPPED_EARLY.to_string(),
-                            },
-                        ));
+                    if let Some(spawned_by) = plugin.spawned_by {
+                        self.tell_failed(spawned_by, plugin.plugin_id);
                     }
                     self.end(plugin);
                     return;
@@ -622,6 +637,10 @@ impl PluginCatalog {
                     if of.spawned_by == Some(plugin_id) {
                         self.tell_loaded(plugin_id, *server);
                     }
+                }
+                for server in self.ended_early.remove(&plugin_id).unwrap_or_default()
+                {
+                    self.tell_failed(plugin_id, server);
                 }
             }
             ServerStopped(server) => match self.plugins.remove(&server) {
@@ -2185,6 +2204,7 @@ done
             installing: HashMap::new(),
             installs: 0,
             ended: HashSet::new(),
+            ended_early: HashMap::new(),
             open_files: HashMap::new(),
             extra_plugin_paths: Vec::new(),
         };
@@ -2493,14 +2513,38 @@ done
         let died = PluginCatalogNotification::ServerStopped(dead_id);
         catalog.handle_notification(died);
         catalog.handle_notification(loaded(dead));
-        let is_told = |rpc| {
-            let PluginServerRpc::Handler(rpc) = rpc else {
-                return false;
-            };
-            matches!(rpc, PluginHandlerNotification::SpawnedPluginFailed { plugin_id, .. }
-                if plugin_id == dead_id)
+        let failed = |catalog: &PluginCatalog, plugin: &PluginId| -> Vec<_> {
+            let messages = catalog.plugins[plugin].queued().into_iter();
+            let failed = messages.filter_map(|message| match message {
+                PluginServerRpc::Handler(
+                    PluginHandlerNotification::SpawnedPluginFailed {
+                        plugin_id, ..
+                    },
+                ) => Some(plugin_id),
+                _ => None,
+            });
+            failed.collect()
         };
-        assert!(catalog.plugins[&ids[0]].queued().into_iter().any(is_told));
+        assert_eq!(failed(&catalog, &ids[0]), [dead_id]);
+
+        // It has come and gone by the time that the plugin is here.
+        for is_loaded_first in [true, false] {
+            let (plugin, _messages) = started(None);
+            let plugin_id = plugin.plugin_id;
+            let (dead, dead_messages) = started(Some(plugin_id));
+            let dead_id = dead.plugin_id;
+            let died = PluginCatalogNotification::ServerStopped(dead_id);
+            let mut orders = [loaded(dead), died];
+            if !is_loaded_first {
+                orders.reverse();
+            }
+            for order in orders {
+                catalog.handle_notification(order);
+            }
+            assert!(is_told_to_end(&dead_messages));
+            catalog.handle_notification(loaded(plugin));
+            assert_eq!(failed(&catalog, &plugin_id), [dead_id]);
+        }
         proxy_rpc.shutdown();
     }
 }
