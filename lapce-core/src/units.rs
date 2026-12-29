@@ -135,13 +135,15 @@ fn unit_of<'a>(
     let is_one = |named: &[&str], unnamed: &[&str]| {
         named.contains(&kind) || is_wrapped && unnamed.contains(&kind)
     };
+    let has_body = || node.child_by_field_name("body").is_some();
     if is_one(units.functions, units.unnamed_functions) {
-        return Some((false, node));
+        // An interface only declares its methods.
+        let is_declared = kind == "method_declaration" && !has_body();
+        return (!is_declared).then_some((false, node));
     }
     if is_one(units.types, units.unnamed_types) {
         // C names a type in the same way where it uses it.
-        let is_used = kind.ends_with("_specifier")
-            && node.child_by_field_name("body").is_none();
+        let is_used = kind.ends_with("_specifier") && !has_body();
         return (!is_used).then_some((true, node));
     }
     if !units.wraps.contains(&kind) {
@@ -338,6 +340,7 @@ mod tests {
  }
 <
  type G = C
+ func (c C) M() int
  
  type (
 >	H struct{}
