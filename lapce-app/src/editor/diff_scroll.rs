@@ -431,7 +431,13 @@ impl DiffScroll {
             Step::Next => {
                 changes.next().map(|rows| (rows.start, rows.start + ABOVE))
             }
-            Step::Previous => changes.next_back().map(|rows| (rows.start, rows.end)),
+            Step::Previous => {
+                let sides = self.sides.iter();
+                let last = sides.filter_map(|side| side.first_difference(step));
+                let last = last.map(|last| last.rows).max_by_key(|rows| rows.start);
+                let last = last.or_else(|| changes.next_back());
+                last.map(|rows| (rows.start, rows.end))
+            }
         };
         let Some((row, end)) = shown else {
             return;
