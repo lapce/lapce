@@ -104,13 +104,18 @@ use crate::{
         implementation_view::{init_implementation_root, map_to_location},
         kind::PanelKind,
     },
-    review::Step,
+    review::{
+        Step,
+        commented::{CommentsShown, NoComment},
+    },
     snippet::Snippet,
     tracing::*,
     window_tab::{CommonData, Focus, WindowTabData},
 };
+use commented_file::CommentedFile;
 use first_line::FirstLine;
 
+pub mod commented_file;
 pub mod diff;
 pub mod diff_counts;
 pub mod diff_lines;
@@ -223,7 +228,10 @@ pub enum EditorViewKind {
 
 impl EditorViewKind {
     pub fn is_normal(&self) -> bool {
-        matches!(self, EditorViewKind::Normal)
+        match self {
+            EditorViewKind::Normal => true,
+            EditorViewKind::Diff(info) => info.is_file,
+        }
     }
 }
 
@@ -252,6 +260,15 @@ struct PlaceToAsk {
     offset: usize,
 }
 
+/// The line that the button for a new comment is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommentAt {
+    /// The one that the pointer was moved over last.
+    Line(usize),
+    /// That of the caret, after a key.
+    Caret,
+}
+
 /// What a double or a triple click selected. A drag after it goes on by words or lines.
 #[derive(Clone, Debug)]
 struct Clicked {
@@ -275,6 +292,8 @@ pub struct EditorData {
     pub editor: Rc<Editor>,
     pub kind: RwSignal<EditorViewKind>,
     pub sticky_header_height: RwSignal<f64>,
+    /// Where in the view the button was pressed, till the pointer moves.
+    pressed_at: Rc<Cell<Option<Point>>>,
     /// Set to have the view go to the caret, if it is not in view.
     pub show_caret: RwSignal<()>,
     moved_along: Rc<MovedAlong>,
@@ -284,6 +303,9 @@ pub struct EditorData {
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
     /// The old and the new text, if this is a side of a difference.
     pub sides: RwSignal<Option<[DocSignal; 2]>>,
+    /// The comments on the lines that it shows, if it can show some.
+    pub comments: RwSignal<Option<CommentsShown>>,
+    commented_file: CommentedFile,
 }
 
 impl PartialEq for EditorData {
@@ -324,10 +346,13 @@ impl EditorData {
             editor: Rc::new(editor),
             kind: cx.create_rw_signal(EditorViewKind::Normal),
             sticky_header_height: cx.create_rw_signal(0.0),
+            pressed_at: Rc::default(),
             show_caret: cx.create_rw_signal(()),
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
             sides: cx.create_rw_signal(None),
+            comments: cx.create_rw_signal(None),
+            commented_file: CommentedFile::default(),
         }
     }
 
@@ -498,7 +523,10 @@ impl EditorData {
         if confirmed.is_none() {
             editor.confirmed.set(true);
         }
-        editor.first_line.copy_from(&self.first_line);
+        match self.scroll_of_comments() {
+            Some(_) => editor.begin_with(self.first_row()),
+            None => editor.first_line.copy_from(&self.first_line),
+        }
         editor.editor.cursor.set(self.editor.cursor.get_untracked());
         editor
             .editor
@@ -3316,40 +3344,22 @@ impl EditorData {
             self.common.focus.set(Focus::Workbench);
             self.find_focus.set(false);
         }
-        if self.is_on_a_bar(pointer_event.state.logical_point()) {
+        let point = pointer_event.state.logical_point();
+        if pointer_event.button == Some(PointerButton::Primary)
+            && let Some(line) = self.sticky_line_at(point)
+        {
+            self.go_to_sticky_line(line);
+            return;
+        }
+        if self.is_on_no_line(point) {
             return;
         }
         match pointer_event.button {
             Some(PointerButton::Primary) => {
                 self.active().set(true);
+                let view = self.viewport().get_untracked();
+                self.pressed_at.set(Some(point - view.origin().to_vec2()));
                 self.left_click(pointer_event);
-
-                let y = pointer_event.state.logical_point().y
-                    - self.editor.viewport.get_untracked().y0;
-                if self.sticky_header_height.get_untracked() > y {
-                    let index = y as usize
-                        / self.common.config.get_untracked().editor.line_height();
-                    if let (Some(path), Some(line)) = (
-                        self.doc().content.get_untracked().path(),
-                        self.sticky_header_info
-                            .get_untracked()
-                            .sticky_lines
-                            .get(index),
-                    ) {
-                        self.common.internal_command.send(
-                            InternalCommand::JumpToLocation {
-                                location: EditorLocation {
-                                    path: path.clone(),
-                                    position: Some(EditorPosition::Line(*line)),
-                                    scroll_offset: None,
-                                    ignore_unconfirmed: true,
-                                    same_editor_tab: false,
-                                },
-                            },
-                        );
-                        return;
-                    }
-                }
 
                 if (cfg!(target_os = "macos")
                     && pointer_event.state.modifiers.meta())
@@ -3393,6 +3403,47 @@ impl EditorData {
                 self.right_click(pointer_event);
             }
             _ => {}
+        }
+    }
+
+    /// The line that sticks at the top where `point` is.
+    fn sticky_line_at(&self, point: Point) -> Option<usize> {
+        let y = point.y - self.viewport().get_untracked().y0;
+        if y >= Effect::untrack(|| self.header_height()) {
+            return None;
+        }
+        let index = (y / self.line_height()).max(0.0) as usize;
+        self.sticky_header_info
+            .with_untracked(|info| info.sticky_lines.get(index).copied())
+    }
+
+    fn go_to_sticky_line(&self, line: usize) {
+        let content = self.doc().content;
+        let Some(path) = content.with_untracked(|of| of.path().cloned()) else {
+            return;
+        };
+        let internal_command = self.common.internal_command;
+        internal_command.send(InternalCommand::JumpToLocation {
+            location: EditorLocation {
+                path,
+                position: Some(EditorPosition::Line(line)),
+                scroll_offset: None,
+                ignore_unconfirmed: true,
+                same_editor_tab: false,
+            },
+        });
+    }
+
+    /// How high the lines are that stick at the top, tracked. A difference has none.
+    pub fn header_height(&self) -> f64 {
+        let is_drawn = self
+            .common
+            .config
+            .with(|config| config.editor.sticky_header)
+            && self.kind.with(EditorViewKind::is_normal);
+        match is_drawn {
+            true => self.sticky_header_height.get(),
+            false => 0.0,
         }
     }
 
@@ -3544,11 +3595,16 @@ impl EditorData {
     pub fn pointer_move(&self, pointer_event: &PointerUpdate) {
         let mode = self.cursor().with_untracked(|c| c.get_mode());
         let mut point = pointer_event.current.logical_point();
-        if self.active().get_untracked() {
+        let is_dragged = self.active().get_untracked() && self.has_moved_to(point);
+        if is_dragged {
             point = self.dragged_point(point);
         }
+        if self.is_read() {
+            let line = self.line_of_point(pointer_event.current.logical_point());
+            self.put_comment_button(line.map(CommentAt::Line));
+        }
         let (offset, is_inside, _) = self.offset_of_point(mode, point);
-        if self.active().get_untracked() {
+        if is_dragged {
             let new_cursor = pointer_event.current.modifiers.alt();
             let mut dragged = self.cursor().get_untracked();
             if let Some(from_click) = self.dragged_from_click(offset, new_cursor) {
@@ -3598,6 +3654,20 @@ impl EditorData {
                 self.set_mouse_hover_timer(None);
             }
         }
+    }
+
+    /// Whether the pointer has moved since the press. The text can have done so under it, as the box
+    /// of a comment closes.
+    fn has_moved_to(&self, point: Point) -> bool {
+        let Some(from) = self.pressed_at.get() else {
+            return true;
+        };
+        let now = point - self.viewport().get_untracked().origin().to_vec2();
+        let has_moved = from.distance(now) >= 1.0;
+        if has_moved {
+            self.pressed_at.set(None);
+        }
+        has_moved
     }
 
     /// Stops the timer that was to show a hover, and has `timer` in its place.
@@ -3723,6 +3793,10 @@ impl EditorData {
                 )),
             ]
         };
+        if self.is_read() && self.comments.with_untracked(Option::is_some) {
+            let comment = CommandKind::Workbench(LapceWorkbenchCommand::Comment);
+            cmds.splice(0..0, [Some(comment), None]);
+        }
         if self.diff_editor_id.get_untracked().is_some() && is_file {
             cmds.push(Some(CommandKind::Workbench(
                 LapceWorkbenchCommand::GoToLocation,
@@ -3760,8 +3834,12 @@ impl EditorData {
         let hover_data = self.common.hover.clone();
         let editor_id = self.id();
         let buffer_id = self.doc().buffer_id;
+        let commented = self.common.commented;
         let send = self.scope.create_sender(move |resp| {
-            if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp {
+            let has_box = Effect::untrack(|| commented.is_open_in(editor_id));
+            if let Ok(ProxyResponse::HoverResponse { hover, .. }) = resp
+                && !has_box
+            {
                 let content = parse_hover_resp(hover, &config.get_untracked());
                 hover_data.content.set(content);
                 hover_data.offset.set(offset);
@@ -3793,6 +3871,68 @@ impl EditorData {
         })
     }
 
+    pub fn comment_on_line(&self, line: usize) {
+        self.comment(|comments| comments.comment_on_line(self, line));
+    }
+
+    /// Opens a comment, or says why there is none.
+    pub fn comment(
+        &self,
+        open: impl FnOnce(&CommentsShown) -> Result<(), NoComment>,
+    ) {
+        let answer = match self.comments.get_untracked() {
+            Some(comments) => open(&comments),
+            None if self.common.is_reviewing_untracked() => {
+                Err(NoComment::OtherFile)
+            }
+            None => Err(NoComment::NotInReview),
+        };
+        match answer {
+            Ok(()) => {
+                self.common.focus.set(Focus::Workbench);
+                self.common.hover.active.set(false);
+                self.set_mouse_hover_timer(None);
+            }
+            Err(why) => self.show_note(Why::NoComment(why)),
+        }
+    }
+
+    /// Has the button for a new comment be there, while review is on.
+    pub fn put_comment_button(&self, at: Option<CommentAt>) {
+        let at = at.filter(|_| {
+            self.is_read() && self.comments.with_untracked(Option::is_some)
+        });
+        self.common.commented.put_button(self.id(), at);
+    }
+
+    /// The line of a point that is beside text or in it.
+    fn line_of_point(&self, point: Point) -> Option<usize> {
+        let row = (point.y / self.line_height()).max(0.0) as usize;
+        match self.diff_rows() {
+            Some((rows, side)) => {
+                rows.with_untracked(|rows| match rows.at(side, row) {
+                    Place::Line { line, .. } => Some(line),
+                    _ => None,
+                })
+            }
+            None => self.screen_lines().with_untracked(|lines| {
+                let mut shown =
+                    lines.lines.iter().filter_map(|row| lines.info(*row));
+                let is_it = |info: &LineInfo| {
+                    let below = info.vline_y + self.line_height();
+                    (info.vline_y..below).contains(&point.y)
+                };
+                Some(shown.find(is_it)?.vline_info.rvline.line)
+            }),
+        }
+    }
+
+    /// As [`Self::diff_rows`], tracked.
+    pub fn tracked_diff_rows(&self) -> Option<(Memo<Rc<DiffRows>>, Side)> {
+        self.kind.track();
+        self.diff_rows()
+    }
+
     /// The row of the editor's content that a row of a line is drawn at. `None` if a diff hides it.
     pub fn drawn_row(&self, rvline: RVLine) -> Option<usize> {
         match self.diff_rows() {
@@ -3821,6 +3961,7 @@ impl EditorData {
                 }
                 Place::Hatch { line }
                 | Place::Beside { line }
+                | Place::Comment { line }
                 | Place::Bar { line, .. } => last_row(line?),
                 Place::End => last_row(rows.shown(side, usize::MAX, false)?),
             };
@@ -4047,12 +4188,12 @@ impl EditorData {
         })
     }
 
-    /// Whether `point` is on the bar that stands for a diff's hidden lines.
-    fn is_on_a_bar(&self, point: Point) -> bool {
+    /// Whether `point` is on the bar that stands for a diff's hidden lines, or beside a comment.
+    fn is_on_no_line(&self, point: Point) -> bool {
         self.diff_rows().is_some_and(|(rows, side)| {
             let row = (point.y / self.line_height()).max(0.0) as usize;
             let place = rows.with_untracked(|rows| rows.at(side, row));
-            matches!(place, Place::Bar { .. })
+            matches!(place, Place::Bar { .. } | Place::Comment { .. })
         })
     }
 
@@ -4151,6 +4292,11 @@ impl KeyPressFocus for EditorData {
             }
             Condition::InSnippet => self.snippet.with_untracked(|s| s.is_some()),
             Condition::ReviewOn => self.is_read(),
+            Condition::CommentDeleted => {
+                let comments = self.comments.get_untracked();
+                self.is_read()
+                    && comments.is_some_and(|of| of.last_deleted().is_some())
+            }
             Condition::DiffFocus => self.diff_editor_id.get_untracked().is_some(),
             Condition::EditorFocus => self
                 .doc()
@@ -4227,6 +4373,13 @@ impl KeyPressFocus for EditorData {
                 command @ (LapceWorkbenchCommand::OtherSideOfDiff
                 | LapceWorkbenchCommand::NextDiffView),
             ) if self.diff_editor_id.get_untracked().is_some() => {
+                self.common.workbench_command.send(command.clone());
+                CommandExecuted::Yes
+            }
+            CommandKind::Workbench(
+                command @ (LapceWorkbenchCommand::Comment
+                | LapceWorkbenchCommand::UndoDeleteComment),
+            ) => {
                 self.common.workbench_command.send(command.clone());
                 CommandExecuted::Yes
             }
@@ -4625,17 +4778,23 @@ pub(crate) fn compute_screen_lines(
                 let on = |line: usize| match rows.at(side, line) {
                     Place::Line { line, .. } => Some(line),
                     Place::Bar { line, below } => line.or(below),
+                    Place::Comment { line } => line,
                     _ => None,
                 };
                 let first = on(shown.start).unwrap_or(0);
                 let last = on(shown.end).unwrap_or(last_line);
-                both.table.changed(first..last + 1).filter_map(|run| {
+                let rows = &rows;
+                let runs = both.table.changed(first..last + 1);
+                runs.flat_map(move |run| {
                     let last = run.lines().end - 1;
-                    let top = rows.row_of_line(side, run.top)?;
-                    let end = rows.rows_or_bar(side, last)?.end;
-                    Some(DiffSection {
-                        y_idx: top,
-                        height: end - top,
+                    let top = rows.row_of_line(side, run.top);
+                    let end = rows.rows_or_bar(side, last).map(|rows| rows.end);
+                    let of_the_run = top.zip(end).map(|(top, end)| top..end);
+                    let parts = of_the_run.into_iter();
+                    let parts = parts.flat_map(|run| rows.without_boxes(run));
+                    parts.map(|part| DiffSection {
+                        y_idx: part.start,
+                        height: part.len(),
                         kind: match run.kind {
                             unified::Kind::Removed => DiffSectionKind::Removed,
                             _ => DiffSectionKind::Added,

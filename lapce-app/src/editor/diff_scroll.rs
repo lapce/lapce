@@ -20,7 +20,7 @@ use super::{
     diff_rows::{DiffRows, Place, Side},
     view::{TEXT_FROM, after_layout},
 };
-use crate::review::Step;
+use crate::review::{Step, commented::CommentsShown};
 
 /// The rounds of floem's update after which a scroll that was asked for has been carried out and
 /// told: one asks the scroll view, one scrolls, one tells of it.
@@ -80,6 +80,19 @@ enum Going {
 /// Where the lines of a side went, for a change of its text.
 pub type Moves = Option<Rc<dyn Fn(usize) -> usize>>;
 
+/// The line nearest above a row that has a box or nothing on both sides, and its last row.
+fn line_above_box(rows: &DiffRows, row: usize) -> Option<(Side, usize, usize)> {
+    let above = |side: Side| {
+        let Place::Comment { line: Some(line) } = rows.at(side, row) else {
+            return None;
+        };
+        let last = rows.rows_or_bar(side, line)?.end - 1;
+        (last < row).then_some((side, line, last))
+    };
+    let sides = [Side::Left, Side::Right].into_iter();
+    sides.filter_map(above).max_by_key(|(.., last)| *last)
+}
+
 /// Which of a line's rows.
 #[derive(Clone, Copy, Debug)]
 pub enum RowOfLine {
@@ -134,6 +147,7 @@ pub struct DiffScroll {
     to_across: Rc<Cell<Option<f64>>>,
     /// Set for a change of the rows after which the view does not keep its first line.
     pub leaves_view: Rc<Cell<bool>>,
+    comments: CommentsShown,
 }
 
 impl DiffScroll {
@@ -141,6 +155,7 @@ impl DiffScroll {
         cx: Scope,
         sides: [EditorData; 2],
         rows: Memo<Rc<DiffRows>>,
+        comments: CommentsShown,
         rows_are_current: impl Fn() -> bool + Clone + 'static,
     ) -> Self {
         let scroll = Self {
@@ -162,6 +177,7 @@ impl DiffScroll {
             leaves_view: Rc::default(),
             is_to_open: Rc::default(),
             to_across: Rc::default(),
+            comments,
         };
         scroll.scroll_as_one(cx);
         scroll.watch_carets(cx, rows_are_current.clone());
@@ -214,6 +230,11 @@ impl DiffScroll {
             let x = self.to_across.get().unwrap_or(self.view_origin(side).x);
             self.scroll(side, Point::new(x, top));
         }
+    }
+
+    /// Whether the views are on their way to a place.
+    pub fn is_going(&self) -> bool {
+        self.is_to_go.get() || self.going.get_untracked().is_some()
     }
 
     fn go(&self, going: Going) {
@@ -453,8 +474,8 @@ impl DiffScroll {
     pub fn first_line_in_view(&self) -> Option<Row> {
         let first = self.first_row()?;
         let rows = self.held_in.borrow();
-        let at = rows.rows_or_bar(first.side, first.line)?;
-        if !matches!(rows.at(first.side, at.start), Place::Bar { .. }) {
+        let row = self.row_at_top(&rows, &first)?;
+        if matches!(rows.at(first.side, row), Place::Line { .. }) {
             return Some(first);
         }
         let line_at = |row| {
@@ -469,7 +490,16 @@ impl DiffScroll {
                 _ => None,
             })
         };
-        (at.end..rows.height()).find_map(line_at).or(Some(first))
+        (row..rows.height()).find_map(line_at).or(Some(first))
+    }
+
+    /// The row that is in view where `held` is the first one.
+    fn row_at_top(&self, rows: &DiffRows, held: &Row) -> Option<usize> {
+        let at = rows.rows_or_bar(held.side, held.line)?;
+        let index = self.index_of(held.side, held.line, held.within);
+        // The view can begin in a box, further down.
+        let below = (held.into_row.max(0.0) / self.line_height()) as usize;
+        Some(at.start + index.min(at.len() - 1) + below)
     }
 
     /// Has the view go to where a row stands as told, or to the top without one.
@@ -519,6 +549,11 @@ impl DiffScroll {
         }
     }
 
+    /// The rows that [`Self::view`] is of.
+    pub fn rows_in_view(&self) -> Rc<DiffRows> {
+        self.held_in.borrow().clone()
+    }
+
     /// The heights that the views show, or go to, or showed when they were last on screen.
     pub fn view(&self) -> Range<f64> {
         let rows = self.held_in.borrow();
@@ -552,15 +587,25 @@ impl DiffScroll {
             }
             _ => self.first_line(&rows, view.start, line_height)?,
         };
-        let first = rows.rows_or_bar(held.side, held.line)?;
-        let index = self.index_of(held.side, held.line, held.within);
-        let first = first.start + index.min(first.len() - 1);
+        let first = self.row_at_top(
+            &rows,
+            &Row {
+                side: held.side,
+                line: held.line,
+                within: held.within,
+                into_row: held.into_row,
+            },
+        )?;
         let is_bar = matches!(rows.at(Side::Right, first), Place::Bar { .. });
         if first == 0 && held.into_row <= 0.0 && !is_bar {
             return None;
         }
         let shown = (first..rows.height()).find_map(|row| {
-            let into_row = if row == first { held.into_row } else { 0.0 };
+            let into_row = match row == first {
+                true if held.into_row > 0.0 => held.into_row % line_height,
+                true => held.into_row,
+                false => 0.0,
+            };
             match rows.at(Side::Right, row) {
                 Place::Line { line, index } => {
                     Some(row_of(line, RowOfLine::Index(index), into_row))
@@ -667,9 +712,7 @@ impl DiffScroll {
     /// Both views stand still.
     fn note_first_line(&self) {
         let top = self.view_origin(Side::Right).y;
-        // The row of a caret is held for the way there alone.
-        let is_there =
-            |held: Held| held.into_row >= 0.0 && (held.at - top).abs() < ROUNDING;
+        let is_there = |held: Held| (held.at - top).abs() < ROUNDING;
         if !self.held.get().is_some_and(is_there) {
             let line_height = self.line_height();
             let rows = self.held_in.borrow();
@@ -719,10 +762,18 @@ impl DiffScroll {
                 Some(Going::After { leader, .. }) => self.view_origin(leader).y,
                 None => self.view_origin(Side::Right).y,
             };
+            // The row of a caret is held for the way there, and for comments that come after it.
+            // What a person does there leaves the first line in its place.
+            let boxes = |rows: &DiffRows| -> usize {
+                rows.boxes().map(|of| of.height).sum()
+            };
+            let holds_caret = self.going.with_untracked(Option::is_some)
+                || boxes(now) > boxes(before) && !self.comments.has_one_open();
             let line = self
                 .held
                 .take()
                 .filter(|held| (held.at - top).abs() < ROUNDING)
+                .filter(|held| held.into_row >= 0.0 || holds_caret)
                 .or_else(|| self.first_line(before, top, height_before))
                 .map(scaled)
                 .and_then(|line| self.moved_first_line(line, now, moved));
@@ -762,8 +813,19 @@ impl DiffScroll {
             _ => None,
         };
         let mut sides = [Side::Right, Side::Left].into_iter();
-        let (side, line) = sides.find_map(|side| Some((side, line_at(side)?)))?;
-        let index = row - rows.rows_or_bar(side, line)?.start;
+        let found = sides.find_map(|side| Some((side, line_at(side)?)));
+        let (side, line, index, into_row) = match found {
+            Some((side, line)) => {
+                let index = row - rows.rows_or_bar(side, line)?.start;
+                (side, line, index, into_row)
+            }
+            None => {
+                let (side, line, last) = line_above_box(rows, row)?;
+                let into_row = top - last as f64 * line_height;
+                // Its last row, however many it gets.
+                (side, line, usize::MAX, into_row)
+            }
+        };
         Some(Held {
             side,
             line,

@@ -162,6 +162,11 @@ impl AllComments {
 }
 
 impl WorkComments {
+    /// Whether both are those of the same piece of work.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
     pub fn all(&self) -> Store<Comments> {
         self.all
     }

@@ -140,7 +140,16 @@ pub fn show_line(
     is_right: bool,
     line: usize,
 ) -> Vec<DiffLines> {
-    let around = line.saturating_sub(CONTEXT)..line + CONTEXT + 1;
+    show_lines(changes, is_right, line..line + 1)
+}
+
+/// Shows lines of the left or the right side, and those around them.
+pub fn show_lines(
+    changes: &[DiffLines],
+    is_right: bool,
+    lines: Range<usize>,
+) -> Vec<DiffLines> {
+    let around = lines.start.saturating_sub(CONTEXT)..lines.end + CONTEXT;
     hide_only(changes, |lines| {
         !lines[is_right as usize].is_some_and(|line| around.contains(&line))
     })

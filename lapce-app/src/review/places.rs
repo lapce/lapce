@@ -11,6 +11,7 @@ use std::{
 
 use floem::reactive::{RwSignal, Scope, SignalUpdate};
 use floem_rope::Rope;
+use lapce_rpc::buffer::BufferId;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use super::place::CommentPlace;
@@ -28,6 +29,9 @@ pub struct Wanted {
     pub text: Arc<str>,
 }
 
+/// A text by its document and the revision that it has there.
+pub type Stamp = (BufferId, u64);
+
 /// The places by the comment's id and which one of its [`about`](Wanted::about) it is.
 pub type Found = HashMap<(String, usize), CommentPlace>;
 
@@ -35,7 +39,7 @@ pub type Found = HashMap<(String, usize), CommentPlace>;
 pub struct CommentPlaces {
     scope: Scope,
     /// None till the first answer.
-    found: RwSignal<Option<Found>>,
+    found: RwSignal<Option<(Stamp, Found)>>,
     /// The number of the last look. A comparison for an earlier one ends.
     latest: Arc<AtomicU64>,
 }
@@ -49,13 +53,13 @@ impl CommentPlaces {
         }
     }
 
-    /// Those of the last look that is over.
-    pub fn found(&self) -> RwSignal<Option<Found>> {
+    /// Those of the last look that is over, and the text that it was in.
+    pub fn found(&self) -> RwSignal<Option<(Stamp, Found)>> {
         self.found
     }
 
     /// Looks for `wanted` in the text `now`, and for nothing that was asked for before.
-    pub fn look(&self, now: Rope, wanted: Vec<Wanted>) {
+    pub fn look(&self, now: Rope, of: Stamp, wanted: Vec<Wanted>) {
         let look = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
         let (latest, signal) = (self.latest.clone(), self.found);
         let is_latest = {
@@ -63,8 +67,10 @@ impl CommentPlaces {
             move || latest.load(Ordering::Acquire) == look
         };
         let send = self.scope.create_sender(move |found: Option<Found>| {
-            if found.is_some() && is_latest() {
-                signal.set(found);
+            if let Some(found) = found
+                && is_latest()
+            {
+                signal.set(Some((of, found)));
             }
         });
         rayon::spawn(move || send(find_all(&now, wanted, look, &latest)));
