@@ -8,8 +8,8 @@ use std::{
 use floem::reactive::{Effect, SignalGet, SignalWith};
 use floem_rope::Rope;
 use lapce_app::{
-    keypress::KeyPressFocus,
     db::LapceDb,
+    keypress::KeyPressFocus,
     review::{
         all_marks::{Act, AllGiven, AllMarks, MarkChange},
         mark::{Judged, Lines, NEW, OLD, Reviewed, Shown, ShownText},
@@ -23,7 +23,7 @@ use lapce_rpc::source_control::text_id;
 use crate::{
     driver::{Fixture, Lapce},
     review_files::{files, go_to, path_of, text, turn_off, wait_for_kind},
-    review_on::{start, turn_on},
+    review_on::{active, start, turn_on},
     tests::{git_in, read_first_tab, restart, with_first_tab},
 };
 
@@ -380,18 +380,16 @@ pub fn a_renamed_file_keeps_its_marks() {
     wait_for(&mut lapce, &[("a.txt", ALL), ("in/same.txt", NONE)]);
 }
 
-/// What the disk has is known by its id, and says nothing of what is typed.
+/// What the disk has is known by its id, and says nothing of what was typed.
 pub fn an_open_file_with_an_unsaved_line_is_not_all_reviewed() {
     let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
     show(&mut lapce);
     act(&mut lapce, &["a.txt", "b.txt"], Whole::Mark);
+    turn_off(&mut lapce);
     go_to(&mut lapce, "a.txt", None, true);
-    wait_for_kind(&mut lapce, "a.txt", true);
-    wait_for(&mut lapce, &[("a.txt", ALL)]);
-    with_first_tab(&mut lapce, |tab| {
-        let diff = tab.main_split.active_diff().unwrap();
-        diff.right.receive_char("typed ");
-    });
+    wait_for_kind(&mut lapce, "a.txt", false);
+    with_first_tab(&mut lapce, |tab| active(tab).receive_char("typed "));
+    show(&mut lapce);
     wait_for(&mut lapce, &[("a.txt", PART), ("b.txt", ALL)]);
     turn_off(&mut lapce);
 }
@@ -457,7 +455,9 @@ pub fn a_repository_and_a_file_that_is_left_out_can_be_marked() {
     assert!(!folder.join("out/a.txt").exists());
     let inner = folder.join("in/inner");
     std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("b.txt"), "b\n").unwrap();
     git_in(&inner, &["init", "-q"]);
+    git_in(&inner, &["add", "b.txt"]);
     let commit = ["commit", "-q", "--allow-empty", "-m", "inner"];
     git_in(&inner, &commit);
     let mut lapce = start(fixture);
