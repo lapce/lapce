@@ -5,7 +5,7 @@ use lapce_rpc::terminal::TermId;
 use serde_json::json;
 
 use crate::{
-    Test, brackets, breakpoints, caret, commit_box, diff,
+    Test, brackets, branches_panel, breakpoints, caret, commit_box, diff,
     driver::{
         CountingListener, Fixture, Lapce, bounds, count_nodes, find_node, has_node,
         logged, node_id, nodes, subtree,
@@ -1349,6 +1349,22 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_old_text_that_cannot_be_read_is_told", review::an_old_text_that_cannot_be_read_is_told),
     Test::headless_only("the_remote_url_of_an_old_text_has_its_commit", review::the_remote_url_of_an_old_text_has_its_commit),
     Test::headless_only("a_review_takes_the_answers_to_the_base_it_has", review::a_review_takes_the_answers_to_the_base_it_has),
+    Test::headless_only("the_panel_lists_branches_and_worktrees", branches_panel::the_panel_lists_branches_and_worktrees),
+    Test::headless_only("the_keys_go_through_the_work_and_open_what_is_merged", branches_panel::the_keys_go_through_the_work_and_open_what_is_merged),
+    Test::headless_only("the_order_stands_still_under_the_pointer_and_with_the_keys", branches_panel::the_order_stands_still_under_the_pointer_and_with_the_keys),
+    Test::headless_only("a_worktree_opens_in_a_tab_or_comes_to_the_front", branches_panel::a_worktree_opens_in_a_tab_or_comes_to_the_front),
+    Test::headless_only("a_double_click_opens_a_worktree_and_nothing_in_it", branches_panel::a_double_click_opens_a_worktree_and_nothing_in_it),
+    Test::headless_only("enter_presses_a_button_after_a_double_click", branches_panel::enter_presses_a_button_after_a_double_click),
+    Test::headless_only("the_menu_of_a_worktree_opens_it_here_or_in_a_window", branches_panel::the_menu_of_a_worktree_opens_it_here_or_in_a_window),
+    Test::headless_only("a_worktree_that_has_gone_is_told_of", branches_panel::a_worktree_that_has_gone_is_told_of),
+    Test::headless_only("a_worktree_of_another_machine_opens_there", branches_panel::a_worktree_of_another_machine_opens_there),
+    Test::headless_only("a_repository_without_work_says_so", branches_panel::a_repository_without_work_says_so),
+    Test::headless_only("a_folder_without_a_repository_says_so", branches_panel::a_folder_without_a_repository_says_so),
+    Test::headless_only("the_rows_of_the_work_give_way_in_a_narrow_panel", branches_panel::the_rows_of_the_work_give_way_in_a_narrow_panel),
+    Test::headless_only("the_icons_of_the_panels_stand_closer_where_there_is_no_room", branches_panel::the_icons_of_the_panels_stand_closer_where_there_is_no_room),
+    Test::headless_only("the_work_is_looked_for_only_while_it_is_seen", branches_panel::the_work_is_looked_for_only_while_it_is_seen),
+    Test::headless_only("the_work_has_the_base_of_review_and_its_times_go_on", branches_panel::the_work_has_the_base_of_review_and_its_times_go_on),
+    Test::headless_only("a_worktree_comes_to_the_front_in_a_tab_on_a_folder_within", branches_panel::a_worktree_comes_to_the_front_in_a_tab_on_a_folder_within),
     Test::headless_only("the_panel_lists_what_a_branch_changes", review_panel::the_panel_lists_what_a_branch_changes),
     Test::headless_only("a_base_is_chosen_and_there_again_after_a_restart", review_panel::a_base_is_chosen_and_there_again_after_a_restart),
     Test::headless_only("a_branch_with_the_name_of_a_tag_can_be_chosen", review_panel::a_branch_with_the_name_of_a_tag_can_be_chosen),

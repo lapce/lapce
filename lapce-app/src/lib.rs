@@ -46,6 +46,7 @@ pub mod rename;
 mod restart;
 pub mod review;
 pub mod settings;
+mod short_name;
 pub mod snippet;
 pub mod source_control;
 pub mod status;

@@ -1842,7 +1842,7 @@ mod tests {
         },
     };
 
-    use super::{Done, Looker, TellsAllWork};
+    use super::{Done, Looker, TellsAllWork, seconds_since_1970};
     use crate::{
         piece_of_work::tests::{Repo, assert_is_as_before, contents},
         review::{Reviews, settled},
@@ -2995,7 +2995,11 @@ mod tests {
             for name in ["done", "up"] {
                 assert_eq!(changes(heard, name), None);
             }
-            changes(heard, "later").is_some_and(|later| later.lines.is_some())
+            // A look can come between the file and its commit, which is of another year.
+            let committed = seconds_since_1970() - 86_400;
+            changes(heard, "later").is_some_and(|later| {
+                later.lines.is_some() && later.changed < committed
+            })
         });
         let heard = core_rpc.rx().recv_timeout(Duration::from_secs(1));
         if let Ok(CoreRpc::Notification(heard)) = heard {
