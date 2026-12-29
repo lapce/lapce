@@ -971,6 +971,7 @@ impl AppData {
                 capture(),
                 move |cx, key_event| {
                     typing.key();
+                    typing.act();
                     let tab = capture_window_data.active_window_tab();
                     let taken = tab.is_some_and(|tab| {
                         let holder =
@@ -988,6 +989,13 @@ impl AppData {
                     }
                 },
             )
+            .on_event_with_config(listener::PointerDown, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.act();
+                    EventPropagation::Continue
+                }
+            })
             .on_event_with_config(listener::ImePreedit, capture(), {
                 let typing = composing.clone();
                 move |_, event| {
@@ -1001,6 +1009,7 @@ impl AppData {
                 move |_, _| {
                     typing.compose(window_id, false);
                     typing.key();
+                    typing.act();
                     EventPropagation::Continue
                 }
             })

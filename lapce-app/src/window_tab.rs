@@ -3219,14 +3219,15 @@ impl WindowTabData {
         self.panel.show_panel(&review);
     }
 
-    /// Goes to the folder of `work`, which has it for this window as it is. Work without a worktree
-    /// has no folder to go to.
+    /// Goes to the folder of `work`, which has it for this window as it is. For a branch without one
+    /// it asks whether to make it.
     pub fn open_work(&self, work: &ListedWork, in_new_window: bool) {
         if work.is_this_windows {
             self.show_panel(PanelKind::Review);
             return;
         }
         let Some(folder) = work.worktree.clone() else {
+            self.ask_for_worktree(work);
             return;
         };
         let request = PathRequest::Path(folder.clone());

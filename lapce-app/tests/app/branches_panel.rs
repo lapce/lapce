@@ -60,13 +60,13 @@ fn branch(folder: &Path, name: &str, from: &str) {
 }
 
 /// A folder for a worktree, which goes with the fixture.
-fn beside(fixture: &Fixture, name: &str) -> PathBuf {
+pub fn beside(fixture: &Fixture, name: &str) -> PathBuf {
     fixture.profile().join("worktrees").join(name)
 }
 
 /// Work of each kind: a branch on another, one that is merged, a worktree on no branch, and the
 /// branch of the window.
-fn work_of_each_kind() -> Fixture {
+pub fn work_of_each_kind() -> Fixture {
     let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
     let folder = fixture.workspace().to_path_buf();
     branch(&folder, "went-in", "main");
@@ -97,23 +97,24 @@ fn work_of_each_kind() -> Fixture {
     fixture
 }
 
-const LOOSE: &str = "loose: no branch, 1 added, 0 removed, now";
-const KEYS: &str = "Go through the list by keys: review-keys, on review-panel, \
+pub const LOOSE: &str = "loose: no branch, 1 added, 0 removed, now";
+pub const KEYS: &str = "Go through the list by keys: review-keys, on review-panel, \
                     1 added, 0 removed, 12 minutes ago";
-const PANEL: &str = "List the files: review-panel, 1 added, 0 removed, 3 hours ago";
-const WORK: &str = "*Work of the window: work, This window, 1 added, 0 removed, \
+pub const PANEL: &str =
+    "List the files: review-panel, 1 added, 0 removed, 3 hours ago";
+pub const WORK: &str = "*Work of the window: work, This window, 1 added, 0 removed, \
                     2 days ago";
 const WENT_IN: &str =
     "What went in: went-in, merged, 1 added, 0 removed, 5 hours ago";
 const MERGED: &str = "ListBoxOption \"1 merged\"";
 
-fn open_panel(lapce: &mut Lapce) {
+pub fn open_panel(lapce: &mut Lapce) {
     lapce.click_panel_switcher("Branches and Pull Requests");
     lapce.settle();
 }
 
 #[track_caller]
-fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
+pub fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
     let is_so = |o: &str| rows(o) == expected;
     lapce.wait_for(&format!("{what}: {expected:?}"), is_so);
 }
@@ -137,7 +138,7 @@ fn at(lapce: &mut Lapce) -> Option<String> {
     Some(name)
 }
 
-fn give_keys_to_the_panel(lapce: &mut Lapce) {
+pub fn give_keys_to_the_panel(lapce: &mut Lapce) {
     with_first_tab(lapce, |tab| {
         tab.common.focus.set(Focus::Panel(PanelKind::Branches));
     });
@@ -146,7 +147,7 @@ fn give_keys_to_the_panel(lapce: &mut Lapce) {
 
 /// The folders of the tabs of each window, the oldest window's first, with "*" before the one that
 /// it shows.
-fn folders(lapce: &Lapce) -> Vec<Vec<String>> {
+pub fn folders(lapce: &Lapce) -> Vec<Vec<String>> {
     lapce.with_app(|app| {
         let windows = app.windows.get_untracked();
         let mut windows: Vec<_> = windows.iter().collect();
@@ -288,12 +289,6 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
     wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
     give_keys_to_the_panel(&mut lapce);
     let front = format!("*{own}");
-    // A branch without a worktree.
-    lapce.press_key("Home", &[]);
-    lapce.press_key("ArrowDown", &[]);
-    lapce.press_key("Enter", &[]);
-    lapce.settle();
-    assert_eq!(folders(&lapce), [[front.as_str()]]);
     let focus = |lapce: &Lapce| {
         read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
     };
@@ -536,7 +531,7 @@ pub fn the_menu_of_a_worktree_opens_it_here_or_in_a_window() {
     let of_own = menu_of(&mut lapce, "Work of the window");
     assert_eq!(of_own, [open.to_string(), grey(window)]);
     let of_branch = menu_of(&mut lapce, "List the files");
-    assert_eq!(of_branch, [grey(open), grey(window)]);
+    assert_eq!(of_branch, [open.to_string(), grey(window)]);
     assert_eq!(menu_of(&mut lapce, "loose"), [open, window]);
 
     lapce.with_app(|app| {
@@ -620,7 +615,7 @@ pub fn a_worktree_of_another_machine_opens_there() {
 }
 
 /// The folders of the tabs with review on, each with the panel at the left.
-fn reviewing(lapce: &Lapce) -> Vec<(String, PanelKind)> {
+pub fn reviewing(lapce: &Lapce) -> Vec<(String, PanelKind)> {
     lapce.with_app(|app| {
         let windows = app.windows.get_untracked();
         let tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
@@ -647,7 +642,7 @@ fn work_named(lapce: &Lapce, short: &'static str) -> ListedWork {
 }
 
 /// The items of a row's menu, those that cannot be chosen in brackets.
-fn menu_of(lapce: &mut Lapce, title: &str) -> Vec<String> {
+pub fn menu_of(lapce: &mut Lapce, title: &str) -> Vec<String> {
     let row = format!("ListBoxOption \"{title}\"");
     let (x, y, w, h) = lapce.node_bounds(&row);
     lapce.click_at_with("secondary", x + w / 2.0, y + h / 2.0);

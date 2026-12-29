@@ -29,6 +29,8 @@ pub struct WorkRow {
     pub id: WorkId,
     /// What git has of it.
     pub git: Option<ListedWork>,
+    /// Whether git makes a worktree of it now.
+    pub makes_worktree: bool,
 }
 
 impl WorkRow {
@@ -107,6 +109,20 @@ impl AllWorkData {
         }
     }
 
+    pub(crate) fn makes_worktree_of(&self, id: &WorkId) -> bool {
+        let row = self.rows.by_key(id.clone());
+        row.makes_worktree().try_get_untracked() == Some(true)
+    }
+
+    pub(crate) fn set_makes_worktree(&self, id: &WorkId, makes: bool) {
+        if self
+            .rows
+            .with_untracked(|rows| rows.iter().any(|row| row.id == *id))
+        {
+            self.rows.by_key(id.clone()).makes_worktree().set(makes);
+        }
+    }
+
     pub(crate) fn receive(&self, all: &Result<AllWork, ReviewError>, now: i64) {
         let (list, repository) = match all {
             Ok(all) => (&all.list[..], Ok(all.repository.clone())),
@@ -150,6 +166,7 @@ impl AllWorkData {
             |work| WorkRow {
                 id: work.id.clone(),
                 git: Some(work.clone()),
+                makes_worktree: false,
             },
         ));
         rows.sort_by_key(|row| Reverse(row.changed()));

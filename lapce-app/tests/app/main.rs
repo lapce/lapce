@@ -31,6 +31,7 @@ mod language_server;
 mod line_comment;
 mod line_errors;
 mod marks;
+mod new_worktree;
 mod no_folder;
 mod quit;
 mod restarting;
