@@ -133,6 +133,22 @@ pub struct Terminal {
     pub tx: Sender<ToTerminal>,
 }
 
+/// Opens a terminal, again where macOS says -6. That is its EREDRIVEOPEN, "hit by the tty
+/// allocation race", by which the kernel tells itself to try again and which it gives away after
+/// ten times. Another terminal takes or leaves the same number then.
+fn over_a_race<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match open() {
+            Err(err) if err.raw_os_error() == Some(-6) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            opened => return opened,
+        }
+    }
+}
+
 impl Terminal {
     pub fn new(
         term_id: TermId,
@@ -161,7 +177,7 @@ impl Terminal {
             cell_width: 1,
             cell_height: 1,
         };
-        let pty = alacritty_terminal::tty::new(&options, size, 0)?;
+        let pty = over_a_race(|| alacritty_terminal::tty::new(&options, size, 0))?;
 
         let (tx, rx) = crossbeam_channel::unbounded();
 
@@ -999,6 +1015,26 @@ mod tests {
         // The agent would have ended with the first byte.
         let still = live.wait_for("agent", ProgramKind::TakesText);
         assert!(still.is_same(&agent));
+    }
+
+    #[test]
+    fn a_terminal_that_lost_a_race_in_the_kernel_is_opened_again() {
+        let tries_of = |errors: &[i32]| {
+            let mut errors = errors.iter();
+            let mut tries = 0;
+            let opened = super::over_a_race(|| {
+                tries += 1;
+                let error = errors
+                    .next()
+                    .map(|of| std::io::Error::from_raw_os_error(*of));
+                error.map_or(Ok(()), Err)
+            });
+            (opened.map_err(|err| err.raw_os_error()), tries)
+        };
+        assert_eq!(tries_of(&[]), (Ok(()), 1));
+        assert_eq!(tries_of(&[-6, -6, -6]), (Ok(()), 4));
+        assert_eq!(tries_of(&[-6, 6]), (Err(Some(6)), 2));
+        assert_eq!(tries_of(&[-6; 100]).0, Err(Some(-6)));
     }
 
     /// The program can end with a part of the paste read, and the shell has the rest at its prompt.
