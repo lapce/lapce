@@ -1,6 +1,6 @@
 #[cfg(unix)]
 mod in_front;
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(unix, test))]
 mod kind;
 
 use std::{
