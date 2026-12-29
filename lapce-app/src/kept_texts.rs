@@ -198,8 +198,8 @@ impl KeptTexts {
         for unsaved in &mut kept {
             unsaved.tabs.retain_mut(|tab| {
                 // Each is read, also after one that could not be.
-                let not_read = tab.texts().into_iter().filter(|text| !read(text));
-                not_read.count() == 0
+                let read = tab.texts().into_iter().map(&mut read);
+                read.filter(|is_read| !is_read).count() == 0
             });
         }
         let name = name.to_string();

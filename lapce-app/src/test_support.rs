@@ -158,7 +158,7 @@ impl HeadlessLapce {
 
 /// Waits till what is stored for the next start is on disk, as the place of a file that was closed.
 pub fn wait_until_stored() {
-    LapceDb::global().wait_until_written();
+    LapceDb::global().write_all();
 }
 
 /// Raises one floem disposed-reader diagnostic if [`RAISE_DIAGNOSTIC_VAR`] is set: an effect
