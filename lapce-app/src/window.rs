@@ -19,6 +19,7 @@ use crate::{
     id::WindowTabId,
     keypress::EventRef,
     listener::Listener,
+    review::all_comments::AllComments,
     update::ReleaseInfo,
     window_tab::WindowTabData,
     workspace::LapceWorkspace,
@@ -58,6 +59,8 @@ pub struct WindowCommonData {
     /// The view that had floem's focus as the last update finished.
     pub last_focused: Rc<Cell<Option<ViewId>>>,
     pub extra_plugin_paths: Arc<Vec<PathBuf>>,
+    /// One for all windows.
+    pub comments: AllComments,
 }
 
 /// `WindowData` is the application model for a top-level window.
@@ -104,6 +107,7 @@ impl WindowData {
         latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
+        comments: AllComments,
     ) -> Self {
         let cx = Scope::new();
         let config =
@@ -143,6 +147,7 @@ impl WindowData {
             app_view_id,
             last_focused: Rc::default(),
             extra_plugin_paths,
+            comments,
         });
 
         for w in info.tabs.workspaces {

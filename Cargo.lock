@@ -1769,6 +1769,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "floem_store"
+version = "0.3.0"
+source = "git+https://github.com/lapce/floem?rev=c5165bd168136b5886f2183f65d9dcd4b59a188e#c5165bd168136b5886f2183f65d9dcd4b59a188e"
+dependencies = [
+ "floem_reactive",
+ "floem_store_derive",
+ "smallvec",
+ "tracing 0.1.41",
+]
+
+[[package]]
+name = "floem_store_derive"
+version = "0.3.0"
+source = "git+https://github.com/lapce/floem?rev=c5165bd168136b5886f2183f65d9dcd4b59a188e#c5165bd168136b5886f2183f65d9dcd4b59a188e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "floem_style"
 version = "0.3.0"
 source = "git+https://github.com/lapce/floem?rev=4258aee7fc4d16d70de45c58439748ae040e85d7#4258aee7fc4d16d70de45c58439748ae040e85d7"
@@ -3227,6 +3248,7 @@ dependencies = [
  "floem",
  "floem_mcp",
  "floem_rope",
+ "floem_store",
  "fs_extra",
  "globset",
  "im",

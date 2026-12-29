@@ -18,8 +18,8 @@ use git2::{
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
-        ChangedLines, FileDiff, Reference, ReferenceKind, Review, ReviewBase,
-        ReviewError, ReviewFile,
+        ChangedLines, FileDiff, PieceOfWork, Reference, ReferenceKind, Review,
+        ReviewBase, ReviewError, ReviewFile,
     },
 };
 use parking_lot::Mutex;
@@ -28,6 +28,7 @@ use crate::dispatch::{
     COMPARED_AT_MOST, WorkspaceRepository, git_message, index_entry,
     is_taken_as_unchanged,
 };
+use crate::piece_of_work::piece_of_work;
 
 /// The lines of a file with more bytes than this on a side are not counted.
 const LARGEST_COUNTED: i64 = 2_000_000;
@@ -46,14 +47,21 @@ pub struct Reviews {
 #[derive(Default, Clone)]
 struct Wanted {
     base: Option<ReviewBase>,
+    /// The files whose texts it is told of, from the root of the repository.
+    commented: Vec<String>,
     /// How often the app has asked. It is told at first, whatever it was told before.
     times: u64,
 }
 
+/// The files that have comments, each with the id of its text on disk.
+type Texts = Vec<(String, Option<String>)>;
+
 #[derive(Default)]
 struct Work {
     /// What the app was told last, for which time it had asked.
-    told: Option<(u64, Result<Review, ReviewError>)>,
+    told: Option<(u64, Result<Review, ReviewError>, Texts)>,
+    told_work: Option<(u64, Option<PieceOfWork>)>,
+    texts: HashMap<PathBuf, (Stamp, String)>,
     partings: Partings,
     seen: Seen,
     #[cfg(test)]
@@ -65,6 +73,11 @@ impl Reviews {
         let mut wanted = self.wanted.lock();
         wanted.base = base;
         wanted.times += 1;
+    }
+
+    /// Has the answers tell of the texts of `files` too.
+    pub fn tell_texts_of(&self, files: Vec<String>) {
+        self.wanted.lock().commented = files;
     }
 
     /// Tells the app of the review, if it wants one and it is another than it was told last.
@@ -82,8 +95,35 @@ impl Reviews {
         let Some(base) = wanted.base else {
             return;
         };
+        // What was told holds if the work cannot be read now.
+        let told_work = match piece_of_work(workspace, &base) {
+            Ok(piece) => Some((wanted.times, piece)),
+            Err(err) => {
+                tracing::error!("{err:?}");
+                work.told_work.clone()
+            }
+        };
+        if work.told_work != told_work {
+            let now = self.wanted.lock();
+            if now.times != wanted.times {
+                return;
+            }
+            if let Some((_, piece)) = &told_work {
+                core_rpc.notification(CoreNotification::PieceOfWork {
+                    work: piece.clone(),
+                    now: seconds_since_1970(),
+                });
+            }
+            drop(now);
+            work.told_work = told_work;
+        }
         let review = review(workspace, &base, &mut work);
-        let told = Some((wanted.times, review));
+        let root = match &work.told_work {
+            Some((_, Some(piece))) => piece.root.clone(),
+            _ => workspace.to_path_buf(),
+        };
+        let texts = texts_of(&root, wanted.commented, &mut work.texts);
+        let told = Some((wanted.times, review, texts));
         if work.told == told {
             return;
         }
@@ -92,15 +132,53 @@ impl Reviews {
         if now.times != wanted.times {
             return;
         }
-        if let Some((_, review)) = &told {
+        if let Some((_, review, texts)) = &told {
             core_rpc.notification(CoreNotification::Review {
                 base,
                 review: review.clone(),
+                texts: texts.clone(),
             });
         }
         drop(now);
         work.told = told;
     }
+}
+
+fn seconds_since_1970() -> i64 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs() as i64)
+}
+
+/// The id of the text of each file, which is read again only once it was written.
+fn texts_of(
+    root: &Path,
+    files: Vec<String>,
+    seen: &mut HashMap<PathBuf, (Stamp, String)>,
+) -> Texts {
+    let before = std::mem::take(seen);
+    let id_of = |path: &Path| {
+        let stamp = Stamp::of(path)?;
+        if let Some((known, id)) = before.get(path)
+            && *known == stamp
+        {
+            seen.insert(path.to_path_buf(), (stamp, id.clone()));
+            return Some(id.clone());
+        }
+        let id = Oid::hash_file(ObjectType::Blob, path).ok()?.to_string();
+        if !stamp.can_mislead() {
+            seen.insert(path.to_path_buf(), (stamp, id.clone()));
+        }
+        Some(id)
+    };
+    let mut id_of = id_of;
+    let with_id = |file: String| {
+        // Slashes stand for this machine's own.
+        let mut path = root.to_path_buf();
+        path.extend(file.split('/'));
+        let id = id_of(&path);
+        (file, id)
+    };
+    files.into_iter().map(with_id).collect()
 }
 
 fn review(
@@ -289,7 +367,7 @@ pub(crate) fn references(workspace: &Path) -> Result<Vec<Reference>> {
     Ok(all)
 }
 
-fn is_no_repository(err: &anyhow::Error) -> bool {
+pub(crate) fn is_no_repository(err: &anyhow::Error) -> bool {
     let git = err.downcast_ref::<git2::Error>();
     git.is_some_and(|err| err.code() == ErrorCode::NotFound)
 }
@@ -1204,18 +1282,15 @@ fn index_of_the_disk(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
-        fs,
-        path::Path,
-        process::{Command, Output},
-        sync::atomic::Ordering,
-        thread,
+        collections::BTreeMap, fs, path::Path, process::Output,
+        sync::atomic::Ordering, thread,
     };
 
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
             FileDiff, FileDiffKind, Review, ReviewBase, ReviewError, ReviewFile,
+            WorkName,
         },
     };
 
@@ -1223,7 +1298,10 @@ mod tests {
         COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work,
         references, review,
     };
-    use crate::dispatch::leave_out_settings_of_the_user;
+    use crate::{
+        dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
+        piece_of_work::tests::{assert_is_as_before, contents},
+    };
 
     struct Repo {
         folder: tempfile::TempDir,
@@ -1258,7 +1336,7 @@ mod tests {
         }
 
         fn run(&self, args: &[&str], index: Option<&Path>) -> Output {
-            let mut command = Command::new("git");
+            let mut command = git_without_upkeep();
             command
                 .args(args)
                 .current_dir(self.folder.path())
@@ -1391,13 +1469,13 @@ mod tests {
         /// what the first has found.
         #[track_caller]
         fn assert_is_gits(&mut self, base: &str, when: &str) -> Review {
-            let index = self.folder.path().join(".git/index");
-            let index = || fs::read(&index).ok();
+            let git = self.folder.path().join(".git");
             let status = self.git(&["status", "--porcelain"]);
-            let index_before = index();
             let mut last = None;
             for time in ["first", "again"] {
+                let before = contents(&git);
                 let review = self.against(base);
+                assert_is_as_before(&before, &git);
                 let commit = review.commit.clone().unwrap();
                 let bases = self.run(&["merge-base", "--all", "HEAD", base], None);
                 let bases = String::from_utf8(bases.stdout).unwrap();
@@ -1421,7 +1499,6 @@ mod tests {
                 }
                 last = Some(review);
             }
-            assert!(index() == index_before, "{when}: the index is written");
             last.unwrap()
         }
     }
@@ -2314,7 +2391,7 @@ mod tests {
     fn heard(core_rpc: &CoreRpcHandler) -> Vec<(ReviewBase, usize)> {
         let of = |rpc| match rpc {
             CoreRpc::Notification(rpc) => match *rpc {
-                CoreNotification::Review { base, review } => {
+                CoreNotification::Review { base, review, .. } => {
                     Some((base, review.unwrap().files.len()))
                 }
                 _ => None,
@@ -2348,6 +2425,114 @@ mod tests {
         let runs = reviews.work.lock().runs;
         assert_eq!(look(), []);
         assert_eq!(reviews.work.lock().runs, runs, "it has ended");
+    }
+
+    /// It is told before the comparison, which can fail.
+    #[test]
+    fn the_piece_of_work_is_told_before_any_answer() {
+        let repo = Repo::with(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        let look = || {
+            reviews.look(repo.folder.path(), &core_rpc);
+            let of = |rpc| match rpc {
+                CoreRpc::Notification(rpc) => match *rpc {
+                    CoreNotification::PieceOfWork { work, .. } => {
+                        Some(match work?.name {
+                            WorkName::Branch(name) => name,
+                            WorkName::Commit(id) => id,
+                        })
+                    }
+                    CoreNotification::Review { review, .. } => {
+                        Some(format!("answer, {}", review.is_ok()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            core_rpc.rx().try_iter().filter_map(of).collect::<Vec<_>>()
+        };
+        reviews.want(Some(ReviewBase::Named("gone".into())));
+        assert_eq!(look(), ["refs/heads/main", "answer, false"]);
+        assert!(look().is_empty());
+        repo.write("a.txt", "");
+        assert!(look().is_empty(), "it is the same work");
+        repo.git(&["switch", "-q", "-c", "other"]);
+        assert_eq!(look(), ["refs/heads/other"]);
+        reviews.want(Some(ReviewBase::Automatic));
+        assert_eq!(look(), ["refs/heads/other", "answer, true"]);
+        // Nothing is said of a work that cannot be read, and it is the same afterwards.
+        let head = repo.folder.path().join(".git/HEAD");
+        let text = fs::read(&head).unwrap();
+        fs::write(&head, "nothing git knows\n").unwrap();
+        assert!(look().iter().all(|told| told.starts_with("answer")));
+        fs::write(&head, text).unwrap();
+        assert!(look().iter().all(|told| told.starts_with("answer")));
+    }
+
+    #[test]
+    fn the_texts_of_files_with_comments_are_told_of() {
+        let repo = Repo::with(&["a.txt", "b.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        let look = || {
+            reviews.look(repo.folder.path(), &core_rpc);
+            let of = |rpc| match rpc {
+                CoreRpc::Notification(rpc) => match *rpc {
+                    CoreNotification::Review { texts, .. } => Some(texts),
+                    _ => None,
+                },
+                _ => None,
+            };
+            core_rpc.rx().try_iter().filter_map(of).last()
+        };
+        let id = |name: &str| Some(repo.git(&["hash-object", name]));
+        reviews.want(Some(ReviewBase::Automatic));
+        assert_eq!(look(), Some(vec![]));
+        let [a, b, gone] = ["a.txt", "b.txt", "gone.txt"].map(str::to_string);
+        repo.write("a.txt", "one\n");
+        assert_eq!(look(), Some(vec![]));
+        reviews.tell_texts_of(vec![a.clone(), b.clone(), gone.clone()]);
+        let told = look().unwrap();
+        assert_eq!(
+            told,
+            [
+                (a.clone(), id("a.txt")),
+                (b.clone(), id("b.txt")),
+                (gone.clone(), None)
+            ]
+        );
+        assert_eq!(look(), None);
+        // As many lines as before.
+        repo.write("a.txt", "two\n");
+        assert_eq!(look().unwrap()[0], (a, id("a.txt")));
+        // Back to what is committed, which is in no list.
+        repo.git(&["checkout", "-q", "a.txt"]);
+        assert_eq!(look().unwrap()[0].1, id("a.txt"));
+        repo.remove("b.txt");
+        assert_eq!(look().unwrap()[1], (b, None));
+    }
+
+    #[test]
+    fn the_files_with_comments_are_from_the_root_in_a_folder_of_the_repository_too()
+    {
+        let repo = Repo::with(&["a.txt", "in/b.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Reviews::default();
+        reviews.want(Some(ReviewBase::Automatic));
+        let files = ["a.txt", "in/b.txt"].map(str::to_string);
+        reviews.tell_texts_of(files.to_vec());
+        reviews.look(&repo.folder.path().join("in"), &core_rpc);
+        let told = core_rpc.rx().try_iter().find_map(|rpc| match rpc {
+            CoreRpc::Notification(rpc) => match *rpc {
+                CoreNotification::Review { texts, .. } => Some(texts),
+                _ => None,
+            },
+            _ => None,
+        });
+        let id = |name: &str| Some(repo.git(&["hash-object", name]));
+        let wanted = files.map(|name| (name.clone(), id(&name)));
+        assert_eq!(told.unwrap(), wanted);
     }
 
     #[test]
