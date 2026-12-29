@@ -170,7 +170,7 @@ pub fn the_list_tells_what_became_of_each_comment() {
     assert_eq!(note(&lapce), Some(Why::Copied(4)));
     let since = head(&lapce);
     let text = format!(
-        "Review comments on main, compared with Uncommitted changes ({since}).\n\
+        "Review comments on main, compared with the last commit ({since}).\n\
          Answer the questions, change the code where a comment asks for it, and name \
          the numbers in your reply.\n\n\
          3. a.txt (removed, line 20 in {since})\n\n   > a.txt 20\n\n   was fine\n\n\
@@ -278,6 +278,34 @@ fn menu(lapce: &mut Lapce) -> Vec<String> {
     with_first_tab(lapce, |tab| tab.common.focus.set(Focus::Workbench));
     lapce.settle();
     items
+}
+
+pub fn the_menu_counts_the_comments_as_they_come_and_go() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for line in [18, 20, 22] {
+        write(&mut lapce, Side::Right, line, &format!("on {line}"));
+    }
+    wait_for_numbers(&mut lapce);
+    assert_eq!(menu(&mut lapce), ["Copy 3 Comments"]);
+    focus_list(&mut lapce);
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+    assert_eq!(texts(&lapce), ["on 20", "on 22"]);
+    assert_eq!(menu(&mut lapce), ["Copy 2 Comments"]);
+
+    // One is deleted while the button says that it has copied.
+    send(&mut lapce, LapceWorkbenchCommand::CopyComments);
+    wait_for_button(&mut lapce, "Copied");
+    focus_list(&mut lapce);
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+    assert_eq!(texts(&lapce), ["on 22"]);
+    wait_a_moment(&mut lapce);
+    wait_for_button(&mut lapce, "Copy Again");
+    assert_eq!(menu(&mut lapce), ["Copy Again"]);
+    write(&mut lapce, Side::Right, 150, "on 150");
+    wait_for_button(&mut lapce, "Copy 1 New");
+    assert_eq!(menu(&mut lapce), ["Copy 1 New", "Copy All 2"]);
 }
 
 fn focus_list(lapce: &mut Lapce) {
@@ -595,6 +623,11 @@ pub fn the_text_names_files_from_the_root_of_the_repository() {
     std::fs::remove_file(root.join("in/b.txt")).unwrap();
     lapce.wait_for("the new name", |o| o.contains("moved.txt line 22"));
     lapce.wait_for("the old text", |o| o.contains("2, b.txt, b.txt line 18"));
+    // Written under the new name, on a line that has the old one.
+    show_as(&mut lapce, DiffView::SideBySide);
+    open_from_list(&mut lapce, "moved.txt");
+    write(&mut lapce, Side::Left, 150, "old");
+    wait_for_numbers(&mut lapce);
     set_clipboard(&lapce, "nothing");
     send(&mut lapce, LapceWorkbenchCommand::CopyComments);
     lapce.wait_until_app("the text", |lapce| clipboard(lapce) != "nothing");
@@ -617,6 +650,9 @@ pub fn the_text_names_files_from_the_root_of_the_repository() {
             "2. in/b.txt (removed, line 18 in {since})\n\n   > b 18\n\n   b.txt\n"
         ),
         "3. top.txt:150\n\n   > top new 150\n\n   top.txt".to_string(),
+        format!(
+            "5. in/a.txt (removed, line 150 in {since})\n\n   > a 150\n\n   old"
+        ),
     ] {
         assert!(copied.contains(&part), "{part}\nin\n{copied}");
     }
@@ -883,11 +919,12 @@ pub fn the_only_comment_is_deleted_and_brought_back_in_the_panel() {
         lapce.settle();
     }
     assert_eq!(texts(&lapce), [""; 0]);
-    for _ in 0..2 {
+    // The one that was deleted last comes first.
+    for back in [&["on 20"][..], &["on 18", "on 20"]] {
         lapce.press_key("u", &[]);
         lapce.settle();
+        assert_eq!(texts(&lapce), back);
     }
-    assert_eq!(texts(&lapce), ["on 18", "on 20"]);
 }
 
 /// They have no numbers then.

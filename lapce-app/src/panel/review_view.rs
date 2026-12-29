@@ -1049,21 +1049,23 @@ mod tests {
     /// By the width of the panel, "o" for the old name, "f" for the folder and "c" for the counts.
     #[test]
     fn a_row_gives_way_by_its_folder_its_old_name_and_its_counts() {
-        let parts = |panel: f64, old: Option<f64>, name: f64, counts: f64| {
-            let widths = RowWidths {
-                icon: 13.0,
-                old,
-                arrow: 10.0,
-                name,
-                folder: 90.0,
-                counts,
-                folder_cut: 8.0,
+        let parts =
+            |panel: f64, old: Option<f64>, name: f64, counts: f64, comments| {
+                let widths = RowWidths {
+                    icon: 13.0,
+                    old,
+                    arrow: 10.0,
+                    name,
+                    folder: 90.0,
+                    counts,
+                    folder_cut: 8.0,
+                };
+                let parts = RowParts::that_fit(&widths, comments, panel);
+                let shown =
+                    [('o', parts.old), ('f', parts.folder), ('c', parts.counts)];
+                let shown = shown.iter().filter(|(_, is_shown)| *is_shown);
+                shown.map(|(part, _)| *part).collect::<String>()
             };
-            let parts = RowParts::that_fit(&widths, 0.0, panel);
-            let shown = [('o', parts.old), ('f', parts.folder), ('c', parts.counts)];
-            let shown = shown.iter().filter(|(_, is_shown)| *is_shown);
-            shown.map(|(part, _)| *part).collect::<String>()
-        };
         // 58 go to the edges, the icon and the sign, 8 to the sides of the arrow.
         for (panel, old, name, counts, expected) in [
             (250.0, None, 100.0, 50.0, "fc"),
@@ -1083,7 +1085,10 @@ mod tests {
             (180.0, Some(60.0), 61.0, 50.0, "o"),
         ] {
             let told = format!("{panel}, {old:?}, {name}, {counts}");
-            assert_eq!(parts(panel, old, name, counts), expected, "{told}");
+            assert_eq!(parts(panel, old, name, counts, 0.0), expected, "{told}");
+            // The number of its comments takes from the room for the name.
+            let beside = parts(panel, old, name - 15.0, counts, 15.0);
+            assert_eq!(beside, expected, "{told}, with comments");
         }
     }
 }
