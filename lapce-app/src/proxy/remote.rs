@@ -9,6 +9,7 @@ use flate2::read::GzDecoder;
 use lapce_core::{
     directory::Directory,
     meta::{self, ReleaseType},
+    process::Start as _,
 };
 use lapce_rpc::{
     RpcMessage,
@@ -63,7 +64,7 @@ pub trait Remote: Sized {
             .arg("-n")
             .arg("$HOME")
             .stdout(Stdio::piped())
-            .output()?;
+            .start_for_output()?;
 
         Ok(String::from_utf8(cmd.stdout)?)
     }
@@ -120,7 +121,7 @@ pub fn start_remote(
     if !remote
         .command_builder()
         .args([&remote_proxy_file, "--version"])
-        .output()
+        .start_for_output()
         .map(|output| {
             if meta::RELEASE == ReleaseType::Debug {
                 String::from_utf8_lossy(&output.stdout).starts_with("Lapce-proxy")
@@ -151,14 +152,14 @@ pub fn start_remote(
             .arg("--proxy")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()?,
+            .start()?,
         _ => remote
             .command_builder()
             .arg(&remote_proxy_file)
             .arg("--proxy")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()?,
+            .start()?,
     };
     let stdin = child
         .stdin
@@ -281,7 +282,7 @@ fn download_remote(
                     "-directory",
                     remote_proxy_path,
                 ])
-                .output()?;
+                .start_for_output()?;
             debug!("{}", String::from_utf8_lossy(&cmd.stderr));
             debug!("{}", String::from_utf8_lossy(&cmd.stdout));
 
@@ -309,7 +310,7 @@ fn download_remote(
                     &version,
                     remote_proxy_path,
                 ])
-                .output()?;
+                .start_for_output()?;
 
             debug!("{}", String::from_utf8_lossy(&cmd.stderr));
             debug!("{}", String::from_utf8_lossy(&cmd.stdout));
@@ -323,13 +324,13 @@ fn download_remote(
             HostPlatform::Windows => remote
                 .command_builder()
                 .args(["dir", remote_proxy_file])
-                .status()?,
+                .start_for_status()?,
             _ => remote
                 .command_builder()
                 .arg("test")
                 .arg("-e")
                 .arg(remote_proxy_file)
-                .status()?,
+                .start_for_status()?,
         };
         if !cmd.success() {
             let proxy_filename = format!("lapce-proxy-{platform}-{architecture}");
@@ -366,14 +367,14 @@ fn download_remote(
                     .command_builder()
                     .arg("mkdir")
                     .arg(remote_proxy_path)
-                    .status()?,
+                    .start_for_status()?,
                 // Unix needs -p to do same
                 _ => remote
                     .command_builder()
                     .arg("mkdir")
                     .arg("-p")
                     .arg(remote_proxy_path)
-                    .status()?,
+                    .start_for_status()?,
             };
 
             remote.upload_file(&local_proxy_file, remote_proxy_file)?;
@@ -383,7 +384,7 @@ fn download_remote(
                     .arg("chmod")
                     .arg("+x")
                     .arg(remote_proxy_file)
-                    .status()?;
+                    .start_for_status()?;
             }
         }
     }
@@ -397,7 +398,10 @@ fn host_specification(
     use HostArchitecture::*;
     use HostPlatform::*;
 
-    let cmd = remote.command_builder().args(["uname", "-sm"]).output();
+    let cmd = remote
+        .command_builder()
+        .args(["uname", "-sm"])
+        .start_for_output();
 
     let spec = match cmd {
         Ok(cmd) => {
@@ -412,7 +416,7 @@ fn host_specification(
                     let cmd = remote
                         .command_builder()
                         .args(["cmd", "/c", "echo %OS% %PROCESSOR_ARCHITECTURE%"])
-                        .output();
+                        .start_for_output();
                     match cmd {
                         Ok(cmd) => {
                             let stdout =
@@ -426,7 +430,7 @@ fn host_specification(
                                     let cmd = remote
                                             .command_builder()
                                             .args(["echo", "\"${env:OS} ${env:PROCESSOR_ARCHITECTURE}\""])
-                                            .output();
+                                            .start_for_output();
                                     match cmd {
                                         Ok(cmd) => {
                                             let stdout =

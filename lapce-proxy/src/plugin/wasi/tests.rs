@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use lapce_core::process::Start as _;
 use lapce_rpc::{
     core::{CoreNotification, CoreRpc, CoreRpcHandler},
     plugin::VoltMetadata,
@@ -344,7 +345,7 @@ pub fn is_alone(test: &str) -> bool {
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .env(ALONE, "1")
-        .output()
+        .start_for_output()
         .unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let (told, errors) = (text(&output.stdout), text(&output.stderr));

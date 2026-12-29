@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use floem::{
     AnyView, IntoView,
@@ -27,7 +27,11 @@ pub struct TextField {
     common: Rc<CommonData>,
     is_multiline: bool,
     begins_at_end: bool,
+    selection: Option<LastSelection>,
 }
+
+/// The selection of a field that was taken away, for the one that goes on in its place.
+pub type LastSelection = Rc<RefCell<Option<Range<usize>>>>;
 
 impl TextField {
     /// A field of one line that shows and writes `text`, where the focus target `target` is.
@@ -59,6 +63,7 @@ impl TextField {
             common,
             is_multiline: false,
             begins_at_end: false,
+            selection: None,
         }
     }
 
@@ -71,6 +76,12 @@ impl TextField {
     /// Has the caret after the text that is there, and not before it.
     pub fn caret_at_end(mut self) -> Self {
         self.begins_at_end = true;
+        self
+    }
+
+    /// Goes on with the selection of the field before it, and leaves its own there at its end.
+    pub fn goes_on_with(mut self, selection: LastSelection) -> Self {
+        self.selection = Some(selection);
         self
     }
 }
@@ -94,8 +105,11 @@ impl IntoView for TextField {
             let handle = input.handle();
             (input.into_any(), handle, Role::TextInput)
         };
-        if self.begins_at_end {
-            handle.move_to_end();
+        let last = self.selection.unwrap_or_default();
+        match last.take() {
+            Some(selection) => handle.select(selection),
+            None if self.begins_at_end => handle.move_to_end(),
+            None => {}
         }
         let config = self.common.config;
         let common = self.common.clone();
@@ -117,7 +131,10 @@ impl IntoView for TextField {
         .on_event_cont(listener::FocusLost, move |_, _| {
             FocusedField::leave(keyboard_focus, id);
         })
-        .on_cleanup(move || FocusedField::leave(keyboard_focus, id))
+        .on_cleanup(move || {
+            FocusedField::leave(keyboard_focus, id);
+            last.replace(Some(handle.selection()));
+        })
         .context_menu(move || edit_menu(handle, &common))
         .style(move |s| {
             let config = config.get();

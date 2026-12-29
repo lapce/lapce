@@ -1457,6 +1457,7 @@ mod tests {
         sync::atomic::Ordering, thread,
     };
 
+    use lapce_core::process::Start as _;
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
@@ -1521,7 +1522,7 @@ mod tests {
             if let Some(index) = index {
                 command.env("GIT_INDEX_FILE", index);
             }
-            command.output().unwrap()
+            command.start_for_output().unwrap()
         }
 
         #[track_caller]

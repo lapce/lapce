@@ -86,7 +86,10 @@ use crate::{
     config::{LapceConfig, color::LapceColor},
     diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
     editor::{
-        EditorData, compute_screen_lines, diff_rows::Side, gutter::FoldingRanges,
+        EditorData, compute_screen_lines,
+        diff_rows::Side,
+        gutter::FoldingRanges,
+        location::{EditorLocation, EditorPosition, JumpsThen},
         unified::Both,
     },
     find::{Find, FindProgress, FindResult},
@@ -330,6 +333,7 @@ pub struct Doc {
     /// What was on disk when this text was read from it or last saved. `None` with a proxy that
     /// does not tell.
     pub text_from: Rc<RefCell<Option<DiskStamp>>>,
+    jumps_then: Rc<RefCell<JumpsThen>>,
     /// What a session kept of the text, till the file's text is here.
     pub kept: Rc<RefCell<Option<UnsavedText>>>,
     /// Whether the last autosave failed, which the user has been told.
@@ -431,6 +435,7 @@ impl Doc {
             is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            jumps_then: Default::default(),
             kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
@@ -497,6 +502,7 @@ impl Doc {
             is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            jumps_then: Default::default(),
             kept: Default::default(),
             autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
@@ -673,6 +679,7 @@ impl Doc {
             is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            jumps_then: Default::default(),
             kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
@@ -1072,6 +1079,7 @@ impl Doc {
                 self.update_find_result(delta);
                 if let DocContent::File { path, .. } = self.content.get_untracked() {
                     self.update_breakpoints(delta, &path, change.old_text);
+                    self.move_jumps(change, &path);
                     self.common.proxy.update(
                         path,
                         delta.clone(),
@@ -1132,6 +1140,40 @@ impl Doc {
                 });
             }
         }
+    }
+
+    /// Has the places in this file that Go Back and Go Forward lead to go along with its text, and
+    /// each stay as far below the top of its view. In a text that the file had they are where they
+    /// were in it.
+    fn move_jumps(&self, change: &Change, path: &Path) {
+        let lists = &self.common.jump_lists;
+        let is_here = |place: &EditorLocation| place.path == path;
+        let mut then = self.jumps_then.borrow_mut();
+        if !then.keep(change.before, change.delta.summary(), lists, is_here) {
+            return;
+        }
+        let after = change.delta.apply(change.before);
+        let stood = then.stood(&after);
+        let line_height = self
+            .common
+            .config
+            .with_untracked(|config| config.editor.line_height());
+        lists.change(is_here, |id, place| {
+            if let Some(stood) = stood.and_then(|stood| stood.get(&id)) {
+                (place.position, place.scroll_offset) = *stood;
+                return;
+            }
+            let Some(EditorPosition::Offset(offset)) = &mut place.position else {
+                return;
+            };
+            let old = offset_within(change.before, *offset);
+            *offset = change.new_offset(old, true);
+            if let Some(scroll) = &mut place.scroll_offset {
+                let line = change.before.line_of_offset(old) as f64;
+                let line_now = after.line_of_offset(*offset) as f64;
+                scroll.y += (line_now - line) * line_height as f64;
+            }
+        });
     }
 
     pub fn file_path(&self) -> Option<PathBuf> {

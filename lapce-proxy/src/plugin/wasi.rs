@@ -514,7 +514,12 @@ pub fn start_volt(
 
     #[cfg(target_os = "linux")]
     let volt_libc = {
-        match std::process::Command::new("ldd").arg("--version").output() {
+        use lapce_core::process::Start as _;
+
+        match std::process::Command::new("ldd")
+            .arg("--version")
+            .start_for_output()
+        {
             Ok(cmd) => {
                 if String::from_utf8_lossy(&cmd.stdout)
                     .to_lowercase()

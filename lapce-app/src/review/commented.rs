@@ -28,6 +28,7 @@ use crate::{
         diff_rows::Side,
         unified::Table,
     },
+    text_field::LastSelection,
 };
 
 /// The piece of work of a window tab and its comments, which editors ask for theirs.
@@ -83,6 +84,8 @@ pub struct OpenComment {
     comment: Comment,
     is_new: bool,
     comments: WorkComments,
+    /// Of its box, which is made anew as the file turns into its difference.
+    pub selection: LastSelection,
 }
 
 impl OpenComment {
@@ -226,6 +229,7 @@ impl CommentedWork {
             comment,
             is_new,
             comments,
+            selection: LastSelection::default(),
         }));
     }
 

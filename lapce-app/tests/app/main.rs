@@ -57,6 +57,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use lapce_core::process::Start as _;
+
 /// One test: a name, its body, and where it runs.
 pub struct Test {
     pub name: &'static str,
@@ -277,7 +279,7 @@ pub fn run_in_child_with(
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().expect("the test's process starts");
+    let mut child = command.start().expect("the test's process starts");
     let output = collect_output(&mut child);
     let started = Instant::now();
     let status = loop {
@@ -343,7 +345,7 @@ pub fn processes() -> Vec<(u32, u32)> {
     let ps = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid="])
         .stdout(Stdio::piped())
-        .spawn()
+        .start()
         .expect("ps runs");
     let ps_pid = ps.id();
     let listed = ps.wait_with_output().expect("ps runs");
