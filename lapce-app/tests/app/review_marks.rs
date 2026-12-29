@@ -15,7 +15,7 @@ use lapce_app::{
         unified::DiffView,
     },
     panel::kind::PanelKind,
-    review::{mark::Reviewed, reviewed::Whole},
+    review::{Step, mark::Reviewed, reviewed::Whole},
     window_tab::{Focus, WindowTabData},
 };
 
@@ -1248,15 +1248,27 @@ pub fn what_a_view_goes_past_was_not_in_sight() {
     assert_eq!(seat(&lapce).line, 150);
     assert!(was_seen(&lapce, 150));
     assert!(!was_seen(&lapce, 20));
+    // As one comes back from the first change of the file after it.
+    let mut lapce = reading(files(&["a.txt"], &[]));
+    show_as(&mut lapce, DiffView::FullFile);
+    open_and(&mut lapce, "a.txt", |tab| {
+        active_diff(tab).start_at(Step::Previous);
+    });
+    assert_eq!(seat(&lapce).line, 150);
+    assert!(was_seen(&lapce, 150) && !was_seen(&lapce, 20));
 }
 
 pub fn what_is_read_with_review_off_was_not_in_sight() {
     let alike = numbered("alike", 30);
     let high = format!("{alike}{}{alike}", numbered("high", 100));
+    let high = high.replacen("alike 0\n", "first\n", 1);
     let fixture = Fixture::new()
         .file("a.txt", &format!("{alike}{alike}"))
         .git("main", &[("a.txt", &high)]);
     let mut lapce = reading_a(fixture, DiffView::SideBySide);
+    // With a mark the changes are known while review is off.
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
     assert!(was_seen(&lapce, 31) && !was_seen(&lapce, 130));
     lapce.focus_editor();
     turn_off(&mut lapce);
@@ -1272,6 +1284,7 @@ pub fn what_is_read_with_review_off_was_not_in_sight() {
 
 pub fn what_a_tab_shows_behind_another_was_not_in_sight() {
     let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::FullFile);
+    assert!(was_seen(&lapce, 20));
     let id = read_first_tab(&lapce, |tab| active_diff(tab).id);
     go_to(&mut lapce, "b.txt", Some(1), true);
     wait_for_kind(&mut lapce, "b.txt", true);
@@ -1280,7 +1293,19 @@ pub fn what_a_tab_shows_behind_another_was_not_in_sight() {
         let diffs = tab.main_split.diff_editors;
         diffs.with_untracked(|diffs| diffs[&id].clone())
     };
-    with_first_tab(&mut lapce, move |tab| behind(tab).go_to_line(Right, 149));
+    // In the place of a line that was in sight.
+    let newer = text("a.txt", true).replace("a.txt new 20", "newer");
+    std::fs::write(path_of(&lapce, "a.txt"), &newer).unwrap();
+    lapce.wait_until_app("the new text", move |lapce| {
+        let newer = newer.clone();
+        read_first_tab(lapce, move |tab| {
+            let diff = behind(tab);
+            let is_compared = Effect::untrack(|| {
+                diff.marks().is_some_and(|marks| marks.is_known())
+            });
+            is_compared && diff.right.text().to_string() == newer
+        })
+    });
     lapce.settle();
     let is_seen = |line: usize| {
         read_first_tab(&lapce, move |tab| {
@@ -1289,7 +1314,7 @@ pub fn what_a_tab_shows_behind_another_was_not_in_sight() {
             marks.with_seen(|seen| seen.first_unseen(&lines)[1].is_none())
         })
     };
-    assert!(is_seen(20) && !is_seen(150));
+    assert!(!is_seen(20));
 }
 
 pub fn nothing_is_marked_by_a_key_with_review_off() {
