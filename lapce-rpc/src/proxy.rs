@@ -33,7 +33,7 @@ use crate::{
     plugin::{PluginId, VoltInfo, VoltMetadata},
     source_control::{FileDiff, OldText, Reference, ReviewBase},
     style::SemanticStyles,
-    terminal::{TermId, TerminalProfile},
+    terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
 };
 
 #[allow(clippy::large_enum_variant)]
@@ -117,6 +117,17 @@ pub enum ProxyRequest {
         version: String,
     },
     GitReferences {},
+    /// The program that a terminal's keys go to.
+    TerminalInFront {
+        term_id: TermId,
+    },
+    /// Pastes `text` for `program`, if that is still in front as it is written. A text that has a
+    /// control character is refused, so none ends a line.
+    TerminalPaste {
+        term_id: TermId,
+        program: TerminalProgram,
+        text: String,
+    },
     GetReferences {
         path: PathBuf,
         position: Position,
@@ -427,6 +438,12 @@ pub enum ProxyResponse {
     },
     GitReferences {
         references: Vec<Reference>,
+    },
+    TerminalInFront {
+        in_front: InFront,
+    },
+    TerminalPaste {
+        answer: PasteAnswer,
     },
     NewBufferResponse {
         content: String,
@@ -834,6 +851,29 @@ impl ProxyRpcHandler {
 
     pub fn terminal_close(&self, term_id: TermId) {
         self.notification(ProxyNotification::TerminalClose { term_id });
+    }
+
+    pub fn terminal_in_front(
+        &self,
+        term_id: TermId,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::TerminalInFront { term_id }, f);
+    }
+
+    pub fn terminal_paste(
+        &self,
+        term_id: TermId,
+        program: TerminalProgram,
+        text: String,
+        f: impl ProxyCallback + 'static,
+    ) {
+        let paste = ProxyRequest::TerminalPaste {
+            term_id,
+            program,
+            text,
+        };
+        self.request_async(paste, f);
     }
 
     pub fn terminal_resize(&self, term_id: TermId, width: usize, height: usize) {
