@@ -54,42 +54,20 @@ const DEFAULT_CODE_GLANCE_IGNORE_LIST: &[&str] = &["source_file"];
 macro_rules! comment_properties {
     () => {
         CommentProperties {
-            single_line_start: None,
-            single_line_end: None,
-
-            multi_line_start: None,
-            multi_line_end: None,
-            multi_line_prefix: None,
+            start: None,
+            end: None,
         }
     };
-    ($s:expr) => {
+    ($start:expr) => {
         CommentProperties {
-            single_line_start: Some($s),
-            single_line_end: None,
-
-            multi_line_start: None,
-            multi_line_end: None,
-            multi_line_prefix: None,
+            start: Some($start),
+            end: None,
         }
     };
-    ($s:expr, $e:expr) => {
+    ($start:expr, $end:expr) => {
         CommentProperties {
-            single_line_start: Some($s),
-            single_line_end: Some($e),
-
-            multi_line_start: None,
-            multi_line_end: None,
-            multi_line_prefix: None,
-        }
-    };
-    ($sl_s:expr, $sl_e:expr, $ml_s:expr, $ml_e:expr) => {
-        CommentProperties {
-            single_line_start: Some($sl_s),
-            single_line_end: Some($sl_e),
-
-            multi_line_start: Some($sl_s),
-            multi_line_end: None,
-            multi_line_prefix: Some($sl_e),
+            start: Some($start),
+            end: Some($end),
         }
     };
 }
@@ -188,6 +166,11 @@ impl Units {
     };
 }
 
+const BASH_UNITS: Units = Units {
+    functions: &["function_definition"],
+    ..Units::NONE
+};
+
 const JAVASCRIPT_UNITS: Units = Units {
     functions: &[
         "function_declaration",
@@ -211,6 +194,16 @@ const JAVASCRIPT_UNITS: Units = Units {
         "expression_statement",
         "assignment_expression",
     ],
+};
+
+const KOTLIN_UNITS: Units = Units {
+    functions: &["function_declaration", "secondary_constructor"],
+    types: &[
+        "class_declaration",
+        "object_declaration",
+        "companion_object",
+    ],
+    ..Units::NONE
 };
 
 const TYPESCRIPT_UNITS: Units = Units {
@@ -246,16 +239,10 @@ const TYPESCRIPT_UNITS: Units = Units {
 
 #[derive(Eq, PartialEq, Hash, Clone, Copy, Debug, PartialOrd, Ord, Default)]
 struct CommentProperties {
-    /// Single line comment token used when commenting out one line.
-    /// "#" for python, "//" for rust for example.
-    single_line_start: Option<&'static str>,
-    single_line_end: Option<&'static str>,
-
-    /// Multi line comment token used when commenting a selection of lines.
-    /// "#" for python, "//" for rust for example.
-    multi_line_start: Option<&'static str>,
-    multi_line_end: Option<&'static str>,
-    multi_line_prefix: Option<&'static str>,
+    /// What a comment begins with: "#" for python, "//" for rust.
+    start: Option<&'static str>,
+    /// What it ends with, in a language whose comments do not end with their line: "*/" for CSS.
+    end: Option<&'static str>,
 }
 
 /// NOTE: Keep the enum variants "fieldless" so they can cast to usize as array
@@ -563,7 +550,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -571,7 +558,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -579,7 +566,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -587,7 +574,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("<!--", "-->"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -597,10 +584,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         extensions: &["bash", "sh"],
         comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties {
-            units: Units {
-                functions: &["function_definition"],
-                ..Units::NONE
-            },
+            units: BASH_UNITS,
             ..TreeSitterProperties::DEFAULT
         },
     },
@@ -609,7 +593,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -617,7 +601,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -633,7 +617,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -641,7 +625,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("{{--", "--}}"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -737,7 +721,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["cs", "csx"],
-        comment: comment_properties!("#"),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
             grammar: Some("c-sharp"),
             grammar_fn: Some("c-sharp"),
@@ -790,7 +774,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -798,13 +782,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["d", "di", "dlang"],
-        comment: CommentProperties {
-            single_line_start: Some("//"),
-            single_line_end: None,
-            multi_line_start: Some("/+"),
-            multi_line_prefix: None,
-            multi_line_end: Some("+/"),
-        },
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -812,14 +790,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["dart"],
-        comment: CommentProperties {
-            single_line_start: Some("//"),
-            single_line_end: None,
-
-            multi_line_start: Some("/*"),
-            multi_line_prefix: None,
-            multi_line_end: Some("*/"),
-        },
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
             grammar: None,
             grammar_fn: None,
@@ -842,7 +813,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -866,7 +837,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -889,7 +860,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["elm"],
-        comment: comment_properties!("#"),
+        comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -905,7 +876,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &["fish"],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -913,7 +884,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -921,7 +892,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("\\"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -929,7 +900,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("!"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -937,7 +908,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -945,7 +916,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties {
             query: Some("git-attributes"),
             ..TreeSitterProperties::DEFAULT
@@ -956,7 +927,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("git-commit"),
     },
     SyntaxProperties {
@@ -964,7 +935,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[".gitconfig", ".git/config"],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("git-config"),
     },
     SyntaxProperties {
@@ -972,7 +943,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("git-rebase"),
     },
     SyntaxProperties {
@@ -980,7 +951,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -988,7 +959,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["hbs"],
-        comment: comment_properties!("{{!", "!}}"),
+        comment: comment_properties!("{{!--", "--}}"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1011,7 +982,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1048,7 +1019,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1056,7 +1027,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("{{/*", "*/}}"),
         tree_sitter: TreeSitterProperties::named("gotmpl"),
     },
     SyntaxProperties {
@@ -1064,7 +1035,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1072,7 +1043,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1080,7 +1051,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1120,7 +1091,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1136,7 +1107,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1215,7 +1186,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1223,7 +1194,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1246,13 +1217,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["julia", "jl"],
-        comment: CommentProperties {
-            single_line_start: Some("#"),
-            single_line_end: None,
-            multi_line_start: Some("#="),
-            multi_line_prefix: None,
-            multi_line_end: Some("=#"),
-        },
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1260,7 +1225,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &["justfile", "Justfile", ".justfile", ".Justfile"],
         extensions: &["just"],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1268,7 +1233,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1276,24 +1241,9 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["kt"],
-        comment: CommentProperties {
-            single_line_start: Some("//"),
-            single_line_end: None,
-
-            multi_line_start: Some("/*"),
-            multi_line_prefix: None,
-            multi_line_end: Some("*/"),
-        },
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
-            units: Units {
-                functions: &["function_declaration", "secondary_constructor"],
-                types: &[
-                    "class_declaration",
-                    "object_declaration",
-                    "companion_object",
-                ],
-                ..Units::NONE
-            },
+            units: KOTLIN_UNITS,
             ..TreeSitterProperties::DEFAULT
         },
     },
@@ -1302,15 +1252,11 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["kts"],
-        comment: CommentProperties {
-            single_line_start: Some("//"),
-            single_line_end: None,
-
-            multi_line_start: Some("/*"),
-            multi_line_prefix: None,
-            multi_line_end: Some("*/"),
+        comment: comment_properties!("//"),
+        tree_sitter: TreeSitterProperties {
+            units: KOTLIN_UNITS,
+            ..TreeSitterProperties::named("kotlin")
         },
-        tree_sitter: TreeSitterProperties::named("kotlin"),
     },
     SyntaxProperties {
         id: LapceLanguage::Latex,
@@ -1325,7 +1271,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("/*", "*/"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1333,7 +1279,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1341,7 +1287,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::named("llvm-mir"),
     },
     SyntaxProperties {
@@ -1377,7 +1323,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1385,7 +1331,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["md"],
-        comment: comment_properties!(),
+        comment: comment_properties!("<!--", "-->"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1409,7 +1355,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1417,7 +1363,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!(";"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1425,14 +1371,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["nix"],
-        comment: CommentProperties {
-            single_line_start: Some("#"),
-            single_line_end: None,
-
-            multi_line_start: Some("/*"),
-            multi_line_prefix: None,
-            multi_line_end: Some("*/"),
-        },
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1440,7 +1379,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::named("nu"),
     },
     SyntaxProperties {
@@ -1448,14 +1387,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["ml"],
-        comment: CommentProperties {
-            single_line_start: Some("(*"),
-            single_line_end: Some("*)"),
-
-            multi_line_start: Some("(*"),
-            multi_line_prefix: Some("*"),
-            multi_line_end: Some("*)"),
-        },
+        comment: comment_properties!("(*", "*)"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1463,7 +1395,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(2),
         files: &[],
         extensions: &["mli"],
-        comment: comment_properties!("(*"),
+        comment: comment_properties!("(*", "*)"),
         tree_sitter: TreeSitterProperties::named("ocaml-interface"),
     },
     SyntaxProperties {
@@ -1471,7 +1403,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1479,7 +1411,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1487,7 +1419,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1556,7 +1488,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1564,13 +1496,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["ps1", "psm1", "psd1", "ps1xml"],
-        comment: CommentProperties {
-            single_line_start: Some("#"),
-            single_line_end: None,
-            multi_line_start: Some("<#"),
-            multi_line_end: Some("#>"),
-            multi_line_prefix: None,
-        },
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1641,7 +1567,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1657,7 +1583,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1665,7 +1591,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1733,7 +1659,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
             units: Units {
                 functions: &["function_definition"],
@@ -1771,14 +1697,17 @@ const LANGUAGES: &[SyntaxProperties] = &[
         files: &[],
         extensions: &["sh"],
         comment: comment_properties!("#"),
-        tree_sitter: TreeSitterProperties::named("bash"),
+        tree_sitter: TreeSitterProperties {
+            units: BASH_UNITS,
+            ..TreeSitterProperties::named("bash")
+        },
     },
     SyntaxProperties {
         id: LapceLanguage::Smithy,
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1794,7 +1723,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1818,7 +1747,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1845,7 +1774,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &["sv", "svh"],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties {
             grammar: Some("verilog"),
             grammar_fn: Some("verilog"),
@@ -1858,7 +1787,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &["tcl"],
-        comment: comment_properties!(),
+        comment: comment_properties!("#"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1904,7 +1833,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &[],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1912,7 +1841,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &["v", "vh"],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1920,7 +1849,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::tab(),
         files: &[],
         extensions: &["vhd", "vhdl"],
-        comment: comment_properties!(),
+        comment: comment_properties!("--"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1936,7 +1865,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["wasm"],
-        comment: comment_properties!(),
+        comment: comment_properties!(";;"),
         tree_sitter: TreeSitterProperties::named("wat"),
     },
     SyntaxProperties {
@@ -1952,7 +1881,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["wit"],
-        comment: comment_properties!(),
+        comment: comment_properties!("//"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -1960,7 +1889,7 @@ const LANGUAGES: &[SyntaxProperties] = &[
         indent: Indent::space(4),
         files: &[],
         extensions: &["xml", "csproj"],
-        comment: comment_properties!("//"),
+        comment: comment_properties!("<!--", "-->"),
         tree_sitter: TreeSitterProperties::DEFAULT,
     },
     SyntaxProperties {
@@ -2070,10 +1999,12 @@ impl LapceLanguage {
     }
 
     pub fn comment_token(&self) -> &'static str {
-        self.properties()
-            .comment
-            .single_line_start
-            .unwrap_or_default()
+        self.properties().comment.start.unwrap_or_default()
+    }
+
+    /// What ends a comment that begins with [`Self::comment_token`], where its line does not.
+    pub fn comment_end(&self) -> Option<&'static str> {
+        self.properties().comment.end
     }
 
     pub fn indent_unit(&self) -> &str {
@@ -2413,6 +2344,30 @@ mod tests {
     }
 
     #[test]
+    fn languages_of_one_grammar_have_the_same_units() {
+        let mut by_grammar = std::collections::HashMap::new();
+        for of in LANGUAGES {
+            let units = of.tree_sitter.units;
+            let known = by_grammar.entry(of.id.grammar_name());
+            let (first, known) = *known.or_insert((of.id, units));
+            assert_eq!(units, known, "{} and {first}", of.id);
+        }
+    }
+
+    #[test]
+    fn a_comment_that_goes_on_past_its_line_has_an_end() {
+        let goes_on = ["/*", "<!--", "(*", "{"];
+        for language in LANGUAGES.iter().map(|it| it.id) {
+            let start = language.comment_token();
+            assert_eq!(
+                goes_on.iter().any(|it| start.starts_with(it)),
+                language.comment_end().is_some(),
+                "{language:?}: {start}"
+            );
+        }
+    }
+
+    #[test]
     fn test_fish_grammar_from_path() {
         let language = LapceLanguage::from_path(&PathBuf::from("config.fish"));
         assert_eq!(language, LapceLanguage::Fish);
@@ -2469,6 +2424,44 @@ mod tests {
         ] {
             assert_eq!(LapceLanguage::from_path(Path::new(filename)), language);
         }
+    }
+
+    /// The Finder offers Lapce for the files that Info.plist names.
+    #[test]
+    fn the_finder_knows_the_files_of_every_language() {
+        // The last is a bundle with a driver for a file system.
+        const NO_TEXT: &[&str] = &["pyc", "pyd", "wasm", "fs"];
+        // macOS, or Xcode, says that these are text, for which Lapce is offered. If they were
+        // named, it would come before TextEdit, that is the default for some of them.
+        const KNOWN_AS_TEXT: &[&str] = &[
+            "bash", "c", "c++", "cc", "cpp", "csh", "css", "cxx", "diff", "h",
+            "h++", "hh", "hpp", "htm", "html", "hxx", "java", "js", "json", "log",
+            "md", "mjs", "patch", "php", "proto", "py", "r", "rb", "sh", "swift",
+            "txt", "xml", "yaml", "yml",
+        ];
+        let plist = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../extra/macos/Lapce.app/Contents/Info.plist");
+        let plist = std::fs::read_to_string(plist).unwrap();
+        let (_, named) = plist
+            .split_once("<key>CFBundleTypeExtensions</key>")
+            .unwrap();
+        let (named, _) = named.split_once("</array>").unwrap();
+        let named: Vec<_> = named
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("<string>"))
+            .filter_map(|line| line.strip_suffix("</string>"))
+            .collect();
+
+        let mut known: Vec<_> = LANGUAGES
+            .iter()
+            .flat_map(|language| language.extensions)
+            .copied()
+            .filter(|extension| !NO_TEXT.contains(extension))
+            .filter(|extension| !KNOWN_AS_TEXT.contains(extension))
+            .collect();
+        known.sort_unstable();
+        known.dedup();
+        assert_eq!(named, known);
     }
 
     #[test]

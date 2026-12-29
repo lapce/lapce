@@ -8,6 +8,7 @@ use floem::{
     },
     window::WindowId,
 };
+use lapce_rpc::file::PathObject;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     id::WindowTabId,
     keypress::EventRef,
     listener::Listener,
-    review::all_comments::AllComments,
+    review::{all_comments::AllComments, all_marks::AllMarks},
     typing::Typing,
     update::ReleaseInfo,
     window_tab::WindowTabData,
@@ -65,6 +66,8 @@ pub struct WindowCommonData {
     pub extra_plugin_paths: Arc<Vec<PathBuf>>,
     /// One for all windows.
     pub comments: AllComments,
+    /// One for all windows.
+    pub marks: AllMarks,
 }
 
 /// `WindowData` is the application model for a top-level window.
@@ -121,6 +124,7 @@ impl WindowData {
         extra_plugin_paths: Arc<Vec<PathBuf>>,
         app_command: Listener<AppCommand>,
         comments: AllComments,
+        marks: AllMarks,
     ) -> Self {
         let cx = Scope::new();
         let config =
@@ -163,6 +167,7 @@ impl WindowData {
             last_focused: Rc::default(),
             extra_plugin_paths,
             comments,
+            marks,
         });
 
         for w in info.tabs.workspaces {
@@ -451,6 +456,36 @@ impl WindowData {
         let window_tabs = self.window_tabs.get();
         let active = self.active.get().min(window_tabs.len().saturating_sub(1));
         window_tabs.get(active)?.1.focus_state_target()
+    }
+
+    /// Opens each folder as a tab, and each file in the tab of the given folder that it is in, or
+    /// else in the one that is in front now.
+    pub fn open_paths(&self, paths: &[PathObject]) {
+        let Some(front) = self.active_window_tab() else {
+            return;
+        };
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.iter().partition(|path| path.is_dir);
+        let tabs: Vec<_> = folders
+            .into_iter()
+            .filter_map(|folder| {
+                let workspace = LapceWorkspace {
+                    kind: front.workspace.kind.clone(),
+                    path: Some(folder.path.clone()),
+                    last_open: 0,
+                };
+                self.run_window_command(WindowCommand::NewWorkspaceTab {
+                    workspace,
+                    end: false,
+                });
+                Some((&folder.path, self.active_window_tab()?))
+            })
+            .collect();
+        for file in files {
+            let tab = tabs.iter().find(|(path, _)| file.path.starts_with(path));
+            let tab = tab.map_or(&front, |(_, tab)| tab);
+            tab.open_paths(std::slice::from_ref(file));
+        }
     }
 
     pub fn active_window_tab(&self) -> Option<Rc<WindowTabData>> {

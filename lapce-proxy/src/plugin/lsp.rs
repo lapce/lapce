@@ -1,7 +1,7 @@
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     process::{self, Child, Command, Stdio},
     sync::Arc,
@@ -172,6 +172,28 @@ impl PluginServerHandler for LspClient {
     }
 }
 
+/// Lets everyone run the file at `path` who can read it. By the program `chmod` this could take for
+/// ever: on macOS another thread can start a child that takes the pipes of `chmod` with it, and
+/// they end only with that one.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = path.metadata()?.permissions();
+    let mode = permissions.mode();
+    let executable = mode | (mode & 0o444) >> 2;
+    if executable == mode {
+        return Ok(());
+    }
+    permissions.set_mode(executable);
+    std::fs::set_permissions(path, permissions)
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 impl LspClient {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -193,12 +215,7 @@ impl LspClient {
                 let path = server_uri
                     .to_file_path()
                     .map_err(|_| anyhow!("not a path of this computer"))?;
-                #[cfg(unix)]
-                if let Err(err) = std::process::Command::new("chmod")
-                    .arg("+x")
-                    .arg(&path)
-                    .output()
-                {
+                if let Err(err) = make_executable(&path) {
                     tracing::error!("{:?}", err);
                 }
                 path.to_str()
@@ -589,5 +606,27 @@ pub fn get_change_for_sync_kind(
         }
         TextDocumentSyncKind::INCREMENTAL => Some(vec![content_change.clone()]),
         _ => None,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use super::make_executable;
+
+    #[test]
+    fn a_server_can_be_run_by_all_who_can_read_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = folder.path().join("server");
+        fs::write(&server, "").unwrap();
+        for (before, after) in [(0o644, 0o755), (0o600, 0o700), (0o755, 0o755)] {
+            fs::set_permissions(&server, fs::Permissions::from_mode(before))
+                .unwrap();
+            make_executable(&server).unwrap();
+            let mode = server.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, after, "{before:o}");
+        }
+        assert!(make_executable(&folder.path().join("none")).is_err());
     }
 }

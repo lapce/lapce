@@ -24,6 +24,8 @@
 - Lapce runs on floem 0.3
 - Cmd+Q quits Lapce on macOS, from wherever the focus is while a window is open
 - The menu bar on macOS has New Window, Open Folder and Quit while no window is open
+- Files and folders open in the Lapce that runs from the Finder on macOS, from "Open With", from the Dock's icon and by `open -a`. It said that it can't open them ([#578](https://github.com/lapce/lapce/issues/578))
+- A local file that is opened from outside goes to a window with a local folder, or to a new one, and not to one that shows a folder over SSH
 - Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
 - Escape closes a question, as Cancel does
 - A window without a folder keeps its unsaved text, untitled files too, for the next such window: over a restart, and where a folder is opened in it. The text was lost
@@ -108,6 +110,7 @@
 - Fix Source Control not following a change of `.git/info/exclude` when a folder inside the repository is open
 - Fix incorrect syntax property lookup for Fish, Fluent, Forth, Fortran and F#
 - C# files, Kotlin build scripts (`.kts`), OCaml interfaces (`.mli`) and `.gitconfig` have their syntax highlighting. So do Nushell, Go templates, Git's commit messages, rebase lists and attributes, LLVM MIR and WebAssembly text where the language is picked by hand
+- Toggle Line Comment puts the end of the comment too where the language needs one, as in HTML, CSS, Handlebars, Jinja and OCaml. It wrote the start alone, and the rest of the file was a comment. In C#, Elm and XML it wrote another language's sign, and in some fifty languages, as Scala, F#, Makefiles, Markdown, Verilog and VHDL, it did nothing
 - Fix Run and Debug opening `run.toml` in place of its list, and a restarted run using its old configuration, while `run.toml` is still loading
 - Fix a preview going to the place of the file shown before it
 - Fix a file that is open going back to the place it had when it was last closed, when it is opened again from the explorer or the palette
@@ -160,6 +163,8 @@
 - Fix a word typed before its language server was ready having no completion: the server is asked once it is there
 - Ctrl+Space, or Cmd+I on macOS and Ctrl+I elsewhere, asks for completions at the caret, also where no word is. The keys were bound and did nothing
 - Fix what waits for a language server going on for ever when the server dies, and the errors that a plugin reported itself staying after it has stopped
+- Fix a language server that now and then did not start on macOS, without a word, where a terminal or another server started at the same moment. The file had no completion, errors or hover till that one ended
+- Fix a plugin that waited for ever for its language server, where that had started before the plugin itself was taken in
 - Fix a file open in two splits losing the caret of one of them on a restart
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
 - The strip of tabs is scrolled to the tab of a file that opens, and to the tab in front after a restart. With more tabs than fit it stayed where it was
