@@ -401,6 +401,11 @@ pub enum ProxyNotification {
     ListWork {
         bases: Option<Vec<(WorkId, ReviewBase)>>,
     },
+    /// Whether to look seldom at what nothing is heard of, while the list is only seen behind
+    /// another app.
+    LookSeldom {
+        is_seldom: bool,
+    },
     LspCancel {
         id: i32,
     },
@@ -803,6 +808,10 @@ impl ProxyRpcHandler {
 
     pub fn list_work(&self, bases: Option<Vec<(WorkId, ReviewBase)>>) {
         self.notification(ProxyNotification::ListWork { bases });
+    }
+
+    pub fn look_seldom(&self, is_seldom: bool) {
+        self.notification(ProxyNotification::LookSeldom { is_seldom });
     }
 
     pub fn review(&self, base: Option<ReviewBase>) {

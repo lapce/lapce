@@ -1359,6 +1359,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_order_stands_still_under_the_pointer_and_with_the_keys", branches_panel::the_order_stands_still_under_the_pointer_and_with_the_keys),
     Test::headless_only("a_worktree_opens_in_a_tab_or_comes_to_the_front", branches_panel::a_worktree_opens_in_a_tab_or_comes_to_the_front),
     Test::headless_only("a_double_click_opens_a_worktree_and_nothing_in_it", branches_panel::a_double_click_opens_a_worktree_and_nothing_in_it),
+    Test::headless_only("a_double_click_that_brings_another_window_opens_nothing_in_it", branches_panel::a_double_click_that_brings_another_window_opens_nothing_in_it),
     Test::headless_only("enter_presses_a_button_after_a_double_click", branches_panel::enter_presses_a_button_after_a_double_click),
     Test::headless_only("the_menu_of_a_worktree_opens_it_here_or_in_a_window", branches_panel::the_menu_of_a_worktree_opens_it_here_or_in_a_window),
     Test::headless_only("a_worktree_that_has_gone_is_told_of", branches_panel::a_worktree_that_has_gone_is_told_of),

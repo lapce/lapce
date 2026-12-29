@@ -1,7 +1,11 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use floem::{
-    View,
+    View, ViewId,
     event::{EventCallbackConfig, EventCx, EventPropagation, Phases, listener},
     kurbo::Vec2,
     reactive::SignalGet,
@@ -55,20 +59,30 @@ pub fn goes_on_with_clicks(
 /// Whether a click has done what it is to do, so that the later presses of a double click right
 /// after it are for nothing that it brought under the pointer.
 #[derive(Clone, Default)]
-pub struct DoneClick(Rc<Cell<bool>>);
+pub struct DoneClick(Rc<Cell<Option<(ViewId, Instant)>>>);
+
+/// The longest time from a click to the next of a double click, as floem has it.
+const CLICK_INTERVAL: Duration = Duration::from_millis(500);
 
 impl DoneClick {
-    /// Says so of the click that is at work now.
-    pub fn is_done(&self) {
-        self.0.set(true);
+    /// Says so of the click that is at work now in the window of `view`.
+    pub fn is_done(&self, view: ViewId) {
+        self.0.set(Some((view.root(), view.now())));
     }
 
-    /// Whether a press, the one of `count` in a row, is of such a click.
-    pub fn has_also(&self, count: u8) -> bool {
-        if count < 2 {
-            self.0.set(false);
+    /// Whether a press in the window of `view`, the one of `count` in a row there, is of such a
+    /// click.
+    pub fn has_also(&self, view: ViewId, count: u8) -> bool {
+        let Some((window, time)) = self.0.get() else {
+            return false;
+        };
+        // Each window counts for itself, and the click can have brought this one to the front.
+        let goes_on = count > 1
+            || window != view.root() && window.now() < time + CLICK_INTERVAL;
+        if !goes_on {
+            self.0.set(None);
         }
-        self.0.get()
+        goes_on
     }
 }
 

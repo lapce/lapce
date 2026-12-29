@@ -37,6 +37,9 @@ use crate::{
 /// The shortest pause between two looks at worktrees that nothing is heard of.
 const PAUSE: Duration = Duration::from_secs(2);
 
+/// The same while the app is behind another.
+const SELDOM: Duration = Duration::from_secs(5);
+
 /// How many times as long as a look took the pause after it is.
 const PAUSE_BY_LOOK: u32 = 10;
 
@@ -55,6 +58,8 @@ const COMPARED_FOR_RENAMES: usize = 200;
 enum News {
     /// The app asks with the bases that a person chose, or asks no more.
     Want(Option<Vec<(WorkId, ReviewBase)>>),
+    /// The app wants looks seldom, or as often as before.
+    Seldom(bool),
     Git,
 }
 
@@ -89,8 +94,16 @@ impl TellsAllWork {
 
     /// Something in the workspace's repository or its files is another.
     pub fn has_news(&self) {
+        self.send(News::Git);
+    }
+
+    pub fn look_seldom(&self, is_seldom: bool) {
+        self.send(News::Seldom(is_seldom));
+    }
+
+    fn send(&self, news: News) {
         if let Some(sender) = &*self.thread.lock()
-            && let Err(err) = sender.send(News::Git)
+            && let Err(err) = sender.send(news)
         {
             tracing::error!("{err:?}");
         }
@@ -100,6 +113,7 @@ impl TellsAllWork {
 fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
     let mut is_asked = false;
     let mut is_left = false;
+    let mut rest = PAUSE;
     let mut next_look = Instant::now();
     let mut told_at = Instant::now();
     loop {
@@ -124,17 +138,24 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
             }
         };
         let mut answers = false;
-        let all: Vec<_> = first.into_iter().chain(news.try_iter()).collect();
-        let is_news = !all.is_empty();
-        for news in all {
+        let mut is_news = false;
+        for news in first.into_iter().chain(news.try_iter()) {
             match news {
                 News::Want(bases) => {
+                    is_news = true;
                     is_asked = bases.is_some();
                     answers = is_asked;
                     looker.bases = bases.into_iter().flatten().collect();
                     looker.has_news = true;
                 }
-                News::Git => looker.has_news = true,
+                News::Seldom(is_seldom) => {
+                    rest = if is_seldom { SELDOM } else { PAUSE };
+                    next_look = next_look.min(Instant::now() + rest);
+                }
+                News::Git => {
+                    is_news = true;
+                    looker.has_news = true;
+                }
             }
         }
         if !is_asked {
@@ -166,7 +187,7 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
         };
         if has_looked {
             let pause = begun.elapsed() * PAUSE_BY_LOOK;
-            next_look = Instant::now() + pause.max(PAUSE);
+            next_look = Instant::now() + pause.max(rest);
         }
         if has_looked || !is_left || told_at.elapsed() >= TOGETHER {
             looker.tell_changes(core_rpc);
@@ -1866,6 +1887,7 @@ fn count_lines(
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::Cell,
         collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
@@ -1888,7 +1910,8 @@ mod tests {
     };
 
     use super::{
-        Done, Looker, News, TellsAllWork, run, seconds_since_1970, unbounded,
+        Done, FAILS_FOR, Looker, News, TellsAllWork, run, seconds_since_1970,
+        unbounded,
     };
     use crate::{
         piece_of_work::tests::{Repo, assert_is_as_before, contents},
@@ -3352,6 +3375,103 @@ mod tests {
         assert!(heard.is_err(), "it is told once");
         fs::write(&config, &as_it_was).unwrap();
         wait_for(&core_rpc, "all again", is_told);
+    }
+
+    /// The errors that were told since this was asked last.
+    fn errors(core_rpc: &CoreRpcHandler) -> Vec<ReviewError> {
+        let heard = core_rpc.rx().try_iter().filter_map(|heard| match heard {
+            CoreRpc::Notification(heard) => match *heard {
+                CoreNotification::AllWork { all: Err(err), .. } => Some(err),
+                _ => None,
+            },
+            _ => None,
+        });
+        heard.collect()
+    }
+
+    #[test]
+    fn a_look_that_succeeds_ends_the_time_that_git_fails_for() {
+        let mut repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let mut looker = Looker::new(&repo.root);
+        looker.look_at_branches().unwrap();
+        let config = repo.root.join(".git/config");
+        let as_it_was = fs::read(&config).unwrap();
+        let fail = |looker: &mut Looker, is_asked: bool, for_long: bool| {
+            fs::write(&config, "[no config").unwrap();
+            let err = looker.look_at_branches().unwrap_err();
+            fs::write(&config, &as_it_was).unwrap();
+            looker.tell_error(&err, is_asked, &core_rpc);
+            if for_long {
+                looker.failing_since = Instant::now().checked_sub(FAILS_FOR);
+            }
+            errors(&core_rpc).len()
+        };
+        assert_eq!(fail(&mut looker, false, true), 0);
+        looker.look_at_branches().unwrap();
+        assert_eq!(fail(&mut looker, false, true), 0, "nothing was another");
+        repo.git("branch another");
+        looker.look_at_branches().unwrap();
+        assert_eq!(fail(&mut looker, false, true), 0, "a branch was new");
+        assert_eq!(fail(&mut looker, false, false), 1);
+        assert_eq!(fail(&mut looker, false, false), 0, "it is told once");
+        assert_eq!(fail(&mut looker, true, false), 1, "each question has one");
+        assert_eq!(fail(&mut looker, true, false), 1, "each question has one");
+    }
+
+    #[test]
+    fn only_a_folder_without_a_repository_is_told_as_that() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let mut looker = Looker::new(&repo.root);
+        looker.look_at_branches().unwrap();
+        // As of a branch that is deleted between its name and its commit.
+        let code = git2::ErrorCode::NotFound;
+        let gone = git2::Error::new(code, git2::ErrorClass::Reference, "gone");
+        looker.tell_error(&gone.into(), true, &core_rpc);
+        let heard = errors(&core_rpc);
+        assert!(matches!(heard[..], [ReviewError::Git(_)]), "{heard:?}");
+
+        fs::rename(repo.root.join(".git"), repo.root.with_file_name("away"))
+            .unwrap();
+        let err = looker.look_at_branches().unwrap_err();
+        looker.failing_since = None;
+        looker.tell_error(&err, false, &core_rpc);
+        assert_eq!(errors(&core_rpc), [ReviewError::NoRepository], "at once");
+    }
+
+    #[test]
+    fn a_worktree_is_looked_at_less_often_behind_another_app() {
+        let mut repo = Repo::with_stack();
+        repo.git("worktree add -q ../work -b work main");
+        let folder = repo.root.with_file_name("work");
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        wait_for(&core_rpc, "all", |heard| changes(heard, "low").is_some());
+        let lines = Cell::new(0);
+        let told_after = || {
+            lines.set(lines.get() + 1);
+            fs::write(folder.join("new"), "line\n".repeat(lines.get())).unwrap();
+            let begun = Instant::now();
+            wait_for(&core_rpc, "the file", |heard| {
+                changes(heard, "work").is_some_and(|work| {
+                    work.lines.is_some_and(|told| told.added == lines.get())
+                })
+            });
+            begun.elapsed()
+        };
+        told_after();
+        tells.look_seldom(true);
+        told_after();
+        for _ in 0..2 {
+            let after = told_after();
+            assert!(after >= Duration::from_secs(4), "{after:?}");
+        }
+        tells.look_seldom(false);
+        told_after();
+        let after = told_after();
+        assert!(after < Duration::from_secs(4), "{after:?}");
     }
 
     #[test]

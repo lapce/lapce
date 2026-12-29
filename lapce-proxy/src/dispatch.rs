@@ -414,6 +414,7 @@ impl ProxyHandler for Dispatcher {
                 }
                 None => {}
             },
+            LookSeldom { is_seldom } => self.all_work.look_seldom(is_seldom),
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_init(workspace) {
