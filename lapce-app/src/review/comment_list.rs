@@ -8,7 +8,9 @@ use floem::{
     event::{EventPropagation, listener},
     menu::Menu,
     peniko::Color,
-    reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+    },
     style::{CursorStyle, Style},
     taffy::Overflow,
     ui_events::keyboard::{Key, Modifiers, NamedKey},
@@ -211,28 +213,30 @@ impl ListOf {
             })
     }
 
-    /// How many have a text that was not copied. It is told of another number alone.
-    fn new_ones(&self) -> Memo<usize> {
+    /// How many there are, and how many of them have a text that was not copied. Counted with each
+    /// call: a memo that nobody follows is not told that a comment has gone, and keeps its number.
+    fn counts(&self) -> impl Fn() -> (usize, usize) + Clone + use<> {
         let listed = self.listed.clone();
-        Memo::new(move |_| {
+        move || {
             let ids = listed
                 .listed()
                 .with(|all| all.iter().map(|of| of.id.clone()).collect::<Vec<_>>());
-            ids.iter().filter(|id| listed.is_new(id)).count()
-        })
+            let new = ids.iter().filter(|id| listed.is_new(id)).count();
+            (ids.len(), new)
+        }
     }
 
     fn button(&self) -> impl View + use<> {
         let config = self.common.config;
-        let (all, new) = (self.all(), self.new_ones());
+        let counts = self.counts();
         let review = self.review.clone();
         let word = Memo::new(move |_| {
             if review.has_just_copied() {
                 return "Copied".to_string();
             }
-            match new.get() {
-                0 => "Copy Again".to_string(),
-                new if new < all.get() => format!("Copy {new} New"),
+            match counts() {
+                (_, 0) => "Copy Again".to_string(),
+                (all, new) if new < all => format!("Copy {new} New"),
                 _ => "Copy".to_string(),
             }
         });
@@ -255,11 +259,11 @@ impl ListOf {
 
     fn more(&self) -> impl View + use<> {
         let config = self.common.config;
-        let (all, new) = (self.all(), self.new_ones());
+        let counts = self.counts();
         let commands: Listener<LapceWorkbenchCommand> =
             self.common.workbench_command;
         let menu = move || {
-            let (all, new) = (all.get_untracked(), new.get_untracked());
+            let (all, new) = Effect::untrack(&counts);
             let send = move |command: LapceWorkbenchCommand| {
                 move || commands.send(command.clone())
             };

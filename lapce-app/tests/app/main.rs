@@ -29,6 +29,7 @@ mod line_errors;
 mod marks;
 mod no_folder;
 mod quit;
+mod restarting;
 mod review;
 mod review_comments;
 mod review_files;
@@ -42,6 +43,7 @@ mod tests;
 mod typed_shortcut;
 mod unified;
 mod unsaved_diff;
+mod updating;
 mod wrapped;
 
 use std::{

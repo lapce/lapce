@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod locale;
+
 use std::{
     borrow::Cow,
     collections::VecDeque,
@@ -71,17 +74,18 @@ impl Terminal {
     ) -> Result<Terminal> {
         let poll = polling::Poller::new()?.into();
 
-        let options = Options {
+        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+        let mut options = Options {
             shell: Terminal::program(&profile),
             working_directory: Terminal::workdir(&profile),
             hold: false,
             env: profile.environment.unwrap_or_default(),
         };
 
-        setup_env();
-
         #[cfg(target_os = "macos")]
-        set_locale_environment();
+        locale::add_to(&mut options.env);
+
+        setup_env();
 
         let size = WindowSize {
             num_lines: height as u16,
@@ -396,16 +400,6 @@ impl State {
     #[inline]
     fn set_current(&mut self, new: Option<Writing>) {
         self.writing = new;
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn set_locale_environment() {
-    let locale = locale_config::Locale::global_default()
-        .to_string()
-        .replace('-', "_");
-    unsafe {
-        std::env::set_var("LC_ALL", locale + ".UTF-8");
     }
 }
 

@@ -22,7 +22,7 @@ use lapce_rpc::{
 use crate::main_split::dispose_after_update;
 
 use super::{
-    ReviewData, Texts,
+    ReviewData, Texts, UNCOMMITTED,
     all_comments::WorkComments,
     base_name,
     comment::{About, CommentSide},
@@ -466,7 +466,11 @@ impl ListedComments {
             base: self.review.review.with_untracked(|answer| {
                 let review = answer.as_ref()?.as_ref().ok()?;
                 let commit = review.commit.as_deref().map(short_commit);
-                Some((base_name(&review.base), commit.map(str::to_string)))
+                let name = match review.base.as_str() {
+                    UNCOMMITTED => "the last commit".to_string(),
+                    name => base_name(name),
+                };
+                Some((name, commit.map(str::to_string)))
             }),
         };
         let comments = commented.comments.get_untracked();

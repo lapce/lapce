@@ -1,7 +1,6 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashSet},
-    env,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -36,7 +35,6 @@ use lapce_core::{
     command::{EditCommand, FocusCommand},
     cursor::CursorAffinity,
     directory::Directory,
-    meta,
     mode::{Mode, Modes},
     register::{Clipboard, Register},
 };
@@ -278,7 +276,6 @@ pub struct WindowTabData {
     pub status_height: RwSignal<f64>,
     pub proxy: ProxyData,
     pub set_config: WriteSignal<Arc<LapceConfig>>,
-    pub update_in_progress: RwSignal<bool>,
     pub progresses: RwSignal<IndexMap<ProgressToken, WorkProgress>>,
     pub messages: RwSignal<Vec<WindowMessage>>,
     pub common: Rc<CommonData>,
@@ -734,7 +731,6 @@ impl WindowTabData {
             status_height,
             proxy,
             set_config,
-            update_in_progress: cx.create_rw_signal(false),
             progresses: cx.create_rw_signal(IndexMap::new()),
             messages: cx.create_rw_signal(Vec::new()),
             common,
@@ -1620,44 +1616,8 @@ impl WindowTabData {
 
             // ==== Updating ====
             RestartToUpdate => {
-                if let Some(release) = self
-                    .common
-                    .window_common
-                    .latest_release
-                    .get_untracked()
-                    .as_ref()
-                {
-                    let release = release.clone();
-                    let update_in_progress = self.update_in_progress;
-                    if release.version != *meta::VERSION {
-                        if let Ok(process_path) = env::current_exe() {
-                            update_in_progress.set(true);
-                            let send = self.common.scope.create_sender(move |_started| {
-                                    update_in_progress.set(false);
-                                },
-                            );
-                            std::thread::Builder::new().name("RestartToUpdate".to_owned()).spawn(move || {
-                                let do_update = || -> anyhow::Result<()> {
-                                    let src =
-                                        crate::update::download_release(&release)?;
-
-                                    let path =
-                                        crate::update::extract(&src, &process_path)?;
-
-                                    crate::update::restart(&path)?;
-
-                                    Ok(())
-                                };
-
-                                if let Err(err) = do_update() {
-                                    error!("Failed to update: {err}");
-                                }
-
-                                send(false);
-                            }).unwrap();
-                        }
-                    }
-                }
+                let window_command = self.common.window_common.window_command;
+                window_command.send(WindowCommand::RestartToUpdate);
             }
 
             // ==== Movement ====
@@ -3615,6 +3575,8 @@ impl WindowTabData {
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
         self.alert_data.enter_answers.set(false);
+        self.alert_data.is_leaving.set(false);
+        self.alert_data.on_cancel.set(None);
         self.alert_data.active.set(true);
     }
 
@@ -3766,7 +3728,7 @@ impl WindowTabData {
         );
     }
 
-    fn show_message(&self, title: &str, message: &ShowMessageParams) {
+    pub fn show_message(&self, title: &str, message: &ShowMessageParams) {
         self.messages.update(|messages| {
             messages.push(WindowMessage {
                 id: WindowMessageId::next(),
