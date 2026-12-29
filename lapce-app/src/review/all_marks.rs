@@ -1,0 +1,620 @@
+//! The marks of all windows of a Lapce, and what a person does to them.
+
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
+};
+
+use floem::reactive::SignalWith;
+use floem_rope::Rope;
+use lapce_rpc::source_control::WorkBefore;
+use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
+
+use super::{
+    all_kept::{AllKept, WorkKept},
+    comment::now,
+    kept_folder::{Kept, Texts},
+    mark::{FileMarks, Given, Lines, MarkedTexts, Shown, ShownText, joined},
+};
+
+pub type AllMarks = AllKept<FileMarks>;
+
+pub type WorkMarks = WorkKept<FileMarks>;
+
+/// What is done to the marks of a file.
+#[derive(Clone, Debug)]
+pub enum Act {
+    Mark(Shown, [Lines; 2]),
+    TakeOff(Shown, [Lines; 2]),
+    TakeBack(Given),
+}
+
+/// Something that a person did to the marks of a file. That is what is written, and not what came
+/// of it, as another Lapce can have written other marks.
+#[derive(Clone, Debug)]
+pub struct MarkChange {
+    /// The name that the file has now.
+    pub file: String,
+    /// The one that its marks go by, if that is another.
+    pub was: Option<String>,
+    pub act: Act,
+    /// In milliseconds since 1970.
+    at: i64,
+}
+
+impl MarkChange {
+    pub fn new(file: String, was: Option<String>, act: Act) -> Self {
+        let was = was.filter(|was| *was != file);
+        let at = now();
+        Self { file, was, act, at }
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &ShownText> {
+        let shown = match &self.act {
+            Act::Mark(shown, _) | Act::TakeOff(shown, _) => Some(&shown.texts),
+            Act::TakeBack(_) => None,
+        };
+        shown.into_iter().flatten().flatten()
+    }
+
+    /// The name that its marks go by among `all`.
+    fn key(&self, has: impl Fn(&str) -> bool) -> &str {
+        let was = self.was.as_deref();
+        was.filter(|was| has(was)).unwrap_or(&self.file)
+    }
+
+    /// The marks after it, what it has marked, and whether it has changed any.
+    fn on(
+        &self,
+        before: Option<&FileMarks>,
+        text: &dyn Fn(&str) -> Option<Rope>,
+    ) -> (FileMarks, Given, bool) {
+        let new = || FileMarks::new(self.file.clone());
+        let mut marks = before.cloned().unwrap_or_else(new);
+        marks.path.clone_from(&self.file);
+        let texts: MarkedTexts = marks
+            .texts()
+            .filter_map(|id| Some((id.to_string(), text(id)?)))
+            .collect();
+        let mut given = Given::default();
+        let has_changed = match &self.act {
+            Act::Mark(shown, lines) => {
+                given = marks.mark(shown, lines, self.at, &texts);
+                !given.is_empty()
+            }
+            Act::TakeOff(shown, lines) => {
+                marks.take_off(&shown.texts, lines, self.at, &texts)
+            }
+            Act::TakeBack(given) => marks.take_back(given, self.at, &texts),
+        };
+        (marks, given, has_changed)
+    }
+}
+
+/// Has `after` take the place of the marks at `key`. Nothing stays there but that it was changed.
+fn put(all: &mut BTreeMap<String, FileMarks>, key: &str, after: FileMarks) {
+    if key != after.path
+        && let Some(before) = all.get_mut(key)
+    {
+        *before = FileMarks {
+            path: key.to_string(),
+            changed: after.changed,
+            ..Default::default()
+        };
+    }
+    all.insert(after.path.clone(), after);
+}
+
+fn by_path(all: Vec<FileMarks>) -> BTreeMap<String, FileMarks> {
+    all.into_iter().map(|of| (of.path.clone(), of)).collect()
+}
+
+fn has_any(all: &BTreeMap<String, FileMarks>, key: &str) -> bool {
+    all.get(key).is_some_and(FileMarks::has_any)
+}
+
+/// What a window has beside the marks that it shows.
+#[derive(Default)]
+pub struct BesideMarks {
+    unwritten: Vec<MarkChange>,
+    /// Texts that may not be on the disk yet.
+    texts: HashMap<String, Rope>,
+}
+
+impl Kept for FileMarks {
+    const NAME: &'static str = "marks";
+    const VERSION: u32 = 1;
+    const TEXTS: &'static str = "marked-texts";
+    const IS_READ_WITH_TEXTS: bool = false;
+    // One for each file that is marked is too many to wait for.
+    const HAS_SAFE_TEXTS: bool = false;
+
+    type Beside = BesideMarks;
+    type Change = Vec<MarkChange>;
+
+    fn to_write(_: &[Self], beside: &mut BesideMarks) -> Vec<MarkChange> {
+        std::mem::take(&mut beside.unwritten)
+    }
+
+    fn both(mut before: Vec<MarkChange>, after: Vec<MarkChange>) -> Vec<MarkChange> {
+        before.extend(after);
+        before
+    }
+
+    fn texts_with(changes: &Vec<MarkChange>) -> HashMap<&str, Cow<'_, str>> {
+        let texts = changes.iter().flat_map(MarkChange::texts);
+        let texts = texts.filter_map(|of| {
+            let text = of.text.as_ref()?.to_string();
+            Some((of.id.as_str(), Cow::Owned(text)))
+        });
+        texts.collect()
+    }
+
+    fn changed(
+        on_disk: Vec<Self>,
+        changes: &Vec<MarkChange>,
+        text: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Vec<Self> {
+        let texts = changes.iter().flat_map(MarkChange::texts);
+        let texts: HashMap<&str, &Rope> = texts
+            .filter_map(|of| Some((of.id.as_str(), of.text.as_ref()?)))
+            .collect();
+        let text = |id: &str| {
+            let known = texts.get(id).map(|text| (*text).clone());
+            known.or_else(|| text(id).map(Rope::from))
+        };
+        let mut all = by_path(on_disk);
+        // Each file is changed once in a run, so that all of a run can be worked out at once.
+        let mut rest = changes.as_slice();
+        while !rest.is_empty() {
+            let mut names = HashSet::new();
+            let run = rest.iter().take_while(|change| {
+                let was = change.was.as_deref();
+                names.insert(change.file.as_str())
+                    && was.is_none_or(|was| names.insert(was))
+            });
+            let run = run.count();
+            let (now, later) = rest.split_at(run.max(1));
+            rest = later;
+            let after: Vec<_> = now
+                .par_iter()
+                .filter_map(|change| {
+                    let key = change.key(|key| has_any(&all, key));
+                    let (after, _, has_changed) = change.on(all.get(key), &text);
+                    has_changed.then_some((key, after))
+                })
+                .collect();
+            for (key, after) in after {
+                put(&mut all, key, after);
+            }
+        }
+        all.into_values().collect()
+    }
+
+    fn taken_in(
+        ours: Vec<Self>,
+        on_disk: Vec<Self>,
+        has_changed: bool,
+        beside: &mut BesideMarks,
+        _: Texts,
+    ) -> Vec<Self> {
+        // An answer to the later change is still to come, and has this one.
+        if has_changed {
+            return ours;
+        }
+        beside.texts.clear();
+        on_disk
+    }
+
+    fn joined(all: Vec<Self>, others: &[Self]) -> Vec<Self> {
+        joined(all, others)
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        self.texts()
+    }
+
+    fn was_there(&self, _: &WorkBefore) -> bool {
+        // They hold only where the lines are the same, so it does no harm.
+        true
+    }
+
+    fn is_gone(&self) -> bool {
+        !self.has_any()
+    }
+
+    fn goes_along(&mut self) -> bool {
+        false
+    }
+
+    fn give_numbers(_: &mut [Self], _: Option<u32>) -> Option<u32> {
+        None
+    }
+}
+
+/// What came of an act: the lines that got a mark, by the names of the files.
+pub type AllGiven = Vec<(String, Given)>;
+
+/// A change with what it marks, the name that the marks go by, and those before and after. None after
+/// it if it changes none.
+type Found = (
+    MarkChange,
+    Given,
+    String,
+    Option<FileMarks>,
+    Option<FileMarks>,
+);
+
+type Done = Box<dyn FnOnce(AllGiven)>;
+
+impl WorkMarks {
+    /// Does all of `changes` for all windows, and on the disk within a second. `done` hears of it
+    /// once the windows show it. Before the marks are read there is nothing to do it to.
+    pub fn act(
+        &self,
+        changes: Vec<MarkChange>,
+        done: impl FnOnce(AllGiven) + 'static,
+    ) {
+        if self.all().with_untracked(Option::is_none) {
+            return done(Vec::new());
+        }
+        {
+            let beside = &mut self.beside.borrow_mut();
+            let texts = changes.iter().flat_map(MarkChange::texts);
+            let texts = texts
+                .filter_map(|of| Some((of.id.clone(), of.text.as_ref()?.clone())));
+            beside.texts.extend(texts);
+            beside.unwritten.extend(changes.iter().cloned());
+        }
+        self.has_changed();
+        let changes = changes.into_iter().map(|of| (of, Given::default()));
+        self.show(changes.collect(), Vec::new(), Box::new(done));
+    }
+
+    /// Works out what comes of `changes`, each with what it was found to mark before.
+    fn show(
+        &self,
+        changes: Vec<(MarkChange, Given)>,
+        mut shown: AllGiven,
+        done: Done,
+    ) {
+        let all = self.all().with_untracked(|all| {
+            by_path(all.as_ref().map_or_else(Vec::new, Clone::clone))
+        });
+        let with_before = changes.into_iter().map(|(change, given)| {
+            let key = change.key(|key| has_any(&all, key)).to_string();
+            let before = all.get(&key).cloned();
+            (change, given, key, before)
+        });
+        let with_before: Vec<_> = with_before.collect();
+        let text = self.text();
+        let work = self.clone();
+        let send = self.scope().create_sender(move |found: Vec<Found>| {
+            let mut all = work.all().with_untracked(|all| {
+                by_path(all.as_ref().map_or_else(Vec::new, Clone::clone))
+            });
+            let mut again = Vec::new();
+            for (change, given, key, before, after) in found {
+                let is_there = after.as_ref() == all.get(&change.file);
+                if !is_there && before.as_ref() != all.get(&key) {
+                    again.push((change, given));
+                    continue;
+                }
+                if let Some(after) = after.filter(|_| !is_there) {
+                    put(&mut all, &key, after);
+                }
+                shown.push((change.file, given));
+            }
+            work.all().patch(Some(all.into_values().collect()));
+            match again.is_empty() {
+                true => done(shown),
+                false => work.show(again, shown, done),
+            }
+        });
+        rayon::spawn(move || {
+            let found = with_before.into_par_iter();
+            let found = found.map(|(change, given, key, before)| {
+                let (after, now, has_changed) = change.on(before.as_ref(), &text);
+                // The disk can have told of it already, and then it marks nothing any more.
+                let given = if now.is_empty() { given } else { now };
+                (change, given, key, before, has_changed.then_some(after))
+            });
+            send(found.collect());
+        });
+    }
+
+    /// Reads the texts that marks were made on, on any thread.
+    pub(super) fn text(
+        &self,
+    ) -> impl Fn(&str) -> Option<Rope> + Send + Sync + use<> {
+        let texts = self.beside.borrow().texts.clone();
+        let (folder, work) = (self.folder().clone(), self.work().clone());
+        move |id| {
+            let known = texts.get(id).cloned();
+            known.or_else(|| folder.text(&work, id).map(Rope::from))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path, thread, time::Instant};
+
+    use lapce_rpc::source_control::WorkName;
+
+    use super::*;
+    use crate::review::{
+        kept_folder::KeptFolder,
+        mark::{NEW, Reviewed, ids},
+    };
+
+    fn folder_in(folder: &Path) -> KeptFolder<FileMarks> {
+        KeptFolder::new(folder, "Local", Path::new("/r/.git"))
+    }
+
+    fn branch(name: &str) -> WorkName {
+        WorkName::Branch(format!("refs/heads/{name}"))
+    }
+
+    fn shown(texts: [&str; 2]) -> Shown {
+        Shown {
+            base: "main".into(),
+            base_path: Some("a.txt".into()),
+            texts: texts.map(|text| Some(ShownText::of(text.into()))),
+        }
+    }
+
+    fn mark(file: &str, texts: [&str; 2], lines: [Lines; 2]) -> MarkChange {
+        MarkChange::new(file.into(), None, Act::Mark(shown(texts), lines))
+    }
+
+    fn all() -> [Lines; 2] {
+        [Lines::all(), Lines::all()]
+    }
+
+    fn new_lines(lines: std::ops::Range<usize>) -> [Lines; 2] {
+        [Lines::default(), lines.into()]
+    }
+
+    fn numbered(word: &str, lines: usize) -> String {
+        (0..lines).map(|n| format!("{word} {n}\n")).collect()
+    }
+
+    /// How many new lines of a file are marked, by what the disk has.
+    fn marked(
+        folder: &KeptFolder<FileMarks>,
+        work: &WorkName,
+        file: &str,
+        texts: [&str; 2],
+    ) -> usize {
+        let all = folder.open(work, &[]).unwrap().0;
+        let Some(marks) = all.iter().find(|of| of.path == file) else {
+            return 0;
+        };
+        let text = |id: &str| folder.text(work, id).map(Rope::from);
+        let known = marks.texts().map(|id| Some((id.to_string(), text(id)?)));
+        let known = known.flatten().collect();
+        marks.judge(&shown(texts).texts, &known).marked[NEW].len()
+    }
+
+    #[test]
+    fn two_lapces_that_mark_one_file_lose_nothing() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let texts = ["", &*numbered("a", 40)];
+        folder
+            .join(&work, &vec![mark("a.txt", texts, new_lines(0..10))])
+            .unwrap();
+        // The other one has never heard of these.
+        folder
+            .join(&work, &vec![mark("a.txt", texts, new_lines(20..21))])
+            .unwrap();
+        assert_eq!(marked(&folder, &work, "a.txt", texts), 11);
+        // One of them has an older text.
+        let later = numbered("a", 40).replace("a 5\n", "b 5\n");
+        let later = ["", &*later];
+        folder
+            .join(&work, &vec![mark("a.txt", later, new_lines(5..6))])
+            .unwrap();
+        folder
+            .join(&work, &vec![mark("a.txt", texts, new_lines(30..31))])
+            .unwrap();
+        assert_eq!(marked(&folder, &work, "a.txt", later), 11);
+        thread::scope(|scope| {
+            for n in 0..8 {
+                let (folder, work, texts) = (&folder, &work, &texts);
+                scope.spawn(move || {
+                    for m in 0..5 {
+                        let line = n * 5 + m;
+                        let lines = new_lines(line..line + 1);
+                        let change = vec![mark("b.txt", *texts, lines)];
+                        folder.join(work, &change).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(marked(&folder, &work, "b.txt", texts), 40);
+    }
+
+    #[test]
+    fn what_was_marked_by_turns_is_written_at_once() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let texts = ["", &*numbered("a", 9)];
+        let off = Act::TakeOff(shown(texts), new_lines(2..4));
+        let changes = vec![
+            mark("a.txt", texts, all()),
+            mark("b.txt", texts, all()),
+            MarkChange::new("a.txt".into(), None, off),
+            // It is renamed, and one more is marked again.
+            MarkChange::new(
+                "c.txt".into(),
+                Some("a.txt".into()),
+                Act::Mark(shown(texts), new_lines(3..4)),
+            ),
+        ];
+        folder.join(&work, &changes).unwrap();
+        let of = |file: &str| marked(&folder, &work, file, texts);
+        assert_eq!([of("a.txt"), of("b.txt"), of("c.txt")], [0, 9, 8]);
+    }
+
+    #[test]
+    fn an_older_and_a_newer_lapce_mark_side_by_side() {
+        let disk = tempfile::tempdir().unwrap();
+        let work = branch("work");
+        let old = folder_in(disk.path());
+        let new = folder_in(disk.path()).of_version(FileMarks::VERSION + 1);
+        let texts = ["", &*numbered("a", 9)];
+        let others = ["", &*numbered("b", 9)];
+        old.join(&work, &vec![mark("a.txt", texts, new_lines(0..2))])
+            .unwrap();
+        new.join(&work, &vec![mark("b.txt", others, new_lines(0..3))])
+            .unwrap();
+        assert_eq!(marked(&new, &work, "a.txt", texts), 2);
+        old.join(&work, &vec![mark("a.txt", texts, new_lines(4..5))])
+            .unwrap();
+        assert_eq!(marked(&old, &work, "b.txt", others), 0);
+        // Neither takes away a text of the other.
+        assert_eq!(marked(&new, &work, "a.txt", texts), 3);
+        assert_eq!(marked(&new, &work, "b.txt", others), 3);
+        // The older one does not learn that they are off, and does not bring them back.
+        let off = Act::TakeOff(shown(texts), all());
+        new.join(&work, &vec![MarkChange::new("a.txt".into(), None, off)])
+            .unwrap();
+        assert_eq!(marked(&new, &work, "a.txt", texts), 0);
+    }
+
+    #[test]
+    fn each_new_branch_gets_all_marks_of_the_one_it_came_from() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let [main, first, second] = ["main", "first", "second"].map(branch);
+        let texts = ["", &*numbered("a", 9)];
+        folder
+            .join(&main, &vec![mark("a.txt", texts, all())])
+            .unwrap();
+        let before = WorkBefore {
+            name: main.clone(),
+            // They were made later than it went on.
+            until: 0,
+            is_of_base: true,
+        };
+        for work in [first, second] {
+            folder.open(&work, std::slice::from_ref(&before)).unwrap();
+            assert_eq!(marked(&folder, &work, "a.txt", texts), 9);
+        }
+    }
+
+    #[test]
+    fn a_text_that_was_lost_with_the_power_has_no_marks() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let texts = ["", &*numbered("a", 9)];
+        let change = vec![mark("a.txt", texts, all())];
+        folder.join(&work, &change).unwrap();
+        let now = ["", &*format!("{}more\n", texts[1])];
+        assert_eq!(marked(&folder, &work, "a.txt", now), 9);
+        let text = fs::read_dir(folder.texts_folder(&work)).unwrap().next();
+        let text = text.unwrap().unwrap().path();
+        let length = fs::metadata(&text).unwrap().len() as usize;
+        for lost in [Vec::new(), vec![0; length]] {
+            fs::write(&text, lost).unwrap();
+            let id = text.file_name().unwrap().to_str().unwrap();
+            assert_eq!(folder.text(&work, id), None);
+            assert_eq!(marked(&folder, &work, "a.txt", now), 0);
+            // Then it is written again.
+            folder.join(&work, &change).unwrap();
+            assert_eq!(marked(&folder, &work, "a.txt", now), 9);
+        }
+    }
+
+    fn many(files: usize) -> Vec<[String; 2]> {
+        let text = |n: usize, word: &str| {
+            let line = |line: usize| match line % 10 {
+                0 => format!("    {word} {n} {line} is one that has changed;\n"),
+                _ => format!("    line {n} {line} stays as it was before;\n"),
+            };
+            (0..500).map(line).collect()
+        };
+        (0..files)
+            .map(|n| ["old", "new"].map(|of| text(n, of)))
+            .collect()
+    }
+
+    /// A start knows them without a text: there is none any more.
+    #[test]
+    fn many_files_that_are_marked_need_no_text_at_a_start() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let files = many(320);
+        let texts = |n: usize| files[n].each_ref().map(String::as_str);
+        let changes = (0..files.len())
+            .map(|n| mark(&n.to_string(), texts(n), all()))
+            .collect();
+        folder.join(&work, &changes).unwrap();
+        fs::remove_dir_all(folder.texts_folder(&work)).unwrap();
+        let (marks, read) = folder.open(&work, &[]).unwrap();
+        assert_eq!((marks.len(), read.len()), (320, 0));
+        for of in marks {
+            let texts = shown(texts(of.path.parse().unwrap())).texts;
+            assert_eq!(of.seen(&ids(&texts)), Some(Reviewed::All));
+        }
+    }
+
+    /// Prints them for a person who asks.
+    #[test]
+    #[ignore = "it measures alone"]
+    fn times_of_320_files() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let files = many(320);
+        let time = |what: &str, begun: Instant| {
+            println!("{what}: {:?}", begun.elapsed());
+        };
+        let change = |texts: &dyn Fn(usize) -> [String; 2]| -> Vec<_> {
+            let of = |n: usize| {
+                let texts = texts(n);
+                mark(&n.to_string(), texts.each_ref().map(String::as_str), all())
+            };
+            (0..files.len()).map(of).collect()
+        };
+        let changes = change(&|n| files[n].clone());
+        let begun = Instant::now();
+        let on = |change: &MarkChange| change.on(None, &|_| None).0;
+        let shown: Vec<_> = changes.par_iter().map(on).collect();
+        time("worked out to be shown", begun);
+        assert_eq!(shown.len(), 320);
+        let begun = Instant::now();
+        folder.join(&work, &changes).unwrap();
+        time("all marked, on the disk", begun);
+        let begun = Instant::now();
+        let one = vec![changes[0].clone()];
+        folder.join(&work, &one).unwrap();
+        time("one more mark, on the disk", begun);
+        let begun = Instant::now();
+        let marks = folder.open(&work, &[]).unwrap().0;
+        time("a start", begun);
+        // The base has gone on, and with it both texts of each file.
+        let rebased =
+            |n: usize| files[n].each_ref().map(|text| format!("above {n}\n{text}"));
+        let begun = Instant::now();
+        let judged = marks.par_iter().filter(|of| {
+            let texts = rebased(of.path.parse().unwrap());
+            let texts = self::shown(texts.each_ref().map(String::as_str)).texts;
+            let known = of.texts();
+            let known = known
+                .map(|id| (id.to_string(), folder.text(&work, id).unwrap().into()));
+            of.judge(&texts, &known.collect()).reviewed == Reviewed::All
+        });
+        assert_eq!(judged.count(), 320);
+        time("judged after a rebase", begun);
+        let begun = Instant::now();
+        folder.join(&work, &change(&rebased)).unwrap();
+        time("all looked at again after it, on the disk", begun);
+    }
+}
