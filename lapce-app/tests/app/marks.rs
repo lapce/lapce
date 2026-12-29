@@ -1,13 +1,17 @@
 //! What is reviewed of the files of Review, before any view shows it.
 
-use std::{cell::RefCell, path::PathBuf};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+};
 
 use floem::reactive::{Effect, SignalGet, SignalWith};
 use floem_rope::Rope;
 use lapce_app::{
+    db::LapceDb,
     review::{
-        all_marks::AllGiven,
-        mark::{Judged, Lines, NEW, OLD, Reviewed},
+        all_marks::{Act, AllGiven, AllMarks, MarkChange},
+        mark::{Judged, Lines, NEW, OLD, Reviewed, Shown, ShownText},
         reviewed::{MarkedLines, ReviewedFiles, Whole},
     },
     window_tab::WindowTabData,
@@ -28,7 +32,7 @@ const ALL: Option<Reviewed> = Some(Reviewed::All);
 
 /// What a view of the marks would have.
 #[derive(Default)]
-struct Shown {
+struct Seen {
     files: Option<ReviewedFiles>,
     lines: Option<MarkedLines>,
     given: Option<AllGiven>,
@@ -36,7 +40,7 @@ struct Shown {
 }
 
 thread_local! {
-    static SHOWN: RefCell<Shown> = RefCell::default();
+    static SHOWN: RefCell<Seen> = RefCell::default();
 }
 
 /// Turns Review on if it is off, and shows how far its files are reviewed.
@@ -55,7 +59,7 @@ fn show(lapce: &mut Lapce) {
     });
     read_first_tab(lapce, |tab| {
         let files = ReviewedFiles::new(tab.scope, tab.review.clone());
-        SHOWN.set(Shown {
+        SHOWN.set(Seen {
             files: Some(files),
             ..Default::default()
         });
@@ -213,6 +217,117 @@ pub fn an_act_is_taken_back_where_its_marks_still_are() {
         files.take_back(given, || {});
     });
     wait_for(&mut lapce, &[("a.txt", ALL), ("b.txt", NONE)]);
+}
+
+pub fn an_act_is_taken_back_after_its_file_was_renamed() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    act(&mut lapce, &["a.txt"], Whole::Mark);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    std::fs::rename(folder.join("a.txt"), folder.join("c.txt")).unwrap();
+    wait_for(&mut lapce, &[("c.txt", ALL)]);
+    with_files(&lapce, |_, files| {
+        let given = SHOWN.with_borrow_mut(|shown| shown.given.take()).unwrap();
+        files.take_back(given, || {
+            SHOWN.with_borrow_mut(|shown| shown.given = Some(Vec::new()));
+        });
+    });
+    wait_for_it(&mut lapce);
+    lapce.settle();
+    assert_eq!(reviewed(&lapce, &["c.txt"]), [NONE]);
+}
+
+pub fn a_file_that_is_deleted_while_it_is_open_can_be_marked() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    go_to(&mut lapce, "a.txt", None, true);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    let path = path_of(&lapce, "a.txt");
+    std::fs::remove_file(&path).unwrap();
+    lapce.wait_until_app("the list tells that it is deleted", move |lapce| {
+        let path = path.clone();
+        read_first_tab(lapce, move |tab| {
+            let review = Effect::untrack(|| tab.review.review());
+            let review = review.and_then(Result::ok).unwrap();
+            let mut files = review.files.iter();
+            let file = files.find(|file| file.diff.path() == &path);
+            let ids = file.and_then(|file| file.texts.clone());
+            ids.is_some_and(|ids| ids[NEW].is_none())
+        })
+    });
+    act(&mut lapce, &["a.txt"], Whole::Mark);
+    lapce.settle();
+    assert_eq!(others(&lapce), Vec::<String>::new());
+    assert_eq!(reviewed(&lapce, &["a.txt"]), [ALL]);
+}
+
+/// Another Lapce has marked the other lines of the file, and this one has not heard of it when a
+/// person marks the rest.
+pub fn a_file_that_two_lapces_have_marked_by_halves_is_reviewed() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    let texts = [false, true].map(|is_new| text("a.txt", is_new));
+    let theirs = texts.clone();
+    with_files(&lapce, move |tab, _| {
+        let all = AllMarks::new(LapceDb::global().comments_folder());
+        let work = tab.review.work().flatten().unwrap();
+        let machine = tab.common.workspace.kind.to_string();
+        let marks = all.open(machine, &work, 0);
+        let shown = Shown {
+            base: tab.review.review().unwrap().unwrap().base.clone(),
+            base_path: Some("a.txt".into()),
+            texts: theirs.map(|text| Some(ShownText::of(text.as_str().into()))),
+        };
+        let lines = [Lines::default(), Lines::all()];
+        let act = Act::Mark(shown, lines);
+        let change = Cell::new(Some(MarkChange::new("a.txt".into(), None, act)));
+        tab.scope.create_effect(move |_| {
+            if marks.all().with(Option::is_none) {
+                return;
+            }
+            if let Some(change) = change.take() {
+                let all = all.clone();
+                marks.act(vec![change], move |given| {
+                    all.flush();
+                    SHOWN.with_borrow_mut(|shown| shown.given = Some(given));
+                });
+            }
+        });
+    });
+    wait_for_it(&mut lapce);
+    assert_eq!(reviewed(&lapce, &["a.txt"]), [NONE], "it has heard of it");
+    with_files(&lapce, move |_, files| {
+        let texts = texts.map(|text| Some(text.as_str().into()));
+        let lines = [Lines::all(), Lines::default()];
+        files.act_on_lines("a.txt", texts, lines, Whole::Mark, |_| {});
+    });
+    wait_for(&mut lapce, &[("a.txt", ALL)]);
+}
+
+pub fn a_file_that_is_renamed_twice_keeps_its_marks() {
+    let mut lapce = start(files(&["a.txt", "b.txt"], &[]));
+    show(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let to = |from: &str, to: &str| {
+        std::fs::rename(folder.join(from), folder.join(to)).unwrap();
+    };
+    act(&mut lapce, &["a.txt"], Whole::Mark);
+    to("a.txt", "c.txt");
+    wait_for(&mut lapce, &[("c.txt", ALL)]);
+    write_in(&lapce, "c.txt", |old| format!("above\n{old}"));
+    wait_for(&mut lapce, &[("c.txt", PART)]);
+    act(&mut lapce, &["c.txt"], Whole::Mark);
+    wait_for(&mut lapce, &[("c.txt", ALL)]);
+    to("c.txt", "d.txt");
+    wait_for(&mut lapce, &[("d.txt", ALL)]);
+    to("d.txt", "a.txt");
+    wait_for(&mut lapce, &[("a.txt", ALL)]);
+    act(&mut lapce, &["a.txt"], Whole::TakeOff);
+    wait_for(&mut lapce, &[("a.txt", NONE)]);
+    let mut lapce = restart(lapce);
+    show(&mut lapce);
+    lapce.settle();
+    assert_eq!(reviewed(&lapce, &["a.txt"]), [NONE]);
 }
 
 pub fn a_renamed_file_keeps_its_marks() {

@@ -213,11 +213,13 @@ impl Ids {
         Ok(id)
     }
 
-    /// Those of both sides of `change`, or None if one cannot be read.
+    /// Those of both sides of `change`, or None if one cannot be read. The new one is `left_out` of
+    /// the disk where that is given.
     fn of(
         &mut self,
         files: &WorkspaceRepository,
         change: &Change,
+        left_out: Option<Oid>,
     ) -> Option<TextIds> {
         let (old_mode, new_mode) = change.modes;
         let mut in_git = |id: Oid, mode: FileMode| match mode {
@@ -229,7 +231,7 @@ impl Ids {
             Some((_, id)) => Some(in_git(*id, old_mode)?),
             None => None,
         };
-        let new = match (&change.new, change.kept) {
+        let new = match (&change.new, left_out) {
             (None, _) => None,
             (_, Some(id)) => Some(in_git(id, new_mode)?),
             (Some(new), None) => {
@@ -849,7 +851,9 @@ fn changed_files(
                 lines,
                 is_repository: change.is_repository,
                 left_out: left_out.map(|id| id.to_string()),
-                texts: is_counted.then(|| ids.of(files, change)).flatten(),
+                texts: is_counted
+                    .then(|| ids.of(files, change, left_out))
+                    .flatten(),
             });
         }
     }
@@ -2792,6 +2796,29 @@ mod tests {
 
     fn file_name(path: &Path) -> &str {
         path.file_name().unwrap().to_str().unwrap()
+    }
+
+    /// Git is told to take it as unchanged, and a person sees what the disk has.
+    #[test]
+    fn a_file_that_git_leaves_alone_has_the_id_of_its_text_on_disk() {
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            let mut repo = Repo::with(&["a.txt", "b.txt"]);
+            repo.write("a.txt", "staged\n");
+            repo.git(&["add", "a.txt"]);
+            repo.git(&["update-index", flag, "a.txt"]);
+            repo.write("a.txt", "on the disk\n");
+            let review = repo.against("HEAD");
+            let [file] = &review.files[..] else {
+                panic!("{flag}: {review:?}");
+            };
+            let ids = file.texts.as_ref().unwrap();
+            assert_eq!(ids[1], Some(text_id(b"on the disk\n")), "{flag}");
+            let path = file.diff.path();
+            let new = Some((path.as_path(), file.left_out.is_some()));
+            let texts =
+                review_texts(repo.folder.path(), Some((path, HEAD)), new).unwrap();
+            assert_eq!(&texts.map(|of| of.map(|of| of.id)), ids, "{flag}");
+        }
     }
 
     #[test]

@@ -185,8 +185,7 @@ fn last_text(marks: &FileMarks) -> Option<&String> {
 /// What the state of a file was worked out from.
 #[derive(Clone, PartialEq)]
 struct Basis {
-    /// The name that the marks go by, and when they were changed.
-    marks: (String, i64),
+    marks: FileMarks,
     version: String,
     ids: Option<TextIds>,
     /// The text of one that is open.
@@ -197,7 +196,6 @@ struct Basis {
 struct ToLookAt {
     list: Rc<List>,
     file: Listed,
-    marks: FileMarks,
     from: Basis,
     open: Option<Rope>,
 }
@@ -289,12 +287,14 @@ impl ReviewedFiles {
             let mut to_look_at = Vec::new();
             for (file, marks) in marked.values() {
                 let open = docs.with(|docs| docs.get(&file.path).cloned());
-                let open = open.filter(|doc| doc.loaded.get()).map(|doc| {
+                // One that is deleted can still be open with the text that it had.
+                let open = open.filter(|doc| !file.is_deleted && doc.loaded.get());
+                let open = open.map(|doc| {
                     let of = doc.buffer;
                     of.with(|of| ((doc.buffer_id, of.rev()), of.text().clone()))
                 });
                 let now = Basis {
-                    marks: (marks.path.clone(), marks.changed),
+                    marks: marks.clone(),
                     version: list.version.clone(),
                     ids: file.ids.clone(),
                     open: open.as_ref().map(|(of, _)| *of),
@@ -315,7 +315,6 @@ impl ReviewedFiles {
                         to_look_at.push(ToLookAt {
                             list: list.clone(),
                             file: file.clone(),
-                            marks: marks.clone(),
                             from: now,
                             open: open.map(|(_, text)| text),
                         });
@@ -408,8 +407,9 @@ impl ReviewedFiles {
                 None => [old, new],
             });
             // One that cannot be read is not shown as reviewed.
-            let judged = texts
-                .map(|texts| judge(&of.marks, &texts, &|id| text.as_ref()?(id)));
+            let judged = texts.map(|texts| {
+                judge(&of.from.marks, &texts, &|id| text.as_ref()?(id))
+            });
             done(judged.map_or(Reviewed::None, |judged| judged.reviewed));
         });
     }
@@ -474,19 +474,21 @@ impl ReviewedFiles {
             return;
         };
         let list = self.list.get_untracked();
-        let list = list.as_ref();
+        let names = list.as_ref().map(|list| names_of_marks(list, &marks));
+        let names = names.unwrap_or_default();
+        let files = list.as_ref().map_or(&[][..], |list| &list.files);
         let changes = given.into_iter().map(|(name, given)| {
-            // It can have another name since.
-            let was = list.and_then(|list| {
-                let is_there = |of: &&Listed| of.name == name;
-                if list.files.iter().any(|of| is_there(&of)) {
-                    return None;
-                }
-                let mut files = list.files.iter();
-                files.find(|of| of.base_name.as_ref() == Some(&name))
-            });
-            let name = was.map_or(name, |of| of.name.clone());
-            MarkChange::new(name, None, Act::TakeBack(given))
+            // It can have another name since, which its marks may not go by yet.
+            let has_its_marks = |of: &&Listed| names.get(&of.name) == Some(&name);
+            let was_it = |of: &&Listed| of.base_name.as_ref() == Some(&name);
+            let is_listed = files.iter().any(|of| of.name == name);
+            let now = files
+                .iter()
+                .find(has_its_marks)
+                .or_else(|| files.iter().find(was_it).filter(|_| !is_listed));
+            let now = now.map_or(&name, |of| &of.name).clone();
+            let was = names.get(&now).cloned();
+            MarkChange::new(now, was, Act::TakeBack(given))
         });
         marks.act(changes.collect(), |_| done());
     }
