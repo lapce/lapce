@@ -2469,14 +2469,19 @@ mod tests {
     fn the_finder_knows_the_files_of_every_language() {
         // The last is a bundle with a driver for a file system.
         const NO_TEXT: &[&str] = &["pyc", "pyd", "wasm", "fs"];
+        // Word's templates, certificates, what lists the tracks of a disc, and Python's pickles.
+        const OF_OTHER_APPS: &[&str] = &["dot", "pem", "cue", "pkl"];
         // macOS, or Xcode, says that these are text, for which Lapce is offered. If they were
         // named, it would come before TextEdit, that is the default for some of them.
+        // spellchecker:off
         const KNOWN_AS_TEXT: &[&str] = &[
-            "bash", "c", "c++", "cc", "cpp", "csh", "css", "cxx", "diff", "h",
-            "h++", "hh", "hpp", "htm", "html", "hxx", "java", "js", "json", "log",
-            "md", "mjs", "patch", "php", "proto", "py", "r", "rb", "sh", "swift",
+            "adb", "ads", "bash", "c", "c++", "cc", "cpp", "csh", "css", "cxx",
+            "diff", "f90", "f95", "h", "h++", "hh", "hpp", "htm", "html", "hxx",
+            "java", "js", "json", "ll", "log", "mak", "make", "md", "mjs", "mk",
+            "nasm", "pas", "patch", "php", "proto", "py", "r", "rb", "sh", "swift",
             "txt", "xml", "yaml", "yml",
         ];
+        // spellchecker:on
         let plist = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../extra/macos/Lapce.app/Contents/Info.plist");
         let plist = std::fs::read_to_string(plist).unwrap();
@@ -2495,6 +2500,7 @@ mod tests {
             .flat_map(|language| language.extensions)
             .copied()
             .filter(|extension| !NO_TEXT.contains(extension))
+            .filter(|extension| !OF_OTHER_APPS.contains(extension))
             .filter(|extension| !KNOWN_AS_TEXT.contains(extension))
             .collect();
         known.sort_unstable();
