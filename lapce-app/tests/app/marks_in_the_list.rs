@@ -39,7 +39,8 @@ fn listed_of(fixture: Fixture, count: usize) -> Lapce {
 
 #[track_caller]
 fn wait_for(lapce: &mut Lapce, expected: &[String]) {
-    lapce.wait_for(&format!("{expected:?}"), |o| rows(o) == expected);
+    let at = std::panic::Location::caller().line();
+    lapce.wait_for(&format!("line {at}: {expected:?}"), |o| rows(o) == expected);
 }
 
 /// The labels in the row of a file that say something.
