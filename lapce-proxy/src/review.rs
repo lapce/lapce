@@ -69,6 +69,15 @@ type Texts = Vec<(String, Option<String>)>;
 /// An answer, for which time the app had asked.
 type Told = Option<(u64, Result<Review, ReviewError>, Texts)>;
 
+/// What the work stands on, as it was found last.
+struct Found {
+    on: StandsOn,
+    /// The name of the work then.
+    name: WorkName,
+    /// The last HEAD that was seen to go on from there.
+    head: Option<Oid>,
+}
+
 #[derive(Default)]
 struct Work {
     /// What the app was told last, for which time it had asked.
@@ -76,8 +85,7 @@ struct Work {
     told_work: Option<(u64, Option<PieceOfWork>)>,
     ids: Ids,
     partings: Partings,
-    /// What the work stands on, as it was found last, with the name of the work then.
-    stands_on: Option<(WorkName, StandsOn)>,
+    stands_on: Option<Found>,
     /// Finds that.
     looker: Option<Looker>,
     seen: Seen,
@@ -408,7 +416,7 @@ fn review(
             found.map(|on| {
                 let on = on.ok_or_else(|| "HEAD".to_string())?;
                 let commit = on.commit.map(|commit| Oid::from_str(&commit));
-                Ok(Found {
+                Ok(Base {
                     name: on.short,
                     commit: commit.transpose().map_err(|err| err.to_string())?,
                     is_related: true,
@@ -417,7 +425,7 @@ fn review(
         }
     };
     let found = found.map_err(told)?;
-    let Found {
+    let Base {
         name,
         commit,
         is_related,
@@ -441,28 +449,35 @@ impl Work {
         repo: &Repository,
     ) -> Result<Option<StandsOn>> {
         let name = name_of(repo)?;
-        if let Some((of, on)) = &self.stands_on
-            && *of == name
-            && goes_on_from(repo, on)
+        let head = repo.head().ok().and_then(|head| head.target());
+        if let Some(found) = &mut self.stands_on
+            && found.name == name
+            && head.is_some()
+            && (found.head == head || goes_on_from(repo, &found.on, head))
         {
-            return Ok(Some(on.clone()));
+            found.head = head;
+            return Ok(Some(found.on.clone()));
         }
         let looker = self.looker.get_or_insert_with(|| Looker::new(workspace));
         let on = looker.stands_on()?;
-        self.stands_on = on.clone().map(|on| (name, on));
+        self.stands_on = on.clone().map(|on| Found {
+            on,
+            name,
+            head: None,
+        });
         Ok(on)
     }
 
     /// Whether the work stands on something else than it was taken to.
     fn settle(&mut self) -> bool {
-        let (Some(looker), Some((_, before))) =
-            (&mut self.looker, &mut self.stands_on)
+        let (Some(looker), Some(found)) = (&mut self.looker, &mut self.stands_on)
         else {
             return false;
         };
         match looker.settle() {
-            Ok(Some(now)) if now != *before => {
-                *before = now;
+            Ok(Some(now)) if now != found.on => {
+                found.on = now;
+                found.head = None;
                 true
             }
             Ok(_) => false,
@@ -474,9 +489,8 @@ impl Work {
     }
 }
 
-fn goes_on_from(repo: &Repository, on: &StandsOn) -> bool {
+fn goes_on_from(repo: &Repository, on: &StandsOn, head: Option<Oid>) -> bool {
     let commit = on.commit.as_ref().and_then(|id| Oid::from_str(id).ok());
-    let head = repo.head().ok().and_then(|head| head.target());
     commit.zip(head).is_some_and(|(commit, head)| {
         commit == head || repo.graph_descendant_of(head, commit) == Ok(true)
     })
@@ -491,7 +505,7 @@ struct Partings {
     found: usize,
 }
 
-struct Found {
+struct Base {
     name: String,
     commit: Option<Oid>,
     is_related: bool,
@@ -502,7 +516,7 @@ fn find_named(
     repo: &Repository,
     name: &str,
     partings: &mut Partings,
-) -> Result<Result<Found, String>> {
+) -> Result<Result<Base, String>> {
     let head = match repo.head() {
         Ok(head) => Some(head.peel_to_commit()?.id()),
         Err(err)
@@ -515,7 +529,7 @@ fn find_named(
         }
         Err(err) => return Err(err.into()),
     };
-    let found = |commit: Option<Oid>, is_related| Found {
+    let found = |commit: Option<Oid>, is_related| Base {
         name: name.to_string(),
         commit,
         is_related,
