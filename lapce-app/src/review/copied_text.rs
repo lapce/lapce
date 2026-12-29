@@ -382,7 +382,7 @@ Answer the questions, change the code where a comment asks for it, and name the 
     /// As after a commit, or where the file is deleted that the line was put in.
     #[test]
     fn a_line_of_the_base_that_is_another_is_not_told_as_removed() {
-        let first = |sign, both| {
+        let first = |sign, both: bool| {
             let mut old = lines("a.rs", 19..20, &["was"]);
             old.sign = Some(sign);
             let mut comment = on_new(1, "Why?", lines("a.rs", 6..7, &["is"]));
