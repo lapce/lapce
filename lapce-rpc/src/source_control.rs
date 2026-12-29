@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct DiffInfo {
@@ -134,6 +135,38 @@ pub struct ReviewFile {
     /// The id of its text in git's index where the disk does not have it, as where a sparse checkout
     /// leaves it out. The text is the one at [`INDEX`].
     pub left_out: Option<String>,
+    /// None where they were not worked out.
+    pub texts: Option<TextIds>,
+}
+
+/// The ids of the old and the new text of a file, by [`text_id`]. None for a side that has no such
+/// file.
+pub type TextIds = [Option<String>; 2];
+
+/// A text of a file that is reviewed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReviewText {
+    pub id: String,
+    /// None for one that is not in UTF-8, as a picture, or too large to count its lines.
+    pub text: Option<String>,
+}
+
+/// What a text is known by, on whatever machine: the first of its SHA-256. It is short, as Windows
+/// takes no path of more than 260 letters, and there are three such in one.
+pub fn text_id(text: &[u8]) -> String {
+    id_of(Sha256::digest(text).as_slice())
+}
+
+/// As [`text_id`], for one that is too large to be held.
+pub fn text_id_of(mut text: impl io::Read) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    io::copy(&mut text, &mut hash)?;
+    Ok(id_of(hash.finalize().as_slice()))
+}
+
+fn id_of(hash: &[u8]) -> String {
+    let start = hash[..10].iter();
+    start.map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
