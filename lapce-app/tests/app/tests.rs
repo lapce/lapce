@@ -1369,6 +1369,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_worktree_does_not_open_over_a_text_that_is_typed", crate::new_worktree::a_worktree_does_not_open_over_a_text_that_is_typed),
     Test::headless_only("a_worktree_does_not_open_over_a_terminal_that_is_typed_in", crate::new_worktree::a_worktree_does_not_open_over_a_terminal_that_is_typed_in),
     Test::headless_only("a_worktree_does_not_open_over_a_click_elsewhere", crate::new_worktree::a_worktree_does_not_open_over_a_click_elsewhere),
+    Test::headless_only("a_worktree_does_not_open_after_a_double_click_under_the_list", crate::new_worktree::a_worktree_does_not_open_after_a_double_click_under_the_list),
     Test::headless_only("a_worktree_is_made_to_its_end_without_its_tab", crate::new_worktree::a_worktree_is_made_to_its_end_without_its_tab),
     Test::headless_only("a_worktree_is_made_to_its_end_after_a_quit", crate::new_worktree::a_worktree_is_made_to_its_end_after_a_quit),
     Test::headless_only("what_git_refuses_is_said", crate::new_worktree::what_git_refuses_is_said),
