@@ -59,6 +59,8 @@ pub struct FirstLine {
     /// How far to the side the view is to begin, until it is at its line. It cannot go there before
     /// that line is laid out.
     across: Cell<Option<f64>>,
+    /// Whether the editor has been sent to a place in its document, or scrolled in it.
+    has_place: Cell<bool>,
     /// The height of the view when it was last on screen.
     seen_height: Cell<f64>,
     /// Where the scroll view has the view. The editor's `viewport` is of the scroll view before,
@@ -98,6 +100,16 @@ impl FirstLine {
     pub fn go_to(&self, y0: f64) {
         self.held.set(None);
         self.place.set(Some(y0));
+    }
+
+    /// The editor is given another document.
+    pub fn doc_is_another(&self) {
+        self.has_place.set(false);
+    }
+
+    /// The editor is sent to a place in its document. Returns whether it had one there.
+    pub fn takes_place(&self) -> bool {
+        self.has_place.replace(true)
     }
 
     /// The view, which is not there yet, begins this far to the side.
@@ -166,6 +178,9 @@ impl EditorData {
             return;
         }
         self.hold(view.y0);
+        if self.doc().loaded() {
+            first.has_place.set(true);
+        }
     }
 
     /// Where a view is to be that was scrolled up a little, to `view`. The lines it comes to can

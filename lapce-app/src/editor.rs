@@ -509,6 +509,7 @@ impl EditorData {
     /// Swap out the document this editor is for
     pub fn update_doc(&self, doc: Rc<Doc>) {
         let style = doc.styling();
+        self.first_line.doc_is_another();
         self.editor.update_doc(doc, Some(style));
     }
 
@@ -2630,8 +2631,10 @@ impl EditorData {
                 scroll_offset.x = -TEXT_FROM;
             }
             self.first_line.go_to(scroll_offset.y);
-            // One that is there goes at once, and would come back here at its next change of rows.
-            if self.viewport().get_untracked().is_zero_area() {
+            // One that shows the text goes at once, and would come back here at its next change of
+            // rows.
+            let had_a_place = self.first_line.takes_place();
+            if self.viewport().get_untracked().is_zero_area() || !had_a_place {
                 self.first_line.begin_across(scroll_offset.x);
             }
             self.editor.scroll_to.set(Some(scroll_offset));
