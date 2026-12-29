@@ -26,14 +26,17 @@ use crate::{
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
-    review::{ReviewAnswer, ReviewData, UNCOMMITTED},
-    window_tab::{Focus, WindowTabData},
+    review::{
+        ReviewAnswer, ReviewData, UNCOMMITTED, base_name, comment_list::CommentList,
+        short_name,
+    },
+    window_tab::{CommonData, Focus, WindowTabData},
 };
 
 type Config = ReadSignal<Arc<LapceConfig>>;
 
 /// Between the edge of the panel and what is in it.
-const PADDING: f64 = 10.0;
+pub const PADDING: f64 = 10.0;
 /// A label is this much wider than its text, at its end.
 const LABEL_SLACK: f64 = 1.0;
 /// After a label, before the folder and before each count of lines: 6 from text to text.
@@ -42,6 +45,7 @@ const GAP: f64 = 6.0 - LABEL_SLACK;
 /// The files that differ from a base, and what the base is.
 pub struct ReviewPanel {
     review: ReviewData,
+    common: Rc<CommonData>,
     workspace: Option<PathBuf>,
     focus: RwSignal<Focus>,
     command: Listener<LapceWorkbenchCommand>,
@@ -54,6 +58,7 @@ impl ReviewPanel {
         let common = &window_tab_data.common;
         Self {
             review: window_tab_data.review.clone(),
+            common: common.clone(),
             workspace: common.workspace.path.clone(),
             focus: common.focus,
             command: common.workbench_command,
@@ -70,6 +75,7 @@ impl IntoView for ReviewPanel {
     fn into_intermediate(self) -> Stack {
         let Self {
             review,
+            common,
             workspace,
             focus,
             command,
@@ -82,6 +88,7 @@ impl IntoView for ReviewPanel {
             .on_choose(move || {
                 command.send(LapceWorkbenchCommand::ReviewChooseBase)
             });
+        let comments = CommentList::new(review.clone(), common).panel_width(width);
         let in_place_of_list = {
             let review = review.clone();
             let is_folder_open = workspace.is_some();
@@ -98,12 +105,21 @@ impl IntoView for ReviewPanel {
             move |file: ReviewFile| {
                 let review = review.clone();
                 let path = file.diff.path().clone();
+                let file_path = path.clone();
                 let opened = file.clone();
                 ReviewRow::new(file, config)
                     .workspace(workspace.as_deref())
                     .panel_width(width)
                     .selected(move || {
                         active.with(|active| active.as_ref() == Some(&path))
+                    })
+                    .comments({
+                        let (review, path) = (review.clone(), file_path.clone());
+                        move || review.comments_in(&path)
+                    })
+                    .on_comments({
+                        let review = review.clone();
+                        move || review.go_to_next_comment_in(&file_path)
                     })
                     .on_open(move || {
                         review.open(&opened);
@@ -134,7 +150,7 @@ impl IntoView for ReviewPanel {
                 .apply_if(in_place_of_list.with(Option::is_some), |s| s.hide())
         });
         Stack::new()
-            .children((head, message, list))
+            .children((head, comments, message, list))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
                 let now = event.new_box.width();
                 if width.get_untracked() != now {
@@ -310,7 +326,7 @@ impl IntoView for Message {
 }
 
 /// How wide a label of `text` is in the font of the panels.
-fn text_width(text: &str, config: &LapceConfig) -> f64 {
+pub fn text_width(text: &str, config: &LapceConfig) -> f64 {
     let family = config.ui.font_family();
     let attrs = Attrs::new()
         .family(&family)
@@ -363,7 +379,7 @@ impl IntoView for ReviewHead {
             let review = review.clone();
             Memo::new(move |_| {
                 let answer = review.review();
-                base_name(&review.choice(), answer.as_ref())
+                base_of(&review.choice(), answer.as_ref())
             })
         };
         let found = {
@@ -490,23 +506,12 @@ impl IntoView for ReviewHead {
     }
 }
 
-fn base_name(choice: &ReviewBase, answer: Option<&ReviewAnswer>) -> String {
-    let name = match (choice, answer) {
+fn base_of(choice: &ReviewBase, answer: Option<&ReviewAnswer>) -> String {
+    base_name(match (choice, answer) {
         (ReviewBase::Named(name), _) => name,
         (ReviewBase::Automatic, Some(Ok(review))) => &review.base,
         (ReviewBase::Automatic, _) => "Automatic",
-    };
-    match name {
-        UNCOMMITTED => "Uncommitted changes".to_string(),
-        name => short_name(name).to_string(),
-    }
-}
-
-fn short_name(name: &str) -> &str {
-    ["refs/heads/", "refs/remotes/", "refs/tags/"]
-        .iter()
-        .find_map(|kind| name.strip_prefix(kind))
-        .unwrap_or(name)
+    })
 }
 
 /// What the files of a review come to.
@@ -610,6 +615,57 @@ impl IntoView for Counts {
     }
 }
 
+/// Between the icon and the number of the comments.
+const BESIDE_COMMENTS: f64 = 3.0;
+
+/// The number of a file's comments, while there are any.
+struct CommentsOfFile {
+    count: Memo<usize>,
+    on_press: Rc<dyn Fn()>,
+    config: Config,
+}
+
+impl IntoView for CommentsOfFile {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self {
+            count,
+            on_press,
+            config,
+        } = self;
+        let icon = Svg::new(move || config.get().ui_svg(LapceIcons::COMMENT));
+        Stack::horizontal()
+            .children((
+                icon.style(move |s| {
+                    let config = config.get();
+                    let size = config.ui.icon_size() as f32;
+                    s.size(size, size)
+                        .margin_right(BESIDE_COMMENTS)
+                        .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
+                }),
+                Label::new(move || count.get().to_string()),
+            ))
+            .on_event_stop(listener::Click, move |_, _| on_press())
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(match count.get() {
+                    1 => "1 comment, go to the next".to_string(),
+                    count => format!("{count} comments, go to the next"),
+                });
+            })
+            .style(move |s| {
+                s.items_center()
+                    .margin_left(GAP)
+                    .flex_shrink(0.0f32)
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .apply_if(count.get() == 0, |s| s.hide())
+            })
+    }
+}
+
 /// One file: its icon, its name and folder, its lines, and the sign of what became of it.
 struct ReviewRow {
     file: ReviewFile,
@@ -617,6 +673,8 @@ struct ReviewRow {
     panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
+    comments: Rc<dyn Fn() -> usize>,
+    on_comments: Rc<dyn Fn()>,
     config: Config,
 }
 
@@ -628,6 +686,8 @@ impl ReviewRow {
             panel_width: RwSignal::new(f64::INFINITY),
             selected: Rc::new(|| false),
             on_open: Box::new(|| {}),
+            comments: Rc::new(|| 0),
+            on_comments: Rc::new(|| {}),
             config,
         }
     }
@@ -650,6 +710,17 @@ impl ReviewRow {
 
     fn on_open(mut self, on_open: impl Fn() + 'static) -> Self {
         self.on_open = Box::new(on_open);
+        self
+    }
+
+    fn comments(mut self, comments: impl Fn() -> usize + 'static) -> Self {
+        self.comments = Rc::new(comments);
+        self
+    }
+
+    /// For a click on their number.
+    fn on_comments(mut self, on_comments: impl Fn() + 'static) -> Self {
+        self.on_comments = Rc::new(on_comments);
         self
     }
 
@@ -706,8 +777,8 @@ impl RowParts {
     const BESIDE_ARROW: f64 = 5.0 - LABEL_SLACK;
 
     /// The folder gives way first, then the old name, then the counts, and the name last.
-    fn that_fit(of: &RowWidths, panel: f64) -> Self {
-        let icons = 2.0 * of.icon + Self::AFTER_ICON + Self::BEFORE_SIGN;
+    fn that_fit(of: &RowWidths, comments: f64, panel: f64) -> Self {
+        let icons = 2.0 * of.icon + Self::AFTER_ICON + Self::BEFORE_SIGN + comments;
         let all = panel - 2.0 * PADDING - icons;
         // Less than a point is not seen.
         let is_whole = |room: f64| of.name - room < 1.0;
@@ -786,6 +857,22 @@ impl IntoView for ReviewRow {
             };
             format!("{what}{folder}{told_lines}")
         };
+        let comments = Memo::new({
+            let comments = self.comments.clone();
+            move |_| comments()
+        });
+        let comments_width = Memo::new(move |_| {
+            let config = config.get();
+            match comments.get() {
+                0 => 0.0,
+                comments => {
+                    config.ui.icon_size() as f64
+                        + BESIDE_COMMENTS
+                        + text_width(&comments.to_string(), &config)
+                        + GAP
+                }
+            }
+        });
         let parts = {
             let (name, old, folder) =
                 (name.clone(), old_name.clone(), folder.clone());
@@ -809,7 +896,10 @@ impl IntoView for ReviewRow {
                 }
             });
             Memo::new(move |_| {
-                widths.with(|widths| RowParts::that_fit(widths, panel_width.get()))
+                let comments = comments_width.get();
+                widths.with(|widths| {
+                    RowParts::that_fit(widths, comments, panel_width.get())
+                })
             })
         };
         let dim = move |s: Style| {
@@ -879,6 +969,11 @@ impl IntoView for ReviewRow {
                         .apply_opt(config.file_svg(&icon_path).1, Style::color)
                 }),
                 words,
+                CommentsOfFile {
+                    count: comments,
+                    on_press: self.on_comments,
+                    config,
+                },
                 Counts::new(move || lines.filter(|_| parts.get().counts), config),
                 Svg::new(move || config.get().ui_svg(sign)).style(move |s| {
                     let config = config.get();
@@ -954,21 +1049,23 @@ mod tests {
     /// By the width of the panel, "o" for the old name, "f" for the folder and "c" for the counts.
     #[test]
     fn a_row_gives_way_by_its_folder_its_old_name_and_its_counts() {
-        let parts = |panel: f64, old: Option<f64>, name: f64, counts: f64| {
-            let widths = RowWidths {
-                icon: 13.0,
-                old,
-                arrow: 10.0,
-                name,
-                folder: 90.0,
-                counts,
-                folder_cut: 8.0,
+        let parts =
+            |panel: f64, old: Option<f64>, name: f64, counts: f64, comments| {
+                let widths = RowWidths {
+                    icon: 13.0,
+                    old,
+                    arrow: 10.0,
+                    name,
+                    folder: 90.0,
+                    counts,
+                    folder_cut: 8.0,
+                };
+                let parts = RowParts::that_fit(&widths, comments, panel);
+                let shown =
+                    [('o', parts.old), ('f', parts.folder), ('c', parts.counts)];
+                let shown = shown.iter().filter(|(_, is_shown)| *is_shown);
+                shown.map(|(part, _)| *part).collect::<String>()
             };
-            let parts = RowParts::that_fit(&widths, panel);
-            let shown = [('o', parts.old), ('f', parts.folder), ('c', parts.counts)];
-            let shown = shown.iter().filter(|(_, is_shown)| *is_shown);
-            shown.map(|(part, _)| *part).collect::<String>()
-        };
         // 58 go to the edges, the icon and the sign, 8 to the sides of the arrow.
         for (panel, old, name, counts, expected) in [
             (250.0, None, 100.0, 50.0, "fc"),
@@ -988,7 +1085,10 @@ mod tests {
             (180.0, Some(60.0), 61.0, 50.0, "o"),
         ] {
             let told = format!("{panel}, {old:?}, {name}, {counts}");
-            assert_eq!(parts(panel, old, name, counts), expected, "{told}");
+            assert_eq!(parts(panel, old, name, counts, 0.0), expected, "{told}");
+            // The number of its comments takes from the room for the name.
+            let beside = parts(panel, old, name - 15.0, counts, 15.0);
+            assert_eq!(beside, expected, "{told}, with comments");
         }
     }
 }

@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     EditorData, EditorViewKind,
-    diff::{DiffInfo, rows},
+    diff::Commented,
+    diff::{ChangeStarts, DiffInfo, rows},
     diff_lines::{Moved, moved_line},
     diff_rows::{DiffRows, Side},
     diff_scroll::{DiffScroll, Moves},
@@ -25,6 +26,7 @@ use crate::{
     doc::{Doc, DocContent},
     id::{DiffEditorId, EditorTabId},
     main_split::Editors,
+    review::commented::CommentsShown,
     window_tab::CommonData,
 };
 
@@ -349,6 +351,7 @@ impl Unified {
     pub fn new(
         cx: Scope,
         diff: (EditorTabId, DiffEditorId),
+        (comments, starts): (&CommentsShown, ChangeStarts),
         (confirmed, is_shown): (RwSignal<bool>, RwSignal<bool>),
         path: PathBuf,
         editors: Editors,
@@ -365,16 +368,42 @@ impl Unified {
             common,
         );
         let changes = cx.create_rw_signal(Vec::new());
-        let rows = rows(cx, changes.read_only(), [&editor, &editor], move || {
-            is_shown.get()
-        });
+        editor.comments.set(Some(comments.clone()));
+        let rows = rows(
+            cx,
+            changes.read_only(),
+            Commented::of(cx, comments, [&editor, &editor]),
+            [&editor, &editor],
+            move || is_shown.get(),
+        );
         editor.kind.set(EditorViewKind::Diff(DiffInfo {
+            is_file: false,
             is_right: true,
             changes: changes.read_only(),
             rows,
+            starts: Rc::new(move || {
+                let Some(both) = doc.both() else {
+                    return Vec::new();
+                };
+                let starts = Side::BOTH.into_iter().zip(starts());
+                let mut starts: Vec<_> = starts
+                    .flat_map(|(side, lines)| {
+                        let table = &both.table;
+                        let line_of = move |line| table.line_of(side, line);
+                        lines.into_iter().filter_map(line_of)
+                    })
+                    .collect();
+                starts.sort_unstable();
+                starts
+            }),
         }));
-        let scroll =
-            DiffScroll::new(cx, [editor.clone(), editor.clone()], rows, || true);
+        let scroll = DiffScroll::new(
+            cx,
+            [editor.clone(), editor.clone()],
+            rows,
+            comments.clone(),
+            || true,
+        );
         Unified {
             editor,
             rows,

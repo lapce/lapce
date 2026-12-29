@@ -1,7 +1,6 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashSet},
-    env,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -36,7 +35,6 @@ use lapce_core::{
     command::{EditCommand, FocusCommand},
     cursor::CursorAffinity,
     directory::Directory,
-    meta,
     mode::{Mode, Modes},
     process::Start as _,
     register::{Clipboard, Register},
@@ -103,6 +101,8 @@ use crate::{
     rename::RenameData,
     review::{
         ReviewData, Reviewing, Step,
+        comment_box::OpenBoxKeys,
+        commented::CommentedWork,
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -181,6 +181,8 @@ pub struct CommonData {
     /// How each difference of the window tab is shown.
     pub diff_view: RwSignal<DiffView>,
     pub caret_note: RwSignal<Option<CaretNote>>,
+    /// The comments of the work that is reviewed.
+    pub commented: CommentedWork,
     /// The note's place in the window.
     pub caret_note_rect: RwSignal<Rect>,
     /// The key pressed last found the note that there is no change further on.
@@ -275,7 +277,6 @@ pub struct WindowTabData {
     pub status_height: RwSignal<f64>,
     pub proxy: ProxyData,
     pub set_config: WriteSignal<Arc<LapceConfig>>,
-    pub update_in_progress: RwSignal<bool>,
     pub progresses: RwSignal<IndexMap<ProgressToken, WorkProgress>>,
     pub messages: RwSignal<Vec<WindowMessage>>,
     pub common: Rc<CommonData>,
@@ -517,6 +518,7 @@ impl WindowTabData {
                     .unwrap_or_else(|| LapceDb::global().get_diff_view()),
             ),
             caret_note: cx.create_rw_signal(None),
+            commented: CommentedWork::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             no_change_told: Rc::default(),
         });
@@ -730,11 +732,11 @@ impl WindowTabData {
             status_height,
             proxy,
             set_config,
-            update_in_progress: cx.create_rw_signal(false),
             progresses: cx.create_rw_signal(IndexMap::new()),
             messages: cx.create_rw_signal(Vec::new()),
             common,
         };
+        window_tab_data.follow_comments(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -781,6 +783,9 @@ impl WindowTabData {
                 let base = is_asked.then(|| review.choice());
                 Effect::untrack(|| review.set_base(base));
             });
+            window_tab_data
+                .review
+                .list_comments(cx, move || shown.get());
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1593,6 +1598,11 @@ impl WindowTabData {
             DiffUnified => self.show_diffs_as(|_| DiffView::Unified),
             DiffFullFile => self.show_diffs_as(|_| DiffView::FullFile),
             NextDiffView => self.show_diffs_as(DiffView::next),
+            Comment => self.comment(),
+            UndoDeleteComment => self.bring_back_comment(),
+            NextComment => self.review.go_to_next_comment(),
+            CopyComments => self.review.copy_comments(false),
+            CopyAllComments => self.review.copy_comments(true),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {
@@ -1607,44 +1617,8 @@ impl WindowTabData {
 
             // ==== Updating ====
             RestartToUpdate => {
-                if let Some(release) = self
-                    .common
-                    .window_common
-                    .latest_release
-                    .get_untracked()
-                    .as_ref()
-                {
-                    let release = release.clone();
-                    let update_in_progress = self.update_in_progress;
-                    if release.version != *meta::VERSION {
-                        if let Ok(process_path) = env::current_exe() {
-                            update_in_progress.set(true);
-                            let send = self.common.scope.create_sender(move |_started| {
-                                    update_in_progress.set(false);
-                                },
-                            );
-                            std::thread::Builder::new().name("RestartToUpdate".to_owned()).spawn(move || {
-                                let do_update = || -> anyhow::Result<()> {
-                                    let src =
-                                        crate::update::download_release(&release)?;
-
-                                    let path =
-                                        crate::update::extract(&src, &process_path)?;
-
-                                    crate::update::restart(&path)?;
-
-                                    Ok(())
-                                };
-
-                                if let Err(err) = do_update() {
-                                    error!("Failed to update: {err}");
-                                }
-
-                                send(false);
-                            }).unwrap();
-                        }
-                    }
-                }
+                let window_command = self.common.window_common.window_command;
+                window_command.send(WindowCommand::RestartToUpdate);
             }
 
             // ==== Movement ====
@@ -2674,6 +2648,9 @@ impl WindowTabData {
     /// Sets Lapce's focus to `target`, which floem's focus has moved into, untracked. The alert
     /// and the panels Lapce sends no keys to leave it as it is.
     pub fn follow_floem_focus(&self, target: &FocusTarget) {
+        if !matches!(target, FocusTarget::Comment(_)) {
+            self.common.commented.close();
+        }
         let focus = match target {
             FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
                 Focus::Palette
@@ -2684,7 +2661,7 @@ impl WindowTabData {
             FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
                 Focus::Panel(PanelKind::Search)
             }
-            FocusTarget::Editor(id) => {
+            FocusTarget::Editor(id) | FocusTarget::Comment(id) => {
                 if !self.main_split.focus_editor(*id, None) {
                     return;
                 }
@@ -2774,6 +2751,7 @@ impl WindowTabData {
     ) -> bool {
         let keypress = self.common.keypress.get_untracked();
         let comes_first = match self.common.focus.get_untracked() {
+            Focus::Workbench => keypress.comes_before_a_field(event, &OpenBoxKeys),
             Focus::Panel(PanelKind::SourceControl) => {
                 keypress.comes_before_a_field(event, &self.source_control)
             }
@@ -2791,7 +2769,13 @@ impl WindowTabData {
         run: impl FnOnce(&dyn KeyPressFocus) -> R,
     ) -> Option<R> {
         Some(match self.common.focus.get_untracked() {
-            Focus::Workbench => run(&self.main_split.key_editor()?),
+            Focus::Workbench => {
+                let editor = self.main_split.key_editor()?;
+                match self.main_split.is_box_open_in(&editor) {
+                    true => run(&OpenBoxKeys),
+                    false => run(&editor),
+                }
+            }
             Focus::Palette => run(&self.palette),
             Focus::CodeAction => run(&self.code_action.get_untracked()),
             Focus::Rename => run(&self.rename),
@@ -3232,6 +3216,79 @@ impl WindowTabData {
         LapceDb::global().save_diff_view(view);
     }
 
+    /// Opens a comment where the caret is.
+    pub fn comment(&self) {
+        let Some(editor) = self.main_split.key_editor() else {
+            return;
+        };
+        editor.comment(|comments| comments.comment(&editor));
+    }
+
+    fn bring_back_comment(&self) {
+        // With its last row the list of the comments is gone, which has this key.
+        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+            return self.review.bring_back_last();
+        }
+        let editor = self.main_split.key_editor();
+        let comments = editor.and_then(|editor| editor.comments.get_untracked());
+        if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {
+            let commented = self.common.commented;
+            commented.change(&id, |comment| comment.bring_back());
+        }
+    }
+
+    /// The open comment closes as another editor comes to the front, unless that has taken the place
+    /// of its own, and as it is shown in no text any more. With another file the deleted ones of the
+    /// one before cannot be brought back.
+    fn follow_comments(&self, cx: Scope) {
+        let commented = self.common.commented;
+        commented.follow_open(cx);
+        let main_split = self.main_split.clone();
+        cx.create_effect(move |before: Option<Option<PathBuf>>| {
+            let editor = main_split.active_editor.get();
+            let path = editor.as_ref().and_then(|editor| {
+                let doc = editor
+                    .sides
+                    .get()
+                    .map_or_else(|| editor.doc_signal().get(), |[_, new]| new.get());
+                let content = doc.content;
+                content.with(|content| content.path_now().cloned())
+            });
+            Effect::untrack(|| {
+                if let Some(open) = commented.open()
+                    && editor.as_ref().is_none_or(|of| of.id() != open.editor)
+                {
+                    let diff = main_split.active_diff();
+                    let diff = diff.filter(|diff| !diff.shows(open.editor));
+                    let goes_on = diff.is_some_and(|diff| diff.go_on_with(&open));
+                    if !goes_on {
+                        commented.close();
+                    }
+                }
+                if let Some(Some(before)) = &before
+                    && path.as_ref() != Some(before)
+                {
+                    commented.end_ways_back(before);
+                }
+            });
+            path
+        });
+        let main_split = self.main_split.clone();
+        cx.create_effect(move |_| {
+            let comments = main_split.active_editor.get();
+            let comments = comments.and_then(|editor| editor.comments.get());
+            if comments.is_some_and(|comments| comments.is_open_nowhere()) {
+                commented.close();
+            }
+        });
+        let reviewing = self.common.reviewing;
+        cx.create_effect(move |_| {
+            if reviewing.with(Option::is_none) {
+                commented.close();
+            }
+        });
+    }
+
     /// A key or a press of the pointer takes the note under the caret away.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
@@ -3519,6 +3576,8 @@ impl WindowTabData {
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
         self.alert_data.enter_answers.set(false);
+        self.alert_data.is_leaving.set(false);
+        self.alert_data.on_cancel.set(None);
         self.alert_data.active.set(true);
     }
 
@@ -3670,7 +3729,7 @@ impl WindowTabData {
         );
     }
 
-    fn show_message(&self, title: &str, message: &ShowMessageParams) {
+    pub fn show_message(&self, title: &str, message: &ShowMessageParams) {
         self.messages.update(|messages| {
             messages.push(WindowMessage {
                 id: WindowMessageId::next(),

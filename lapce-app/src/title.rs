@@ -398,7 +398,7 @@ fn right(
     window_command: Listener<WindowCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
-    update_in_progress: RwSignal<bool>,
+    is_updating: ReadSignal<bool>,
     num_window_tabs: Memo<usize>,
     window_maximized: RwSignal<bool>,
     config: ReadSignal<Arc<LapceConfig>>,
@@ -463,9 +463,7 @@ fn right(
                             .separator()
                             .item(
                                 match latest_version.get_untracked() {
-                                    Some(v)
-                                        if update_in_progress.get_untracked() =>
-                                    {
+                                    Some(v) if is_updating.get_untracked() => {
                                         format!("Update in progress ({v})")
                                     }
                                     Some(v) => format!("Restart to update ({v})"),
@@ -473,7 +471,7 @@ fn right(
                                 },
                                 |i| {
                                     if latest_version.get_untracked().is_some()
-                                        && !update_in_progress.get_untracked()
+                                        && !is_updating.get_untracked()
                                     {
                                         i.action(move || {
                                             workbench_command
@@ -537,7 +535,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
     let num_window_tabs = window_tab_data.common.window_common.num_window_tabs;
     let window_maximized = window_tab_data.common.window_common.window_maximized;
     let title_height = window_tab_data.title_height;
-    let update_in_progress = window_tab_data.update_in_progress;
+    let is_updating = window_tab_data.common.window_common.is_updating;
     let config = window_tab_data.common.config;
     Stack::new()
         .children((
@@ -552,7 +550,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
                 window_command,
                 workbench_command,
                 latest_release,
-                update_in_progress,
+                is_updating,
                 num_window_tabs,
                 window_maximized,
                 config,
