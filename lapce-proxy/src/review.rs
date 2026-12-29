@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, FileType},
+    io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
@@ -18,20 +19,24 @@ use git2::{
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
-        ChangedLines, FileDiff, PieceOfWork, Reference, ReferenceKind, Review,
-        ReviewBase, ReviewError, ReviewFile,
+        ChangedLines, FileDiff, INDEX, PieceOfWork, Reference, ReferenceKind,
+        Review, ReviewBase, ReviewError, ReviewFile, ReviewText, TextIds, text_id,
+        text_id_of,
     },
 };
 use parking_lot::Mutex;
 
 use crate::dispatch::{
-    COMPARED_AT_MOST, WorkspaceRepository, git_message, index_entry,
-    is_taken_as_unchanged,
+    COMPARED_AT_MOST, WorkspaceRepository, git_message, has_no_head, id_in_version,
+    index_entry, is_taken_as_unchanged,
 };
 use crate::piece_of_work::piece_of_work;
 
 /// The lines of a file with more bytes than this on a side are not counted.
 const LARGEST_COUNTED: i64 = 2_000_000;
+
+/// No text of a file with more bytes than this is read for its id.
+const LARGEST_READ: u64 = 64_000_000;
 
 /// No more files than this are counted.
 const COUNTED_AT_MOST: usize = 5_000;
@@ -63,7 +68,7 @@ struct Work {
     /// What the app was told last, for which time it had asked.
     told: Option<(u64, Result<Review, ReviewError>, Texts)>,
     told_work: Option<(u64, Option<PieceOfWork>)>,
-    texts: HashMap<PathBuf, (Stamp, String)>,
+    ids: Ids,
     partings: Partings,
     seen: Seen,
     #[cfg(test)]
@@ -121,12 +126,14 @@ impl Reviews {
         let Some(base) = wanted.base else {
             return;
         };
+        work.ids.begin();
         let review = review(workspace, &base, &mut work);
         let root = match &work.told_work {
             Some((_, Some(piece))) => piece.root.clone(),
             _ => workspace.to_path_buf(),
         };
-        let texts = texts_of(&root, wanted.commented, &mut work.texts);
+        let texts = texts_of(&root, wanted.commented, &mut work.ids);
+        work.ids.end();
         let told = Some((wanted.times, review, texts));
         if work.told == told {
             return;
@@ -153,36 +160,193 @@ fn seconds_since_1970() -> i64 {
     now.map_or(0, |now| now.as_secs() as i64)
 }
 
-/// The id of the text of each file, which is read again only once it was written.
-fn texts_of(
-    root: &Path,
-    files: Vec<String>,
-    seen: &mut HashMap<PathBuf, (Stamp, String)>,
-) -> Texts {
-    let before = std::mem::take(seen);
-    let id_of = |path: &Path| {
+/// The ids of texts by [`text_id`]. One is worked out again only once its file was written.
+#[derive(Default)]
+struct Ids {
+    on_disk: HashMap<PathBuf, (Stamp, String)>,
+    in_git: HashMap<Oid, String>,
+    /// Those of the look before. What this one asks for is taken over.
+    before: Option<Box<Ids>>,
+}
+
+impl Ids {
+    fn begin(&mut self) {
+        let before = std::mem::take(self);
+        self.before = Some(Box::new(Self {
+            before: None,
+            ..before
+        }));
+    }
+
+    fn end(&mut self) {
+        self.before = None;
+    }
+
+    /// Of the file at `path`, None if there is none.
+    fn of_file(&mut self, path: &Path) -> Option<String> {
         let stamp = Stamp::of(path)?;
-        if let Some((known, id)) = before.get(path)
-            && *known == stamp
-        {
-            seen.insert(path.to_path_buf(), (stamp, id.clone()));
-            return Some(id.clone());
-        }
-        let id = Oid::hash_file(ObjectType::Blob, path).ok()?.to_string();
+        let before = self.before.as_ref();
+        let known = self
+            .on_disk
+            .get(path)
+            .or_else(|| before?.on_disk.get(path))
+            .filter(|(known, _)| *known == stamp);
+        let id = match known {
+            Some((_, id)) => id.clone(),
+            None => stamp.id_of(path).ok()?,
+        };
         if !stamp.can_mislead() {
-            seen.insert(path.to_path_buf(), (stamp, id.clone()));
+            self.on_disk.insert(path.to_path_buf(), (stamp, id.clone()));
         }
         Some(id)
-    };
-    let mut id_of = id_of;
+    }
+
+    /// Of a text that git has.
+    fn of_blob(&mut self, repo: &Repository, blob: Oid) -> Result<String> {
+        let before = self.before.as_ref();
+        let known = self.in_git.get(&blob).or_else(|| before?.in_git.get(&blob));
+        let id = match known {
+            Some(id) => id.clone(),
+            None => id_of_blob(repo, blob)?,
+        };
+        self.in_git.insert(blob, id.clone());
+        Ok(id)
+    }
+
+    /// Those of both sides of `change`, or None if one cannot be read. The new one is `left_out` of
+    /// the disk where that is given.
+    fn of(
+        &mut self,
+        files: &WorkspaceRepository,
+        change: &Change,
+        left_out: Option<Oid>,
+    ) -> Option<TextIds> {
+        let (old_mode, new_mode) = change.modes;
+        let mut in_git = |id: Oid, mode: FileMode| match mode {
+            // Of another repository this one has the commit alone.
+            FileMode::Commit => Some(id.to_string()),
+            _ => self.of_blob(&files.repo, id).ok(),
+        };
+        let old = match &change.old {
+            Some((_, id)) => Some(in_git(*id, old_mode)?),
+            None => None,
+        };
+        let new = match (&change.new, left_out) {
+            (None, _) => None,
+            (_, Some(id)) => Some(in_git(id, new_mode)?),
+            (Some(new), None) => {
+                let path = files.path_of(new);
+                Some(match path.symlink_metadata().ok()?.is_dir() {
+                    true => commit_of(&path)?.to_string(),
+                    false => self.of_file(&path)?,
+                })
+            }
+        };
+        Some([old, new])
+    }
+}
+
+/// The commit that the repository in `folder` is at.
+fn commit_of(folder: &Path) -> Option<Oid> {
+    let head = Repository::open(folder).ok()?;
+    let head = head.head().ok()?;
+    Some(head.peel_to_commit().ok()?.id())
+}
+
+fn id_of_blob(repo: &Repository, blob: Oid) -> Result<String> {
+    let (size, _) = repo.odb()?.read_header(blob)?;
+    Ok(match size as u64 > LARGEST_READ {
+        true => blob.to_string(),
+        false => text_id(repo.find_blob(blob)?.content()),
+    })
+}
+
+impl Stamp {
+    /// The id of the text that the file at `path` has with this stamp.
+    fn id_of(&self, path: &Path) -> io::Result<String> {
+        if self.kind.is_symlink() {
+            let to = fs::read_link(path)?;
+            return Ok(text_id(to.as_os_str().as_encoded_bytes()));
+        }
+        if self.len > LARGEST_READ {
+            // Another time is taken as another text.
+            let modified = self.modified.unwrap_or(SystemTime::UNIX_EPOCH);
+            let since = modified.duration_since(SystemTime::UNIX_EPOCH);
+            let since = since.map_or(0, |since| since.as_nanos());
+            return Ok(format!("{} bytes at {since}", self.len));
+        }
+        text_id_of(fs::File::open(path)?)
+    }
+}
+
+/// The id of the text of each file.
+fn texts_of(root: &Path, files: Vec<String>, ids: &mut Ids) -> Texts {
     let with_id = |file: String| {
         // Slashes stand for this machine's own.
         let mut path = root.to_path_buf();
         path.extend(file.split('/'));
-        let id = id_of(&path);
+        let id = ids.of_file(&path);
         (file, id)
     };
     files.into_iter().map(with_id).collect()
+}
+
+/// Both texts of a file: the old one that `version` has at `old`, and the one at `new` on disk, or
+/// in git's index where it `is_left_out` there.
+pub fn review_texts(
+    workspace: &Path,
+    old: Option<(&Path, &str)>,
+    new: Option<(&Path, bool)>,
+) -> Result<[Option<ReviewText>; 2]> {
+    let of_git = |path: &Path, version: &str| -> Result<Option<ReviewText>> {
+        let (files, id) = match id_in_version(workspace, path, version) {
+            Ok(found) => found,
+            Err(err) if has_no_head(&err) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let (size, _) = files.repo.odb()?.read_header(id)?;
+        Ok(Some(match size as i64 > LARGEST_COUNTED {
+            true => ReviewText {
+                id: id_of_blob(&files.repo, id)?,
+                text: None,
+            },
+            false => {
+                let blob = files.repo.find_blob(id)?;
+                text_of_review(blob.content().to_vec())
+            }
+        }))
+    };
+    let of_disk = |path: &Path| -> Result<Option<ReviewText>> {
+        let Some(stamp) = Stamp::of(path) else {
+            return Ok(None);
+        };
+        Ok(Some(match stamp.kind.is_file() {
+            true if stamp.len as i64 <= LARGEST_COUNTED => {
+                text_of_review(fs::read(path)?)
+            }
+            _ => ReviewText {
+                id: stamp.id_of(path)?,
+                text: None,
+            },
+        }))
+    };
+    Ok([
+        old.map_or(Ok(None), |(path, version)| of_git(path, version))?,
+        match new {
+            Some((path, true)) => of_git(path, INDEX)?,
+            Some((path, false)) => of_disk(path)?,
+            None => None,
+        },
+    ])
+}
+
+fn text_of_review(bytes: Vec<u8>) -> ReviewText {
+    let id = text_id(&bytes);
+    let text = match is_binary(&bytes) {
+        true => None,
+        false => String::from_utf8(bytes).ok(),
+    };
+    ReviewText { id, text }
 }
 
 fn review(
@@ -213,7 +377,8 @@ fn review(
         base: name,
         commit: commit.map(|commit| commit.to_string()),
         is_related,
-        files: changed_files(&files, commit, &mut work.seen).map_err(told)?,
+        files: changed_files(&files, commit, &mut work.seen, &mut work.ids)
+            .map_err(told)?,
     })
 }
 
@@ -525,6 +690,7 @@ fn changed_files(
     files: &WorkspaceRepository,
     commit: Option<Oid>,
     seen: &mut Seen,
+    ids: &mut Ids,
 ) -> Result<Vec<ReviewFile>> {
     let repo = &files.repo;
     let tree = commit
@@ -685,6 +851,9 @@ fn changed_files(
                 lines,
                 is_repository: change.is_repository,
                 left_out: left_out.map(|id| id.to_string()),
+                texts: is_counted
+                    .then(|| ids.of(files, change, left_out))
+                    .flatten(),
             });
         }
     }
@@ -1293,14 +1462,14 @@ mod tests {
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
-            FileDiff, FileDiffKind, Review, ReviewBase, ReviewError, ReviewFile,
-            WorkName,
+            FileDiff, FileDiffKind, HEAD, Review, ReviewBase, ReviewError,
+            ReviewFile, ReviewText, WorkName, text_id,
         },
     };
 
     use super::{
         COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work,
-        references, review,
+        references, review, review_texts,
     };
     use crate::{
         dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
@@ -2050,6 +2219,7 @@ mod tests {
         let commit = ["-C", "tools/inner", "commit", "-q", "-m", "b"];
         repo.git(&["-C", "tools/inner", "add", "b.txt"]);
         repo.git(&commit);
+        let commit = repo.git(&["-C", "tools/inner", "rev-parse", "HEAD"]);
         let review = repo.against("HEAD");
         assert_eq!(
             review.files,
@@ -2058,6 +2228,7 @@ mod tests {
                 lines: None,
                 is_repository: true,
                 left_out: None,
+                texts: Some([None, Some(commit)]),
             }]
         );
         assert!(!format!("{review:?}").contains("inner/"), "{review:?}");
@@ -2515,7 +2686,11 @@ mod tests {
             };
             core_rpc.rx().try_iter().filter_map(of).last()
         };
-        let id = |name: &str| Some(repo.git(&["hash-object", name]));
+        let id = |name: &str| {
+            fs::read(repo.folder.path().join(name))
+                .ok()
+                .map(|text| text_id(&text))
+        };
         reviews.want(Some(ReviewBase::Automatic));
         assert_eq!(look(), Some(vec![]));
         let [a, b, gone] = ["a.txt", "b.txt", "gone.txt"].map(str::to_string);
@@ -2559,9 +2734,173 @@ mod tests {
             },
             _ => None,
         });
-        let id = |name: &str| Some(repo.git(&["hash-object", name]));
+        let id = |name: &str| {
+            fs::read(repo.folder.path().join(name))
+                .ok()
+                .map(|text| text_id(&text))
+        };
         let wanted = files.map(|name| (name.clone(), id(&name)));
         assert_eq!(told.unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_file_of_the_list_has_the_ids_of_its_texts() {
+        let mut repo = Repo::new();
+        let picture = |n: u8| [b"\x89PNG\0", &[n; 40][..]].concat();
+        let large = |word: &str| word.repeat(LARGEST_COUNTED as usize / 4 + 9);
+        repo.write("text", "one\r\ntwo\r\n");
+        repo.write("bom", "\u{feff}one\n");
+        repo.write("other", b"one \xe9\n");
+        repo.write("picture", picture(1));
+        repo.write("large", large("one\n"));
+        repo.write("was", lines("was"));
+        repo.write("gone", "gone\n");
+        repo.commit("first");
+        repo.write("text", "one\r\nthree\r\n");
+        repo.write("bom", "\u{feff}two\n");
+        repo.write("other", b"two \xe9\n");
+        repo.write("picture", picture(2));
+        repo.write("large", large("two\n"));
+        repo.git(&["mv", "was", "is"]);
+        repo.remove("gone");
+        repo.write("empty", "");
+        let review = repo.against("HEAD");
+        let root = repo.folder.path().to_path_buf();
+        assert_eq!(review.files.len(), 8);
+        for file in &review.files {
+            let new = file.diff.path();
+            let old = match &file.diff {
+                FileDiff::Renamed { old, .. } => old,
+                _ => new,
+            };
+            let name = new.file_name().unwrap().to_str().unwrap();
+            let name_in_git = format!("HEAD:./{}", file_name(old));
+            let was = repo.run(&["show", &name_in_git], None);
+            let was = was.status.success().then_some(was.stdout);
+            let bytes = [was, fs::read(new).ok()];
+            let ids = bytes.each_ref().map(|of| of.as_deref().map(text_id));
+            assert_eq!(file.texts, Some(ids.clone()), "{name}");
+
+            let texts =
+                review_texts(&root, Some((old, HEAD)), Some((new, false))).unwrap();
+            let has_text = !["other", "picture", "large"].contains(&name);
+            for ((text, id), bytes) in texts.into_iter().zip(ids).zip(bytes) {
+                let wanted = id.zip(bytes).map(|(id, bytes)| ReviewText {
+                    id,
+                    text: has_text.then(|| String::from_utf8(bytes).unwrap()),
+                });
+                assert!(text == wanted, "{name}");
+            }
+        }
+    }
+
+    fn file_name(path: &Path) -> &str {
+        path.file_name().unwrap().to_str().unwrap()
+    }
+
+    /// Git is told to take it as unchanged, and a person sees what the disk has.
+    #[test]
+    fn a_file_that_git_leaves_alone_has_the_id_of_its_text_on_disk() {
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            let mut repo = Repo::with(&["a.txt", "b.txt"]);
+            repo.write("a.txt", "staged\n");
+            repo.git(&["add", "a.txt"]);
+            repo.git(&["update-index", flag, "a.txt"]);
+            repo.write("a.txt", "on the disk\n");
+            let review = repo.against("HEAD");
+            let [file] = &review.files[..] else {
+                panic!("{flag}: {review:?}");
+            };
+            let ids = file.texts.as_ref().unwrap();
+            assert_eq!(ids[1], Some(text_id(b"on the disk\n")), "{flag}");
+            let path = file.diff.path();
+            let new = Some((path.as_path(), file.left_out.is_some()));
+            let texts =
+                review_texts(repo.folder.path(), Some((path, HEAD)), new).unwrap();
+            assert_eq!(&texts.map(|of| of.map(|of| of.id)), ids, "{flag}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_file_on_disk_has_an_id_too() {
+        let mut repo = Repo::with(&["a.txt", "b.txt"]);
+        // One that a sparse checkout leaves out, a repository in this one, and one that is too
+        // large to be read.
+        repo.write("a.txt", "staged\n");
+        repo.git(&["add", "a.txt"]);
+        repo.git(&["update-index", "--skip-worktree", "a.txt"]);
+        repo.remove("a.txt");
+        repo.write("in/c.txt", "c\n");
+        let inner = repo.folder.path().join("in");
+        let git = |args: &[&str]| {
+            let mut all = vec!["-C", inner.to_str().unwrap()];
+            all.extend(args);
+            repo.git(&all)
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "inner"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let huge = repo.folder.path().join("huge");
+        let make_huge = |bytes: u64| {
+            fs::File::create(&huge).unwrap().set_len(bytes).unwrap();
+        };
+        make_huge(super::LARGEST_READ + 1);
+        let new_of = |review: &Review, name: &str| {
+            let is_it = |file: &&ReviewFile| file_name(file.diff.path()) == name;
+            let file = review.files.iter().find(is_it).unwrap();
+            file.texts.clone().unwrap()[1].clone().unwrap()
+        };
+        let review = repo.against("HEAD");
+        assert_eq!(new_of(&review, "a.txt"), text_id(b"staged\n"));
+        assert_eq!(new_of(&review, "in"), commit);
+        let before = new_of(&review, "huge");
+        let texts =
+            review_texts(repo.folder.path(), None, Some((&huge, false))).unwrap();
+        let [None, Some(text)] = texts else {
+            panic!("{texts:?}");
+        };
+        assert_eq!(text.id, before);
+        let a = repo.folder.path().join("a.txt");
+        let texts = review_texts(repo.folder.path(), None, Some((&a, true)));
+        assert_eq!(
+            texts.unwrap()[1].clone().unwrap().text.as_deref(),
+            Some("staged\n")
+        );
+        make_huge(super::LARGEST_READ + 2);
+        let review = repo.against("HEAD");
+        assert_ne!(new_of(&review, "huge"), before);
+    }
+
+    /// Prints the times of a list with many files, for a person who asks for it.
+    #[test]
+    #[ignore = "it is slow and measures alone"]
+    fn times_of_the_ids_of_many_files() {
+        let mut repo = Repo::new();
+        let text = |n: usize, word: &str| -> String {
+            (0..500)
+                .map(|line| format!("{word} {n} {line} of these\n"))
+                .collect()
+        };
+        let name = |n: usize| format!("{}/{n}.txt", n % 50);
+        for n in 0..COUNTED_AT_MOST {
+            repo.write(&name(n), text(n, "was"));
+        }
+        repo.commit("first");
+        for n in 0..COUNTED_AT_MOST {
+            repo.write(&name(n), text(n, "is"));
+        }
+        thread::sleep(super::ROUNDED_TO * 2);
+        for round in ["the first look", "a look after"] {
+            let begun = std::time::Instant::now();
+            repo.work.ids.begin();
+            repo.against("HEAD");
+            println!("{round}: {:?}", begun.elapsed());
+        }
+        repo.work.ids = Default::default();
+        let begun = std::time::Instant::now();
+        repo.against("HEAD");
+        println!("the ids of {COUNTED_AT_MOST} alone: {:?}", begun.elapsed());
     }
 
     #[test]

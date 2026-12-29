@@ -51,7 +51,7 @@ use crate::{
     disk,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
-    review::{self, Reviews},
+    review::{self, Reviews, review_texts},
     terminal::{Terminal, TerminalSender},
     watcher::{FileWatcher, Notify, WatchToken},
 };
@@ -457,6 +457,26 @@ impl ProxyHandler for Dispatcher {
                     })
                 };
                 self.respond_rpc(id, result);
+            }
+            ReviewTexts { old, new } => {
+                let workspace = self.workspace.clone().unwrap_or_default();
+                let proxy_rpc = self.proxy_rpc.clone();
+                thread::spawn(move || {
+                    let old =
+                        old.as_ref().map(|(path, of)| (path.as_path(), of.as_str()));
+                    let new = new.as_ref().map(|(path, of)| (path.as_path(), *of));
+                    let texts = review_texts(&workspace, old, new);
+                    let texts = texts.map_err(|err| RpcError {
+                        code: 0,
+                        message: git_message(&err),
+                    });
+                    proxy_rpc.handle_response(
+                        id,
+                        texts.map(|texts| ProxyResponse::ReviewTextsResponse {
+                            texts,
+                        }),
+                    );
+                });
             }
             GlobalSearch {
                 pattern,
@@ -2673,13 +2693,13 @@ pub(crate) fn git_message(err: &anyhow::Error) -> String {
     }
 }
 
-/// The id and the text of the file at `path` in the commit `version`, or in the index for
-/// [`INDEX`].
-fn file_of_commit(
+/// The repository, and what it calls the text of the file at `path` in the commit `version`, or in
+/// the index for [`INDEX`].
+pub(crate) fn id_in_version(
     workspace_path: &Path,
     path: &Path,
     version: &str,
-) -> Result<(String, String)> {
+) -> Result<(WorkspaceRepository, Oid)> {
     let files = WorkspaceRepository::of(workspace_path)?;
     let repo = &files.repo;
     let path = files.path_in_git(path)?;
@@ -2699,7 +2719,18 @@ fn file_of_commit(
         }
         tree_entry.id()
     };
-    let blob = repo.find_blob(id)?;
+    Ok((files, id))
+}
+
+/// The id and the text of the file at `path` in the commit `version`, or in the index for
+/// [`INDEX`].
+fn file_of_commit(
+    workspace_path: &Path,
+    path: &Path,
+    version: &str,
+) -> Result<(String, String)> {
+    let (files, id) = id_in_version(workspace_path, path, version)?;
+    let blob = files.repo.find_blob(id)?;
     let id = blob.id().to_string();
     let content = std::str::from_utf8(blob.content())
         .with_context(|| "it is not in UTF-8")?
@@ -2707,9 +2738,9 @@ fn file_of_commit(
     Ok((id, content))
 }
 
-/// Whether `err` of [`file_of_commit`] says only that no commit has the file: git does not know it,
+/// Whether `err` of [`id_in_version`] says only that no commit has the file: git does not know it,
 /// nothing is committed yet, or there is no repository.
-fn has_no_head(err: &anyhow::Error) -> bool {
+pub(crate) fn has_no_head(err: &anyhow::Error) -> bool {
     if err.is::<std::path::StripPrefixError>() {
         return true;
     }

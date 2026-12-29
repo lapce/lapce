@@ -1,6 +1,6 @@
 //! Where the lines of a comment are in a text that is another than the one they were written on.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 use floem_rope::Rope;
 use lapce_core::buffer::{
@@ -10,6 +10,9 @@ use lapce_core::buffer::{
 
 /// The lines on each side that a moved block is known by.
 const AROUND: usize = 3;
+
+/// A block with as many lines that say something is known without those around it.
+const SAYS_ENOUGH: usize = 3;
 
 /// What became of the lines of a comment, if they are not as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,19 +50,17 @@ impl CommentPlace {
         let first = lines.start.min(last);
         let lines = first..lines.end.clamp(first + 1, last + 1);
         let places = lines_now(changes, &lines);
-        let says_something = |line: usize| {
-            text(was, line)
-                .chars()
-                .any(|letter| letter.is_alphanumeric())
-        };
         let is_all_kept = places.iter().all(|line| matches!(line, Line::Kept(_)));
         // A bracket or an empty line is found in any text.
         let is_any_kept = lines.clone().zip(&places).any(|(line, place)| {
-            matches!(place, Line::Kept(_)) && says_something(line)
+            matches!(place, Line::Kept(_)) && says_something(was, line)
         });
         if !is_all_kept
             && !is_any_kept
-            && let Some(start) = moved_to([was, now], changes, &lines)
+            && let Some(start) =
+                NewLines::of(now, changes).place_of(was, &lines, |line| {
+                    matches!(places[line - lines.start], Line::Kept(_))
+                })
         {
             return Self {
                 lines: start..start + lines.len(),
@@ -90,7 +91,7 @@ impl CommentPlace {
 }
 
 /// A line without its line break.
-fn text(of: &Rope, line: usize) -> Cow<'_, str> {
+pub(super) fn text(of: &Rope, line: usize) -> Cow<'_, str> {
     let end = of.line_end_offset(line, true);
     of.slice_to_cow(of.offset_of_line(line)..end)
 }
@@ -134,31 +135,98 @@ fn lines_now(changes: &[DiffLines], lines: &Range<usize>) -> Vec<Line> {
     places
 }
 
-/// Where `lines` begin, if they and those around them are among the new lines, and only once.
-fn moved_to(
-    [was, now]: [&Rope; 2],
-    changes: &[DiffLines],
-    lines: &Range<usize>,
-) -> Option<usize> {
-    let from = lines.start.saturating_sub(AROUND);
-    let to = (lines.end + AROUND).min(was.last_line() + 1);
-    let block: Vec<_> = (from..to).map(|line| text(was, line)).collect();
-    let mut found = None;
-    for change in changes {
-        let DiffLines::Right(new) = change else {
-            continue;
-        };
-        let new_lines: Vec<_> = new.clone().map(|line| text(now, line)).collect();
-        for (n, place) in new_lines.windows(block.len()).enumerate() {
-            if place == block {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(new.start + n + lines.start - from);
-            }
+/// The lines of a text that another does not have, to look for moved ones among.
+pub(super) struct NewLines<'a> {
+    now: &'a Rope,
+    /// In their order.
+    runs: Vec<Range<usize>>,
+    by_text: HashMap<Cow<'a, str>, Vec<usize>>,
+}
+
+impl<'a> NewLines<'a> {
+    /// `changes` are what [`diff_lines`] says of another text and `now`.
+    ///
+    /// [`diff_lines`]: crate::editor::diff_lines::diff_lines
+    pub(super) fn of(now: &'a Rope, changes: &[DiffLines]) -> Self {
+        let runs = changes.iter().filter_map(|change| match change {
+            DiffLines::Right(lines) => Some(lines.clone()),
+            _ => None,
+        });
+        let runs: Vec<_> = runs.collect();
+        let mut by_text: HashMap<_, Vec<_>> = HashMap::new();
+        for line in runs.iter().cloned().flatten() {
+            by_text.entry(text(now, line)).or_default().push(line);
         }
+        Self { now, runs, by_text }
     }
-    found
+
+    fn is_new(&self, line: usize) -> bool {
+        let at = self.runs.partition_point(|run| run.end <= line);
+        self.runs.get(at).is_some_and(|run| run.contains(&line))
+    }
+
+    /// Where the block `lines` of `was` begins now, if it stands somewhere once. Those of it that
+    /// are not `is_kept` are among the new lines there. A block that says little is known by the
+    /// lines around it: "return None;" can be written in any place.
+    pub(super) fn place_of(
+        &self,
+        was: &Rope,
+        lines: &Range<usize>,
+        is_kept: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        // Of a bracket or an empty line it is not sure whose one the comparison has kept.
+        let moved = lines.clone().filter(|line| !is_kept(*line));
+        let (mut moved, others): (Vec<_>, Vec<_>) =
+            moved.partition(|line| says_something(was, *line));
+        let says = moved.len();
+        if says == 0 {
+            moved = others;
+        }
+        if says >= SAYS_ENOUGH
+            && let Some(start) = self.stands_once(was, lines, &moved)
+        {
+            return Some(start);
+        }
+        let around = lines.start.saturating_sub(AROUND)
+            ..(lines.end + AROUND).min(was.last_line() + 1);
+        let start = self.stands_once(was, &around, &moved)?;
+        Some(start + lines.start - around.start)
+    }
+
+    fn stands_once(
+        &self,
+        was: &Rope,
+        lines: &Range<usize>,
+        moved: &[usize],
+    ) -> Option<usize> {
+        let places = moved.iter().map(|line| {
+            let places = self.by_text.get(&text(was, *line))?;
+            Some((*line, places))
+        });
+        let places: Option<Vec<_>> = places.collect();
+        // The one that is there the fewest times leaves the fewest places to look at.
+        let (known_by, places) =
+            places?.into_iter().min_by_key(|(_, places)| places.len())?;
+        let last = self.now.last_line() + 1;
+        let is_here = |start: usize| {
+            start + lines.len() <= last
+                && moved
+                    .iter()
+                    .all(|line| self.is_new(start + line - lines.start))
+                && lines.clone().all(|line| {
+                    text(was, line) == text(self.now, start + line - lines.start)
+                })
+        };
+        let starts = places
+            .iter()
+            .filter_map(|place| place.checked_sub(known_by - lines.start));
+        let mut found = starts.filter(|start| is_here(*start));
+        found.next().filter(|_| found.next().is_none())
+    }
+}
+
+pub(super) fn says_something(of: &Rope, line: usize) -> bool {
+    text(of, line).chars().any(char::is_alphanumeric)
 }
 
 #[cfg(test)]
@@ -379,5 +447,41 @@ mod tests {
             with_a_sign * 100 < untouched,
             "{with_a_sign} of {untouched}"
         );
+    }
+
+    #[test]
+    fn a_comment_goes_with_a_function_that_moves() {
+        let function = |name: &str| {
+            let of = |n| format!("    {name}.step({n});\n");
+            let body: String = (0..6).map(of).collect();
+            format!("fn {name}() {{\n{body}}}\n\n")
+        };
+        let of = |names: &[&str]| -> String {
+            names.iter().map(|name| function(name)).collect()
+        };
+        let was = of(&["one", "two", "three", "four", "five"]);
+        let now = of(&["one", "three", "four", "two", "five"]);
+        for line in 10..15 {
+            assert_at(&was, &now, line..line + 1, line + 18..line + 19, None);
+        }
+        // Beside the first line and the last one are others now.
+        for line in [9, 15] {
+            assert_eq!(find(&was, &now, line..line + 1).sign, GONE);
+        }
+        assert_at(&was, &now, 10..13, 28..31, None);
+        assert_at(&was, &now, 9..17, 27..35, None);
+    }
+
+    #[test]
+    fn a_line_that_is_written_anew_elsewhere_is_not_the_one_that_went() {
+        let was = format!("{}return;\n{}", numbered("a", 0..9), numbered("b", 0..9));
+        let now = format!("{}return;\n", was.replace("return;\n", ""));
+        assert_at(&was, &now, 9..10, 8..9, GONE);
+        // The three lines around it do not say where, as they are there twice.
+        let twice =
+            |lines: &str| format!("{}{lines}c\n{lines}", numbered("a", 0..9));
+        let lines = "x 1\nx 2\nx 3\nx 4\n";
+        let was = format!("{lines}{}", numbered("a", 0..9));
+        assert_at(&was, &twice(lines), 0..4, 0..1, GONE);
     }
 }

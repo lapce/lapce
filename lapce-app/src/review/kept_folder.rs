@@ -1,83 +1,166 @@
-//! Comments on this machine's disk, a folder for each piece of work, which several Lapces can have
-//! open at once.
+//! What is kept of reviews on this machine's disk, a folder for each piece of work, which several
+//! Lapces can have open at once.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
-    ffi::OsString,
+    ffi::OsStr,
     fs::{self, File},
     io::{ErrorKind, Write},
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Context, Result};
-use lapce_rpc::source_control::{WorkBefore, WorkName};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
-use super::comment::{Comment, joined};
-
-/// The version of the format of [`Kept`]. An older Lapce goes on with a file of its own version,
-/// whose comments are joined with those here.
-const VERSION: u32 = 1;
+use floem_store::Patch;
+use lapce_rpc::source_control::{WorkBefore, WorkName, text_id};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The next number, which all versions have in one file.
 const NEXT_NUMBER: &str = "next-number";
 
-const TEXTS: &str = "texts";
-
 const LOCK: &str = "lock";
 
-/// The texts that comments were written on, by [`text_id`].
+/// Texts by [`text_id`].
 pub type Texts = HashMap<String, Arc<str>>;
 
-pub fn text_id(text: &str) -> String {
-    hex(text.as_bytes())
+/// Something of a piece of work that is kept, a list of it in a file of its own.
+pub trait Kept:
+    Clone + PartialEq + Serialize + DeserializeOwned + Patch + Send + 'static
+{
+    /// What all of them are called, also in their file and by it.
+    const NAME: &'static str;
+
+    /// The version of the format. An older Lapce goes on with a file of its own version, which is
+    /// joined with the one of this.
+    const VERSION: u32;
+
+    /// The folder of the texts that they are about. An older Lapce takes those from the folder of
+    /// one kind that none of the kind needs.
+    const TEXTS: &'static str;
+
+    /// Whether their texts are read with them.
+    const IS_READ_WITH_TEXTS: bool;
+
+    /// Whether a text is safe on the disk before what is about it is there. Where it is not, one
+    /// that is lost with the power is as one that never was.
+    const HAS_SAFE_TEXTS: bool;
+
+    /// What a window has beside them.
+    type Beside: Default;
+
+    /// What a window has changed, on its way to the disk.
+    type Change: Send;
+
+    fn to_write(all: &[Self], beside: &mut Self::Beside) -> Self::Change;
+
+    /// Two changes as one.
+    fn both(before: Self::Change, after: Self::Change) -> Self::Change;
+
+    /// The texts that a change brings along.
+    fn texts_with(change: &Self::Change) -> HashMap<&str, Cow<'_, str>>;
+
+    /// Those on the disk with the change. `text` reads one from there.
+    fn changed(
+        on_disk: Vec<Self>,
+        change: &Self::Change,
+        text: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Vec<Self>;
+
+    /// What a window has after an answer of the disk. `has_changed` if it has changed more since.
+    fn taken_in(
+        ours: Vec<Self>,
+        on_disk: Vec<Self>,
+        has_changed: bool,
+        beside: &mut Self::Beside,
+        texts: Texts,
+    ) -> Vec<Self>;
+
+    /// Those of files of two versions.
+    fn joined(all: Vec<Self>, others: &[Self]) -> Vec<Self>;
+
+    /// The ids of the texts that it needs.
+    fn texts(&self) -> impl Iterator<Item = &str>;
+
+    /// Whether it was there when the work went on under another name.
+    fn was_there(&self, before: &WorkBefore) -> bool;
+
+    /// Whether it is but a trace of one, which no other work needs.
+    fn is_gone(&self) -> bool;
+
+    /// Notes that it went on from the base's own branch. Whether that is something to write.
+    fn goes_along(&mut self) -> bool;
+
+    /// Gives those a number that need one, from `next` on, and says which is the next one then.
+    /// None where they have no numbers.
+    fn give_numbers(all: &mut [Self], next: Option<u32>) -> Option<u32>;
 }
 
 /// Short, as Windows takes no path of more than 260 letters, and there are three in one.
-fn hex(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    hash[..10]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+fn short_name(name: &str) -> String {
+    text_id(name.as_bytes())
 }
 
 /// What a file has.
-#[derive(Default, Serialize, Deserialize)]
-struct Kept {
+#[derive(Serialize, Deserialize)]
+struct OnDisk<T> {
     /// For a person who looks into the folder.
     of: String,
-    comments: Vec<Comment>,
+    /// By their name.
+    #[serde(flatten)]
+    all: HashMap<String, Vec<T>>,
 }
 
-/// The comments of a repository's pieces of work.
-#[derive(Clone, Debug)]
-pub struct CommentFolder {
+/// Those of one kind of a repository's pieces of work.
+#[derive(Debug)]
+pub struct KeptFolder<T> {
     folder: PathBuf,
     repository: String,
     version: u32,
+    kind: PhantomData<fn() -> T>,
 }
 
-impl CommentFolder {
+impl<T> Clone for KeptFolder<T> {
+    fn clone(&self) -> Self {
+        Self {
+            folder: self.folder.clone(),
+            repository: self.repository.clone(),
+            version: self.version,
+            kind: PhantomData,
+        }
+    }
+}
+
+impl<T: Kept> KeptFolder<T> {
     /// The one within `folder` for a repository, by its machine and its common folder.
     pub fn new(folder: &Path, machine: &str, repository: &Path) -> Self {
         let repository = format!("{machine} {}", repository.display());
         Self {
-            folder: folder.join(hex(repository.as_bytes())),
+            folder: folder.join(short_name(&repository)),
             repository,
-            version: VERSION,
+            version: T::VERSION,
+            kind: PhantomData,
         }
     }
 
-    /// The comments of `work`. If that never had any it gets those of the nearest work before it
-    /// that has.
+    /// As a Lapce of another version has it.
+    #[cfg(test)]
+    pub(super) fn of_version(self, version: u32) -> Self {
+        Self { version, ..self }
+    }
+
+    #[cfg(test)]
+    pub(super) fn texts_folder(&self, work: &WorkName) -> PathBuf {
+        self.folder_of(work).join(T::TEXTS)
+    }
+
+    /// Those of `work`. If that never had any it gets those of the nearest work before it that has.
     pub fn open(
         &self,
         work: &WorkName,
         before: &[WorkBefore],
-    ) -> Result<(Vec<Comment>, Texts)> {
+    ) -> Result<(Vec<T>, Texts)> {
         // Nothing is made for one that has none.
         if !self.folder.exists() {
             return Ok(Default::default());
@@ -88,136 +171,133 @@ impl CommentFolder {
             if had || !self.has_had_any(&before.name) {
                 continue;
             }
-            let all = self.read(&before.name)?.comments;
-            let was_there = |comment: &&Comment| {
-                comment.written / 1000 <= before.until
-                    && !(before.is_of_base && comment.gone_along)
-            };
-            let there: Vec<_> = all.iter().filter(was_there).cloned().collect();
+            let mut all = self.read(&before.name)?.kept;
+            let has_any = !all.is_empty();
+            let mut there: Vec<_> =
+                all.iter_mut().filter(|of| of.was_there(before)).collect();
             // It had none then, and what is farther back went on past it.
-            if there.is_empty() && !all.is_empty() {
+            if there.is_empty() && has_any {
                 continue;
             }
-            let along: Vec<_> = there
-                .into_iter()
-                .filter(|comment| !comment.is_deleted)
-                .collect();
-            if along.is_empty() {
+            there.retain(|of| !of.is_gone());
+            if there.is_empty() {
                 break;
             }
+            let along: Vec<_> = there.iter().map(|of| (**of).clone()).collect();
             self.copy(&before.name, work, &along)?;
             if before.is_of_base {
-                let ids: HashSet<_> =
-                    along.iter().map(|comment| &comment.id).collect();
-                let mut all = all.clone();
-                for comment in &mut all {
-                    comment.gone_along |= ids.contains(&comment.id);
+                let went = there.iter_mut().map(|of| of.goes_along());
+                if went.filter(|is_change| *is_change).count() > 0 {
+                    self.write(&before.name, &all)?;
                 }
-                self.write(&before.name, &all)?;
             }
             had = true;
         }
         if !had {
             return Ok(Default::default());
         }
-        let read = self.read(work)?;
-        let texts = self.texts(work, &read.comments, &Texts::new());
-        Ok((read.comments, texts))
+        let kept = self.read(work)?.kept;
+        let texts = match T::IS_READ_WITH_TEXTS {
+            true => self.texts(work, kept.iter().flat_map(T::texts)),
+            false => Texts::new(),
+        };
+        Ok((kept, texts))
     }
 
-    /// Joins `ours` with what another Lapce has written since, and gives all that then are, with
-    /// their numbers. `texts` has those that `ours` were written on.
+    /// Puts `change` onto what is there, which another Lapce can have written, and gives all that
+    /// then are, with the texts that `change` does not have.
     pub fn join(
         &self,
         work: &WorkName,
-        ours: &[Comment],
-        texts: &Texts,
-    ) -> Result<Vec<Comment>> {
-        fs::create_dir_all(self.folder_of(work).join(TEXTS))?;
+        change: &T::Change,
+    ) -> Result<(Vec<T>, Texts)> {
+        let folder = self.folder_of(work).join(T::TEXTS);
+        fs::create_dir_all(&folder)?;
         let _lock = self.lock()?;
         let read = self.read(work)?;
-        let mut all = joined(read.comments, ours);
+        let mut all = T::changed(read.kept, change, &|id| self.text(work, id));
         self.give_numbers(work, &mut all)?;
-        let folder = self.folder_of(work).join(TEXTS);
-        for id in texts_of(&all) {
-            if let Some(text) = texts.get(id)
-                && !folder.join(id).exists()
-            {
-                write_whole(&folder.join(id), text.as_bytes())?;
+        let needed: HashSet<_> = all.iter().flat_map(T::texts).collect();
+        let texts = T::texts_with(change);
+        for id in &needed {
+            if let Some(text) = texts.get(id) {
+                let path = folder.join(id);
+                let there = fs::read(&path).ok();
+                if there.is_none_or(|there| there != text.as_bytes()) {
+                    write_whole(&path, text.as_bytes(), T::HAS_SAFE_TEXTS)?;
+                }
             }
         }
         self.write(work, &all)?;
-        let mut used: HashSet<_> = texts_of(&all).map(str::to_string).collect();
-        used.extend(read.used_by_older);
         if !read.has_others {
+            let is_needed = |name: &OsStr| {
+                name.to_str().is_some_and(|name| {
+                    needed.contains(name) || read.used_by_older.contains(name)
+                })
+            };
             for entry in fs::read_dir(&folder)?.flatten() {
-                let name = entry.file_name();
-                if !name.to_str().is_some_and(|name| used.contains(name)) {
+                if !is_needed(&entry.file_name()) {
                     let _ = fs::remove_file(entry.path());
                 }
             }
         }
-        Ok(all)
+        let texts = match T::IS_READ_WITH_TEXTS {
+            true => {
+                let more = needed.iter().copied();
+                self.texts(work, more.filter(|id| !texts.contains_key(id)))
+            }
+            false => Texts::new(),
+        };
+        Ok((all, texts))
     }
 
-    /// The texts of `comments` that are not `known`, but for those that another Lapce has just
-    /// taken away.
-    pub fn texts(
+    /// Those that another Lapce has just taken away are not among them.
+    fn texts<'a>(
         &self,
         work: &WorkName,
-        comments: &[Comment],
-        known: &Texts,
+        ids: impl Iterator<Item = &'a str>,
     ) -> Texts {
-        let folder = self.folder_of(work).join(TEXTS);
-        let ids: HashSet<_> = texts_of(comments).collect();
+        let ids: HashSet<_> = ids.collect();
         ids.into_iter()
-            .filter(|id| !known.contains_key(*id))
-            .filter_map(|id| {
-                let text = fs::read_to_string(folder.join(id)).ok()?;
-                Some((id.to_string(), text.into()))
-            })
+            .filter_map(|id| Some((id.to_string(), self.text(work, id)?.into())))
             .collect()
     }
 
-    fn give_numbers(&self, work: &WorkName, all: &mut [Comment]) -> Result<()> {
-        let highest = all.iter().filter_map(|comment| comment.number).max();
+    /// A text that something of `work` is about.
+    pub fn text(&self, work: &WorkName, id: &str) -> Option<String> {
+        let path = self.folder_of(work).join(T::TEXTS).join(id);
+        let text = fs::read_to_string(path).ok()?;
+        // It can be one that was not whole on the disk when the power went.
+        (text_id(text.as_bytes()) == id).then_some(text)
+    }
+
+    fn give_numbers(&self, work: &WorkName, all: &mut [T]) -> Result<()> {
         let path = self.folder_of(work).join(NEXT_NUMBER);
         let kept = fs::read_to_string(&path).ok();
         let kept: Option<u32> = kept.and_then(|next| next.trim().parse().ok());
-        let first = kept.unwrap_or(1).max(highest.map_or(1, |n| n + 1));
-        let mut next = first;
-        for comment in all.iter_mut() {
-            if comment.number.is_none() && !comment.is_deleted {
-                comment.number = Some(next);
-                next += 1;
-            }
-        }
-        if kept != Some(next) {
-            // Before the comments, so that none of these is given again.
-            write_whole(&path, next.to_string().as_bytes())?;
+        let next = T::give_numbers(all, kept);
+        if let Some(next) = next.filter(|_| next != kept) {
+            // Before those that have them, so that none of these is given again.
+            write_whole(&path, next.to_string().as_bytes(), true)?;
         }
         Ok(())
     }
 
-    fn copy(
-        &self,
-        from: &WorkName,
-        to: &WorkName,
-        comments: &[Comment],
-    ) -> Result<()> {
+    fn copy(&self, from: &WorkName, to: &WorkName, all: &[T]) -> Result<()> {
         let [from, to_folder] = [from, to].map(|work| self.folder_of(work));
-        fs::create_dir_all(to_folder.join(TEXTS))?;
-        for id in texts_of(comments) {
+        fs::create_dir_all(to_folder.join(T::TEXTS))?;
+        let ids: HashSet<_> = all.iter().flat_map(T::texts).collect();
+        for id in ids {
             let [from, to] =
-                [&from, &to_folder].map(|folder| folder.join(TEXTS).join(id));
+                [&from, &to_folder].map(|folder| folder.join(T::TEXTS).join(id));
             if let Ok(text) = fs::read(from) {
-                write_whole(&to, &text)?;
+                write_whole(&to, &text, T::HAS_SAFE_TEXTS)?;
             }
         }
         if let Ok(next) = fs::read(from.join(NEXT_NUMBER)) {
-            write_whole(&to_folder.join(NEXT_NUMBER), &next)?;
+            write_whole(&to_folder.join(NEXT_NUMBER), &next, true)?;
         }
-        self.write(to, comments)
+        self.write(to, all)
     }
 
     /// Also if a file of them cannot be read.
@@ -227,14 +307,18 @@ impl CommentFolder {
         };
         files
             .flatten()
-            .any(|file| version_of(&file.file_name()).is_some())
+            .any(|file| version_of(T::NAME, &file.file_name()).is_some())
     }
 
-    fn read(&self, work: &WorkName) -> Result<Read> {
+    fn read(&self, work: &WorkName) -> Result<Read<T>> {
         let folder = self.folder_of(work);
-        let mut read = Read::default();
+        let mut read = Read {
+            kept: Vec::new(),
+            used_by_older: HashSet::new(),
+            has_others: false,
+        };
         for version in 1..=self.version {
-            let path = folder.join(file_name(version));
+            let path = folder.join(file_name(T::NAME, version));
             let text = match fs::read(&path) {
                 Ok(text) => text,
                 Err(err) if err.kind() == ErrorKind::NotFound => continue,
@@ -243,18 +327,19 @@ impl CommentFolder {
                     return Err(err).context(path);
                 }
             };
-            match serde_json::from_slice::<Kept>(&text) {
+            match of_file(&text) {
                 Ok(kept) => {
                     if version < self.version {
-                        let texts = texts_of(&kept.comments).map(str::to_string);
-                        read.used_by_older.extend(texts);
+                        let texts = kept.iter().flat_map(T::texts);
+                        read.used_by_older.extend(texts.map(str::to_string));
                     }
-                    read.comments = joined(read.comments, &kept.comments);
+                    read.kept = T::joined(read.kept, &kept);
                 }
                 Err(err) => {
                     let aside = put_aside(&path)?;
                     tracing::error!(
-                        "The comments in {} cannot be read: {err}. They are now in {}.",
+                        "The review {} in {} cannot be read: {err}. They are now in {}.",
+                        T::NAME,
                         path.display(),
                         aside.display()
                     );
@@ -264,25 +349,25 @@ impl CommentFolder {
         if let Ok(files) = fs::read_dir(&folder) {
             read.has_others = files.flatten().any(|file| {
                 let name = file.file_name();
-                version_of(&name).is_some_and(|version| {
-                    version > self.version || name != *file_name(version)
+                version_of(T::NAME, &name).is_some_and(|version| {
+                    version > self.version || name != *file_name(T::NAME, version)
                 })
             });
         }
         Ok(read)
     }
 
-    fn write(&self, work: &WorkName, comments: &[Comment]) -> Result<()> {
+    fn write(&self, work: &WorkName, all: &[T]) -> Result<()> {
         let of = match work {
             WorkName::Branch(name) => name,
             WorkName::Commit(id) => id,
         };
-        let kept = Kept {
+        let kept = OnDisk {
             of: format!("{}, {of}", self.repository),
-            comments: comments.to_vec(),
+            all: HashMap::from([(T::NAME.to_string(), all.to_vec())]),
         };
-        let path = self.folder_of(work).join(file_name(self.version));
-        write_whole(&path, &serde_json::to_vec_pretty(&kept)?)
+        let path = self.folder_of(work).join(file_name(T::NAME, self.version));
+        write_whole(&path, &serde_json::to_vec_pretty(&kept)?, true)
     }
 
     fn folder_of(&self, work: &WorkName) -> PathBuf {
@@ -291,10 +376,10 @@ impl CommentFolder {
             WorkName::Branch(name) => format!("branch {name}"),
             WorkName::Commit(id) => format!("commit {id}"),
         };
-        self.folder.join(hex(name.as_bytes()))
+        self.folder.join(short_name(&name))
     }
 
-    /// One for all works of the repository, as comments go from one to another.
+    /// One for all works of the repository, as they go from one to another.
     fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.folder)?;
         let lock = File::options()
@@ -307,30 +392,30 @@ impl CommentFolder {
     }
 }
 
-#[derive(Default)]
-struct Read {
-    comments: Vec<Comment>,
+struct Read<T> {
+    kept: Vec<T>,
     used_by_older: HashSet<String>,
-    /// Whether there is a file of a newer version, or one that was put aside. Their comments can be
-    /// written on texts that no comment here is.
+    /// Whether there is a file of a newer version, or one that was put aside. They can need texts
+    /// that nothing here does.
     has_others: bool,
 }
 
-fn file_name(version: u32) -> String {
-    format!("comments-{version}.json")
+fn of_file<T: Kept>(text: &[u8]) -> Result<Vec<T>> {
+    let mut kept: OnDisk<T> = serde_json::from_slice(text)?;
+    let all = kept.all.remove(T::NAME);
+    all.with_context(|| format!("it has no {}", T::NAME))
 }
 
-/// The version of a file of comments, also of one that was put aside.
-fn version_of(name: &OsString) -> Option<u32> {
-    let name = name.to_str()?.strip_prefix("comments-")?;
+fn file_name(kind: &str, version: u32) -> String {
+    format!("{kind}-{version}.json")
+}
+
+/// The version of a file of this kind, also of one that was put aside.
+fn version_of(kind: &str, name: &OsStr) -> Option<u32> {
+    let name = name.to_str()?.strip_prefix(kind)?.strip_prefix('-')?;
     let (version, rest) = name.split_once('.')?;
     let is_one = rest == "json" || rest.starts_with("json.unreadable-");
     is_one.then(|| version.parse().ok())?
-}
-
-fn texts_of(comments: &[Comment]) -> impl Iterator<Item = &str> {
-    let about = comments.iter().flat_map(|comment| &comment.about);
-    about.map(|about| &*about.text)
 }
 
 /// Gives it a name that no file has.
@@ -347,14 +432,17 @@ fn put_aside(path: &Path) -> Result<PathBuf> {
     unreachable!("there is always another number")
 }
 
-/// Has the file at `path` be the old one or the whole new one, whenever this ends.
-fn write_whole(path: &Path, text: &[u8]) -> Result<()> {
+/// Has the file at `path` be the old one or the whole new one, whenever this ends. If it `is_safe`
+/// that is so too where the power goes.
+fn write_whole(path: &Path, text: &[u8], is_safe: bool) -> Result<()> {
     let mut new = path.as_os_str().to_os_string();
     new.push(".new");
     let new = PathBuf::from(new);
     let mut file = File::create(&new)?;
     file.write_all(text)?;
-    file.sync_data()?;
+    if is_safe {
+        file.sync_data()?;
+    }
     drop(file);
     fs::rename(new, path)?;
     Ok(())
@@ -369,7 +457,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::review::comment::{About, CommentSide, now};
+    use crate::review::comment::{
+        About, Comment, CommentSide, CommentsToWrite, now,
+    };
+
+    type CommentFolder = KeptFolder<Comment>;
 
     fn branch(name: &str) -> WorkName {
         WorkName::Branch(format!("refs/heads/{name}"))
@@ -385,15 +477,26 @@ mod tests {
             lines: 0..1,
             path: "a.txt".into(),
             base_path: None,
-            text: text_id(on),
+            text: text_id(on.as_bytes()),
         };
         Comment::new(text.into(), vec![about], true)
     }
 
     fn texts(all: &[&str]) -> Texts {
         all.iter()
-            .map(|text| (text_id(text), (*text).into()))
+            .map(|text| (text_id(text.as_bytes()), (*text).into()))
             .collect()
+    }
+
+    fn join(
+        folder: &CommentFolder,
+        work: &WorkName,
+        ours: &[Comment],
+        texts: &Texts,
+    ) -> Result<Vec<Comment>> {
+        let (comments, texts) = (ours.to_vec(), texts.clone());
+        let change = CommentsToWrite { comments, texts };
+        folder.join(work, &change).map(|(all, _)| all)
     }
 
     /// The number and the text of each that is not deleted.
@@ -405,7 +508,7 @@ mod tests {
     }
 
     fn kept_texts(folder: &CommentFolder, work: &WorkName) -> usize {
-        fs::read_dir(folder.folder_of(work).join(TEXTS))
+        fs::read_dir(folder.folder_of(work).join(Comment::TEXTS))
             .unwrap()
             .count()
     }
@@ -426,7 +529,7 @@ mod tests {
         assert_eq!(folder.open(&work, &[]).unwrap(), Default::default());
         assert_eq!(fs::read_dir(disk.path()).unwrap().count(), 0);
         let ours = [comment("one", "a\n"), comment("two", "a\n")];
-        let all = folder.join(&work, &ours, &texts(&["a\n"])).unwrap();
+        let all = join(&folder, &work, &ours, &texts(&["a\n"])).unwrap();
         assert_eq!(told(&all), [(1, "one"), (2, "two")]);
         let again = folder_in(disk.path()).open(&work, &[]).unwrap();
         assert_eq!(again, (all, texts(&["a\n"])));
@@ -444,17 +547,16 @@ mod tests {
         let folder = folder_in(disk.path());
         let work = branch("work");
         let ours = [comment("one", "a"), comment("two", "b")];
-        let mut all = folder.join(&work, &ours, &texts(&["a", "b"])).unwrap();
+        let mut all = join(&folder, &work, &ours, &texts(&["a", "b"])).unwrap();
         all[1].delete();
-        let mut all = folder.join(&work, &all, &Texts::new()).unwrap();
+        let mut all = join(&folder, &work, &all, &Texts::new()).unwrap();
         assert_eq!(kept_texts(&folder, &work), 2, "it can come back");
         all[1].end_way_back();
-        let all = folder.join(&work, &all, &Texts::new()).unwrap();
+        let all = join(&folder, &work, &all, &Texts::new()).unwrap();
         assert_eq!(kept_texts(&folder, &work), 1);
         assert_eq!(told(&all), [(1, "one")]);
-        let all = folder
-            .join(&work, &[comment("three", "a")], &texts(&["a"]))
-            .unwrap();
+        let all =
+            join(&folder, &work, &[comment("three", "a")], &texts(&["a"])).unwrap();
         assert_eq!(told(&all), [(1, "one"), (3, "three")]);
     }
 
@@ -464,19 +566,19 @@ mod tests {
         let folder = folder_in(disk.path());
         let work = branch("work");
         let one = [comment("one", "a")];
-        let mut here = folder.join(&work, &one, &texts(&["a"])).unwrap();
+        let mut here = join(&folder, &work, &one, &texts(&["a"])).unwrap();
         let mut there = folder.open(&work, &[]).unwrap().0;
         there[0].set_text("changed".into());
-        folder.join(&work, &there, &Texts::new()).unwrap();
+        join(&folder, &work, &there, &Texts::new()).unwrap();
         // The later change wins, also over one that is on disk already.
         here[0].changed = there[0].changed;
         here[0].delete();
-        let all = folder.join(&work, &here, &Texts::new()).unwrap();
+        let all = join(&folder, &work, &here, &Texts::new()).unwrap();
         assert_eq!(told(&all), []);
         there = all.clone();
         there[0].bring_back();
-        folder.join(&work, &there, &Texts::new()).unwrap();
-        let all = folder.join(&work, &here, &Texts::new()).unwrap();
+        join(&folder, &work, &there, &Texts::new()).unwrap();
+        let all = join(&folder, &work, &here, &Texts::new()).unwrap();
         assert_eq!(told(&all), [(1, "one")]);
     }
 
@@ -492,7 +594,7 @@ mod tests {
                     let mut ours = Vec::new();
                     for m in 0..10 {
                         ours.push(comment(&format!("{n} {m}"), "a"));
-                        ours = folder.join(work, &ours, &texts(&["a"])).unwrap();
+                        ours = join(&folder, work, &ours, &texts(&["a"])).unwrap();
                     }
                 });
             }
@@ -508,19 +610,16 @@ mod tests {
         let work = branch("work");
         let old = folder_in(disk.path());
         let new = CommentFolder {
-            version: VERSION + 1,
+            version: Comment::VERSION + 1,
             ..folder_in(disk.path())
         };
-        let mut of_old = old
-            .join(&work, &[comment("one", "a")], &texts(&["a"]))
-            .unwrap();
-        let all = new
-            .join(&work, &[comment("two", "b")], &texts(&["b"]))
-            .unwrap();
+        let mut of_old =
+            join(&old, &work, &[comment("one", "a")], &texts(&["a"])).unwrap();
+        let all = join(&new, &work, &[comment("two", "b")], &texts(&["b"])).unwrap();
         assert_eq!(told(&all), [(1, "one"), (2, "two")]);
         of_old.push(comment("three", "a"));
         of_old[0].set_text("changed".into());
-        let of_old = old.join(&work, &of_old, &texts(&["a"])).unwrap();
+        let of_old = join(&old, &work, &of_old, &texts(&["a"])).unwrap();
         assert_eq!(told(&of_old), [(1, "changed"), (3, "three")]);
         assert_eq!(kept_texts(&old, &work), 2, "the newer one's too");
         let (mut all, texts) = new.open(&work, &[]).unwrap();
@@ -531,7 +630,7 @@ mod tests {
             comment.delete();
             comment.end_way_back();
         }
-        new.join(&work, &all, &Texts::new()).unwrap();
+        join(&new, &work, &all, &Texts::new()).unwrap();
         let (all, texts) = old.open(&work, &[]).unwrap();
         assert_eq!((told(&all).len(), texts.len()), (2, 1));
     }
@@ -541,13 +640,11 @@ mod tests {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());
         let [work, old] = ["work", "old"].map(branch);
-        folder
-            .join(&work, &[comment("one", "a")], &texts(&["a"]))
-            .unwrap();
-        folder
-            .join(&old, &[comment("old", "a")], &texts(&["a"]))
-            .unwrap();
-        let path = folder.folder_of(&work).join(file_name(VERSION));
+        join(&folder, &work, &[comment("one", "a")], &texts(&["a"])).unwrap();
+        join(&folder, &old, &[comment("old", "a")], &texts(&["a"])).unwrap();
+        let path = folder
+            .folder_of(&work)
+            .join(file_name(Comment::NAME, Comment::VERSION));
         for n in 1..3 {
             fs::write(&path, "{ \"of").unwrap();
             // It has had some, and takes none of another work.
@@ -558,19 +655,18 @@ mod tests {
             let aside = format!("{}.unreadable-{n}", path.display());
             assert_eq!(fs::read_to_string(aside).unwrap(), "{ \"of");
         }
-        let all = folder
-            .join(&work, &[comment("two", "a")], &texts(&["a"]))
-            .unwrap();
+        let all =
+            join(&folder, &work, &[comment("two", "a")], &texts(&["a"])).unwrap();
         assert_eq!(told(&all), [(2, "two")], "the number is not given again");
         // A person can mend the file, whose comments were written on this text.
         let ours = [comment("three", "b")];
-        folder.join(&work, &ours, &texts(&["b"])).unwrap();
+        join(&folder, &work, &ours, &texts(&["b"])).unwrap();
         let mut all = folder.open(&work, &[]).unwrap().0;
         all.iter_mut().for_each(|comment| {
             comment.delete();
             comment.end_way_back();
         });
-        folder.join(&work, &all, &Texts::new()).unwrap();
+        join(&folder, &work, &all, &Texts::new()).unwrap();
         assert_eq!(kept_texts(&folder, &work), 2);
     }
 
@@ -584,10 +680,8 @@ mod tests {
         let mut later = comment("later", "b");
         later.written += 3_600_000;
         let of_near = [comment("one", "a"), deleted, later];
-        folder.join(&near, &of_near, &texts(&["a", "b"])).unwrap();
-        folder
-            .join(&far, &[comment("far", "a")], &texts(&["a"]))
-            .unwrap();
+        join(&folder, &near, &of_near, &texts(&["a", "b"])).unwrap();
+        join(&folder, &far, &[comment("far", "a")], &texts(&["a"])).unwrap();
         let steps = [
             before(WorkName::Commit("none".into()), false),
             before(near.clone(), false),
@@ -600,10 +694,10 @@ mod tests {
         // Each goes on by itself, and none comes twice.
         let mut all = all;
         all[0].delete();
-        folder.join(&work, &all, &Texts::new()).unwrap();
+        join(&folder, &work, &all, &Texts::new()).unwrap();
         assert_eq!(told(&folder.open(&work, &steps).unwrap().0), []);
         let more = [comment("more", "a")];
-        let all = folder.join(&work, &more, &self::texts(&["a"])).unwrap();
+        let all = join(&folder, &work, &more, &self::texts(&["a"])).unwrap();
         assert_eq!(told(&all), [(3, "more")]);
     }
 
@@ -613,26 +707,28 @@ mod tests {
         let folder = folder_in(disk.path());
         let [far, near, work, other] = ["far", "near", "work", "other"].map(branch);
         let ours = [comment("one", "a")];
-        folder.join(&far, &ours, &texts(&["a"])).unwrap();
+        join(&folder, &far, &ours, &texts(&["a"])).unwrap();
         let to_far = before(far.clone(), false);
         let mut all = folder.open(&near, &[to_far.clone()]).unwrap().0;
         let steps = [before(near.clone(), false), to_far.clone()];
         all[0].delete();
-        folder.join(&near, &all, &Texts::new()).unwrap();
+        join(&folder, &near, &all, &Texts::new()).unwrap();
         assert_eq!(folder.open(&work, &steps).unwrap().0, []);
         all[0].end_way_back();
-        folder.join(&near, &all, &Texts::new()).unwrap();
+        join(&folder, &near, &all, &Texts::new()).unwrap();
         assert_eq!(folder.open(&work, &steps).unwrap().0, []);
 
         // What was written after it went on says nothing of what it had then.
         let mut later = comment("later", "a");
         later.written += 3_600_000;
-        folder.join(&other, &[later], &texts(&["a"])).unwrap();
+        join(&folder, &other, &[later], &texts(&["a"])).unwrap();
         let steps = [before(other.clone(), false), to_far.clone()];
         assert_eq!(told(&folder.open(&work, &steps).unwrap().0), [(1, "one")]);
 
         // One whose file cannot be read has had some.
-        let broken = folder.folder_of(&other).join(file_name(VERSION));
+        let broken = folder
+            .folder_of(&other)
+            .join(file_name(Comment::NAME, Comment::VERSION));
         fs::write(broken, "{").unwrap();
         let again = branch("again");
         assert_eq!(folder.open(&again, &steps).unwrap().0, []);
@@ -643,16 +739,15 @@ mod tests {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());
         let [main, first, second] = ["main", "first", "second"].map(branch);
-        let mut here = folder
-            .join(&main, &[comment("one", "a")], &texts(&["a"]))
-            .unwrap();
+        let mut here =
+            join(&folder, &main, &[comment("one", "a")], &texts(&["a"])).unwrap();
         let steps = [before(main.clone(), true)];
         assert_eq!(told(&folder.open(&first, &steps).unwrap().0), [(1, "one")]);
         assert_eq!(folder.open(&second, &steps).unwrap().0, []);
         // Here nobody has told of that yet.
         here[0].set_text("changed".into());
         here.push(comment("two", "a"));
-        folder.join(&main, &here, &texts(&["a"])).unwrap();
+        join(&folder, &main, &here, &texts(&["a"])).unwrap();
         assert_eq!(told(&folder.open(&second, &steps).unwrap().0), [(2, "two")]);
         assert_eq!(folder.open(&main, &[]).unwrap().0.len(), 2);
     }
@@ -674,9 +769,7 @@ mod tests {
             }
             let text = format!("{n} {}", "long ".repeat(20_000));
             let ours = [comment(&text, &text)];
-            folder
-                .join(&branch("work"), &ours, &texts(&[&text]))
-                .unwrap();
+            join(&folder, &branch("work"), &ours, &texts(&[&text])).unwrap();
         }
     }
 
@@ -687,7 +780,7 @@ mod tests {
         let work = branch("work");
         let mut had = 0;
         for round in 0..8 {
-            let test = "review::comment_folder::tests::a_process_that_writes";
+            let test = "review::kept_folder::tests::a_process_that_writes";
             let mut process = Command::new(std::env::current_exe().unwrap())
                 .args([test, "--exact"])
                 .env(WRITES_IN, disk.path())
