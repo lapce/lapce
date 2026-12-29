@@ -107,14 +107,6 @@ fn make_with(
         .ancestors()
         .take_while(|folder| fs::symlink_metadata(folder).is_err())
         .collect();
-    // git knows a worktree that was removed again only if what is above it is there. Else it has
-    // two for one folder, and later takes the new one away as the second.
-    if let Some(above) = new.folder.parent()
-        && let Err(err) = fs::create_dir_all(above)
-    {
-        // git tells why it cannot.
-        tracing::debug!("{}: {err}", above.display());
-    }
     // Only those that are empty go.
     let clean_up = || {
         for folder in &missing {
@@ -123,6 +115,20 @@ fn make_with(
             }
         }
     };
+    // git knows a worktree that was removed again only if what is above it is there. Else it has
+    // two for one folder, and later takes the new one away as the second.
+    if let Some(above) = new.folder.parent()
+        && let Err(err) = fs::create_dir_all(above)
+    {
+        clean_up();
+        let is_link_to_none = |path: &&Path| path.is_symlink() && !path.exists();
+        match above.ancestors().find(is_link_to_none) {
+            Some(link) => {
+                bail!("{} is a link to a folder that is not there.", shown(link))
+            }
+            None => bail!("{}: {err}", shown(above)),
+        }
+    }
     let status = match command.start_for_status() {
         Ok(status) => status,
         Err(err) => {
@@ -655,6 +661,64 @@ mod tests {
             fs::remove_dir_all(beside(&repo, "far")).unwrap();
             let made = make(&repo.root, "low").unwrap().folder;
             assert_made(&mut repo, &made, "low");
+        }
+    }
+
+    /// Each way in which the folder can have been removed, with what is staged in the new one kept.
+    #[test]
+    fn one_whose_folder_was_removed_outlives_a_clean_up() {
+        for branch in ["low", "feat/x"] {
+            for setting in ["", ".trees", "../trees"] {
+                for above in 0..3 {
+                    let mut repo = repo();
+                    let new = place(&repo.root, &full(branch), setting).unwrap();
+                    let make = |repo: &Repo| {
+                        make_with(command(), &repo.root, &full(branch), &new)
+                    };
+                    let made = make(&repo).unwrap().folder;
+                    let removed = made.ancestors().nth(above).unwrap();
+                    if real(&repo.root).starts_with(real(removed)) {
+                        continue;
+                    }
+                    fs::remove_dir_all(removed).unwrap();
+                    let folder = make(&repo).unwrap().folder;
+                    assert_made(&mut repo, &folder, branch);
+                    fs::write(folder.join("staged"), "x").unwrap();
+                    repo.git_in(&folder, "add staged");
+                    repo.git("worktree prune");
+                    repo.git("gc -q --prune=now");
+                    let staged = repo.git_in(&folder, "diff --cached --name-only");
+                    assert_eq!(staged, "staged");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_place_by_a_link_is_the_one_that_the_link_is_to() {
+        for branch in ["low", "feat/x"] {
+            let mut repo = repo();
+            let (link, behind) = (beside(&repo, "link"), beside(&repo, "behind"));
+            fs::create_dir(&behind).unwrap();
+            std::os::unix::fs::symlink(&behind, &link).unwrap();
+            let make = |repo: &Repo, setting: &str| {
+                let new = place(&repo.root, &full(branch), setting)?;
+                make_with(command(), &repo.root, &full(branch), &new)
+            };
+            make(&repo, "../link").unwrap();
+            fs::remove_dir_all(&behind).unwrap();
+            let words = make(&repo, "../link").unwrap_err().to_string();
+            assert!(
+                words.ends_with("link to a folder that is not there."),
+                "{words}"
+            );
+            assert!(!behind.exists());
+            let made = make(&repo, "../behind").unwrap().folder;
+            assert_made(&mut repo, &made, branch);
+            fs::remove_dir_all(behind.join(branch)).unwrap();
+            let made = make(&repo, "../link").unwrap().folder;
+            assert_made(&mut repo, &made, branch);
         }
     }
 
