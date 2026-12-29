@@ -442,16 +442,27 @@ impl WindowTabData {
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
     ) -> Self {
+        Self::again(cx, workspace, window_common, None)
+    }
+
+    /// As it was in a window that is opened again, with the `name` that its unsaved texts are kept by.
+    pub fn again(
+        cx: Scope,
+        workspace: Arc<LapceWorkspace>,
+        window_common: Rc<WindowCommonData>,
+        name: Option<String>,
+    ) -> Self {
         let cx = cx.create_child();
         // Signals made without a scope (`ChannelSignal`, `RwSignal::new`) join the current one,
         // which is the caller's: another window tab's when its palette runs New Window Tab.
-        cx.enter(|| Self::new_in(cx, workspace, window_common))
+        cx.enter(|| Self::new_in(cx, workspace, window_common, name))
     }
 
     fn new_in(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
+        name: Option<String>,
     ) -> Self {
         let db = LapceDb::global();
 
@@ -464,7 +475,7 @@ impl WindowTabData {
 
         let window_tab_id = WindowTabId::next();
         let (workspace_info, split, commit_message) =
-            db.open_tab(window_tab_id, &workspace);
+            db.open_tab(window_tab_id, name, &workspace);
 
         let config = LapceConfig::load(
             &workspace,

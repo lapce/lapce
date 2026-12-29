@@ -32,6 +32,9 @@ use crate::{
 pub struct TabsInfo {
     pub active_tab: usize,
     pub workspaces: Vec<LapceWorkspace>,
+    /// By which name the unsaved texts of each are kept. Empty for new ones.
+    #[serde(default)]
+    pub unsaved: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,9 +190,14 @@ impl WindowData {
             marks,
         });
 
+        let mut names = info.tabs.unsaved.into_iter();
         for w in info.tabs.workspaces {
-            let window_tab =
-                Rc::new(WindowTabData::new(cx, Arc::new(w), common.clone()));
+            let window_tab = Rc::new(WindowTabData::again(
+                cx,
+                Arc::new(w),
+                common.clone(),
+                names.next(),
+            ));
             window_tabs.update(|window_tabs| {
                 window_tabs.push_back((cx.create_rw_signal(0), window_tab));
             });
@@ -467,6 +475,11 @@ impl WindowData {
             .iter()
             .map(|(_, t)| (*t.workspace).clone())
             .collect();
+        let db = LapceDb::global();
+        let unsaved = self.window_tabs.with_untracked(|tabs| {
+            let ids = tabs.iter().map(|(_, tab)| tab.window_tab_id);
+            ids.map(|id| db.name_of_unsaved(id)).collect()
+        });
         WindowInfo {
             size: self.common.size.get_untracked(),
             pos: self.position.get_untracked(),
@@ -474,6 +487,7 @@ impl WindowData {
             tabs: TabsInfo {
                 active_tab: self.active.get_untracked(),
                 workspaces,
+                unsaved,
             },
         }
     }
