@@ -174,7 +174,10 @@ impl IntoView for CaretNoteView {
         .style(move |s| {
             // A share of the note's width in its place leaves the note one line high.
             let width = width().map_or(0.0, |(_, width)| width - AROUND_WORDS);
-            wrapped(s).max_width(width.max(0.0)).selectable(false)
+            wrapped(s)
+                .max_width(width.max(0.0))
+                .line_height(1.4)
+                .selectable(false)
         });
         let comment = {
             let tab = tab.clone();

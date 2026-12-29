@@ -1379,6 +1379,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_copy_without_numbers_says_so_and_ends_with_its_window", crate::comment_list::a_copy_without_numbers_says_so_and_ends_with_its_window),
     Test::headless_only("the_list_goes_by_the_text_that_is_not_saved", crate::comment_list::the_list_goes_by_the_text_that_is_not_saved),
     Test::headless_only("the_list_goes_to_a_line_of_a_file_that_is_not_open", crate::comment_list::the_list_goes_to_a_line_of_a_file_that_is_not_open),
+    Test::headless_only("a_bar_tells_the_row_that_the_keys_are_at", crate::comment_list::a_bar_tells_the_row_that_the_keys_are_at),
     Test::headless_only("the_list_has_its_keys", crate::comment_list::the_list_has_its_keys),
     Test::headless_only("shift_c_goes_through_all_comments", crate::comment_list::shift_c_goes_through_all_comments),
     Test::headless_only("a_comment_is_kept_over_a_restart_with_its_text", crate::review_comments::a_comment_is_kept_over_a_restart_with_its_text),
@@ -6292,7 +6293,7 @@ impl Screenshot {
 
 /// Whether the theme's `editor.focus` colour is drawn just outside at least two edges of the
 /// node's bounds, as the focus ring is. Headless only, for the colour.
-fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
+pub fn ring_shown(lapce: &mut Lapce, id: u64) -> bool {
     use floem::reactive::SignalGet;
     lapce.scroll_node_into_view(id);
     lapce.settle();

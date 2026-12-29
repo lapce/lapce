@@ -37,6 +37,8 @@ const ROWS_IN_SIGHT: f64 = 5.5;
 const AFTER_NUMBER: f64 = 7.0;
 const BEFORE_PLACE: f64 = 8.0;
 const BEFORE_SIGN: f64 = 7.0;
+/// At the left of the row that the keys are at.
+const BAR: f64 = 3.0;
 /// Below the last row.
 const BELOW: f64 = 4.0;
 
@@ -422,7 +424,9 @@ impl ListOf {
             })
             .style(move |s| {
                 let rows = ids.with(|ids| ids.len()) as f64;
-                navigable(s, &config.get())
+                // The bar of the current row says that the list has the keys.
+                s.keyboard_navigable()
+                    .focus_visible(|s| s.outline(0.0))
                     .width_full()
                     .margin_bottom(BELOW)
                     .height(rows.min(ROWS_IN_SIGHT) * line_height.get())
@@ -618,8 +622,18 @@ impl IntoView for CommentRow {
             Memo::new(move |_| current.with(|current| current.as_ref() == Some(&id)))
         };
         let has_keys = of.has_keys;
+        let bar = Empty::new().style(move |s| {
+            s.absolute()
+                .inset_left(0.0)
+                .inset_top(0.0)
+                .height_full()
+                .width(BAR)
+                .background(config.get().color(LapceColor::EDITOR_CARET))
+                .apply_if(!(is_current.get() && has_keys.get()), |s| s.hide())
+        });
         Stack::horizontal()
             .children((
+                bar,
                 Label::new(move || number.get()).style(move |s| {
                     dim(s)
                         .min_width(config.get().ui.icon_size() as f32)
@@ -648,11 +662,6 @@ impl IntoView for CommentRow {
                     .padding_horiz(PADDING)
                     .selectable(false)
                     .cursor(CursorStyle::Pointer)
-                    .apply_if(is_current.get() && has_keys.get(), |s| {
-                        s.background(
-                            config.color(LapceColor::PANEL_CURRENT_BACKGROUND),
-                        )
-                    })
                     .hover(|s| {
                         s.background(
                             config.color(LapceColor::PANEL_HOVERED_BACKGROUND),

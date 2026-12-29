@@ -9,6 +9,7 @@ use floem::reactive::{
 use lapce_app::{
     caret_note::Why,
     command::{LapceWorkbenchCommand, WindowCommand},
+    config::color::LapceColor,
     db::LapceDb,
     editor::diff_rows::Side,
     editor::unified::DiffView,
@@ -25,13 +26,14 @@ use crate::{
         wait_for_the_work,
     },
     diff::close_a_diff,
-    driver::{Fixture, Lapce, bounds, find_node, has_node, nodes},
+    driver::{Fixture, Lapce, bounds, find_node, has_node, node_id, nodes},
     edit_menu::{clipboard, set_clipboard},
     review_files::{files, go_to, path_of, wait_for_kind},
     review_on::active,
     review_panel::set_panel_width,
     tests::{
-        git_in, read_first_tab, resized_window_layout, restart, with_first_tab,
+        Screenshot, git_in, read_first_tab, resized_window_layout, restart,
+        ring_shown, with_first_tab,
     },
     unified::{active_diff, put_caret_on, show_as},
 };
@@ -330,6 +332,40 @@ pub fn the_list_has_its_keys() {
     lapce.click_node("Button \"4 comments\"");
     lapce.settle();
     assert_eq!(rows(&mut lapce).len(), 4);
+}
+
+/// A filled row is the open file, so the one that the keys are at has a bar.
+pub fn a_bar_tells_the_row_that_the_keys_are_at() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for line in [18, 20] {
+        write(&mut lapce, Side::Right, line, "why");
+    }
+    let caret = read_first_tab(&lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let color = config.color(LapceColor::EDITOR_CARET).to_rgba8();
+        [color.r, color.g, color.b]
+    });
+    // At the bar, and beside it where the row has nothing.
+    let look = |lapce: &mut Lapce| {
+        let outline = lapce.snapshot();
+        let (x, y, _, height) =
+            find_node(&outline, LIST).and_then(bounds).expect(&outline);
+        let shown = Screenshot::take(lapce);
+        let row = height / 2.0;
+        [0.5, 1.5].map(|at| [1.0, 6.0].map(|dx| shown.at(x + dx, y + at * row)))
+    };
+    let [[plain, _], _] = look(&mut lapce);
+    assert_eq!(look(&mut lapce), [[plain; 2]; 2]);
+    focus_list(&mut lapce);
+    assert_eq!(look(&mut lapce), [[Some(caret), plain], [plain; 2]]);
+    lapce.press_key("ArrowDown", &[]);
+    lapce.settle();
+    assert_eq!(look(&mut lapce), [[plain; 2], [Some(caret), plain]]);
+    let list = node_id(find_node(&lapce.snapshot(), LIST).unwrap()).unwrap();
+    assert!(!ring_shown(&mut lapce, list));
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.settle();
+    assert_eq!(look(&mut lapce), [[plain; 2]; 2]);
 }
 
 pub fn shift_c_goes_through_all_comments() {
@@ -644,7 +680,9 @@ pub fn the_line_of_a_comment_is_whole_in_a_narrow_panel() {
             + left.viewport().get_untracked().width()
     });
     assert!(x + width <= end, "{x} {width}, {end}");
-    assert!(height > 20.0, "{height}");
+    // The rows are as high as those of what the panel says.
+    let rows = height / (1.4 * 13.0);
+    assert!(rows > 1.5 && (rows - rows.round()).abs() < 0.05, "{height}");
 }
 
 /// The disk gives no number, and the window ends while the copy waits for it.
