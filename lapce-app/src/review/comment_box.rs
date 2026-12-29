@@ -476,7 +476,7 @@ impl CommentBox {
         };
         let target = FocusTarget::Comment(open.editor);
         let (typed, of) = (self.typed, open.clone());
-        let composed = open.composed.clone();
+        let composed = open.composed;
         let selection = open.selection.clone();
         let field = TextField::following(
             move || open.text(),

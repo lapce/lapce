@@ -1550,6 +1550,60 @@ pub fn u_brings_the_one_back_that_was_deleted_last() {
     }
 }
 
+/// What has to be locked to write the comments, of which some are on disk.
+fn lock_of_comments(lapce: &Lapce) -> std::fs::File {
+    let folder = lapce.with_app(|app| {
+        app.comments.flush();
+        LapceDb::global().comments_folder()
+    });
+    let of_repository = std::fs::read_dir(&folder).unwrap().next();
+    let lock = of_repository.unwrap().unwrap().path().join("lock");
+    std::fs::File::options().write(true).open(lock).unwrap()
+}
+
+pub fn comments_deleted_before_they_were_written_come_back_in_order() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let write = |lapce: &mut Lapce, line: usize, text: &str| {
+        put(lapce, DiffView::SideBySide, Side::Right, line);
+        press(lapce, "c");
+        lapce.type_keys(text);
+        press(lapce, "Escape");
+    };
+    write(&mut lapce, 18, "one");
+    let lock = lock_of_comments(&lapce);
+    lock.lock().unwrap();
+    // The write of this one waits, and the next one after it.
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_keys("x");
+    press(&mut lapce, "Escape");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    lapce.settle();
+    write(&mut lapce, 22, "two");
+    write(&mut lapce, 26, "three");
+    let all = kept(&lapce);
+    let change = |lapce: &mut Lapce, n: usize, change: fn(&mut Comment)| {
+        let id = all[n].id.clone();
+        read_first_tab(lapce, move |tab| {
+            tab.review.comments().unwrap().change(&id, change);
+        });
+        lapce.settle();
+    };
+    change(&mut lapce, 1, Comment::delete);
+    change(&mut lapce, 2, Comment::delete);
+    lock.unlock().unwrap();
+    let write_all = |lapce: &mut Lapce| {
+        lapce.with_app(|app| app.comments.flush());
+        lapce.settle();
+    };
+    write_all(&mut lapce);
+    for n in [2, 1] {
+        change(&mut lapce, n, Comment::bring_back);
+        write_all(&mut lapce);
+    }
+    assert_eq!(texts(&lapce), ["onex", "two", "three"]);
+}
+
 thread_local! {
     static OVER_BOX: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -1764,18 +1818,9 @@ pub fn a_press_on_the_first_row_of_a_difference_stays_there() {
 
 /// a.txt is there, and its comments are not until the lock is let go.
 fn restart_without_comments(lapce: Lapce) -> (Lapce, std::fs::File) {
-    let folder = lapce.with_app(|app| {
-        app.comments.flush();
-        LapceDb::global().comments_folder()
-    });
-    let of_repository = std::fs::read_dir(&folder).unwrap().next();
-    let of_repository = of_repository.unwrap().unwrap().path();
     let fixture = lapce.fixture.clone();
+    let lock = lock_of_comments(&lapce);
     drop(lapce);
-    let lock = std::fs::File::options()
-        .write(true)
-        .open(of_repository.join("lock"))
-        .unwrap();
     lock.lock().unwrap();
     let mut lapce = Lapce::start(fixture);
     wait_for_the_answer(&mut lapce);
@@ -2283,6 +2328,83 @@ pub fn a_box_is_closed_with_what_was_typed_after_a_composition() {
     lapce.press_key("ArrowLeft", &["shift"]);
     compose(&mut lapce, "n");
     assert_eq!(close(&mut lapce), ["anxiyn"]);
+}
+
+pub fn shift_alone_leaves_what_is_composed() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("why not");
+    for _ in 0..3 {
+        lapce.press_key("ArrowLeft", &["shift"]);
+    }
+    compose(&mut lapce, "n");
+    lapce.press_key("Shift", &[]);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    assert_eq!(texts(&lapce), ["why n"]);
+}
+
+pub fn a_box_has_room_for_what_is_composed() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1000, 900);
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 22);
+    press(&mut lapce, "c");
+    lapce.type_text("other");
+    press(&mut lapce, "Escape");
+    let of_other = rows_of_boxes(&lapce)[0].1;
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    let rows = |lapce: &Lapce| {
+        let rows = rows_of_boxes(lapce);
+        assert_eq!(rows[1].1, of_other);
+        rows[0].1
+    };
+    let one = rows(&lapce);
+    while rows(&lapce) == one {
+        lapce.type_text("w");
+        lapce.settle();
+    }
+    // The first line is full, and another one comes after it.
+    press(&mut lapce, "Backspace");
+    press(&mut lapce, "Enter");
+    lapce.type_text("last");
+    press(&mut lapce, "ArrowUp");
+    press(&mut lapce, "End");
+    let two = rows(&lapce);
+    assert_eq!(two, one + 1);
+
+    compose(&mut lapce, "ni");
+    assert_eq!(rows(&lapce), two + 1);
+    let outline = lapce.snapshot();
+    assert!(!outline.contains("ScrollBar"), "{outline}");
+    compose(&mut lapce, "");
+    assert_eq!(rows(&lapce), two);
+    compose(&mut lapce, "ni");
+    press(&mut lapce, "Escape");
+    assert_eq!(rows(&lapce), two);
+    compose(&mut lapce, "ni");
+    lapce.send_ime(winit::event::Ime::Commit("ni".to_string()));
+    lapce.settle();
+    assert_eq!(rows(&lapce), two + 1);
+
+    // It is as high as its text again in a box that was closed, and in one that is open anew.
+    compose(
+        &mut lapce,
+        "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+    );
+    let composed = rows(&lapce);
+    assert!(composed > two + 1);
+    with_first_tab(&mut lapce, |tab| tab.common.commented.close());
+    lapce.settle();
+    assert_eq!(rows(&lapce), composed - 1, "without the row of Done");
+    press(&mut lapce, "c");
+    assert_eq!(rows(&lapce), composed);
+    compose(
+        &mut lapce,
+        "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+    );
+    assert!(rows(&lapce) > composed);
 }
 
 pub fn what_a_key_took_out_of_a_composition_does_not_come_back() {

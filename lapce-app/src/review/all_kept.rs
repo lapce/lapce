@@ -371,11 +371,32 @@ fn folder_of<T: Kept>(
 #[cfg(test)]
 mod tests {
     use crossbeam_channel::bounded;
-
+    use floem::reactive::SignalUpdate;
     use lapce_rpc::source_control::text_id;
 
     use super::*;
     use crate::review::comment::{About, Comment, CommentSide, CommentsToWrite};
+
+    #[test]
+    fn a_comment_is_after_those_before_it_whatever_the_clock_says() {
+        let disk = tempfile::tempdir().unwrap();
+        let all = AllKept::<Comment>::new(disk.path().join("comments"));
+        let work = PieceOfWork {
+            repository: "/r/.git".into(),
+            root: "/r".into(),
+            name: WorkName::Branch("refs/heads/main".into()),
+            before: Vec::new(),
+        };
+        let of_work = all.open("Local".into(), &work, now() / 1000);
+        of_work.all().set(Some(Vec::new()));
+        let mut first = Comment::new("first".into(), Vec::new(), true);
+        // The clock is set back after it.
+        first.written += 3_600_000;
+        of_work.add(first);
+        of_work.add(Comment::new("second".into(), Vec::new(), true));
+        let written = of_work.all().get_untracked().unwrap();
+        assert!(written[0].written <= written[1].written);
+    }
 
     #[test]
     fn what_could_not_be_written_is_tried_again() {
