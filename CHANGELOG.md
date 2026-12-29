@@ -13,6 +13,8 @@
 - The Review panel lists the comments over the files, with what became of the line of each. "Copy Comments", Shift+Y while review is on, puts those that are new or changed on the clipboard as text for an agent, "Copy All Comments" all of them. Shift+C goes to the next comment through all files, and so does the number of comments beside a file in the panel
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
+- Files of some fifty more languages have their syntax highlighting, indentation and comments by their names, as `.scala`, `.gradle`, `.graphql`, `.f90`, `.nu`, `.typ`, `.gleam`, `.ron`, `.ini`, `Makefile`, `go.mod`, `meson.build` and Git's commit messages. The language had to be picked by hand. `CMakeLists.txt` is no longer plain text
+- `.fs` is F#. It was GLSL, which keeps `.fsh`, `.fshader` and `.frag`
 - Added document highlight for LSPs which support this feature
 - (Un)confirmed state of the editor is properly (re)stored
 - Implemented Folder/File choosing in remotes
