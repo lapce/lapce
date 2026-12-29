@@ -5,11 +5,10 @@ use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    time::Duration,
 };
 
 use floem::{
-    Application, Timer,
+    Application,
     file::FileDialog,
     reactive::{SignalGet, SignalUpdate, SignalWith},
     window::{Window, WindowId},
@@ -147,18 +146,7 @@ impl Leave {
 impl AppData {
     /// Quits, after a question in the front window if there is unsaved text in any.
     pub fn quit(&self) {
-        let typing = self.typing.clone();
-        self.leave(Leave::new(QUIT, move || {
-            let composing = typing.composing();
-            if composing.is_empty() {
-                return Application::quit();
-            }
-            // What is composed in a field becomes part of its text as that loses the focus.
-            for window in composing {
-                Window::from(window).clear_focus();
-            }
-            Timer::after(Duration::ZERO, Application::quit);
-        }));
+        self.leave(Leave::new(QUIT, Application::quit));
     }
 
     /// Leaves as `leave` says, after a question in the front window if there is unsaved text in any.

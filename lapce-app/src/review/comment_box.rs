@@ -476,6 +476,7 @@ impl CommentBox {
         };
         let target = FocusTarget::Comment(open.editor);
         let (typed, of) = (self.typed, open.clone());
+        let composed = open.composed.clone();
         let field = TextField::following(
             move || open.text(),
             move |text| {
@@ -488,6 +489,7 @@ impl CommentBox {
         )
         .multiline()
         .caret_at_end()
+        .composes_in(composed)
         .style(move |s| {
             let config = config.get();
             let dim = config.color(LapceColor::PANEL_FOREGROUND_DIM);

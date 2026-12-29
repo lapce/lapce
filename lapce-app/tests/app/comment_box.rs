@@ -2137,19 +2137,53 @@ pub fn the_row_of_the_caret_stays_as_a_box_opens_beside_hidden_lines() {
     }
 }
 
-/// As a click elsewhere does.
+fn compose(lapce: &mut Lapce, text: &str) {
+    let end = text.len();
+    let preedit = winit::event::Ime::Preedit(text.to_string(), Some((end, end)));
+    lapce.send_ime(preedit);
+    lapce.settle();
+}
+
+/// The system can end the app too, and nothing runs then after the word that it does.
 pub fn what_is_composed_in_a_box_is_kept_by_a_quit() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
     put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
     press(&mut lapce, "c");
-    lapce.type_text("why ");
-    let preedit = winit::event::Ime::Preedit("ni".to_string(), Some((2, 2)));
-    lapce.send_ime(preedit);
-    lapce.settle();
+    lapce.type_text("why not");
+    for _ in 0..3 {
+        lapce.press_key("ArrowLeft", &["shift"]);
+    }
+    compose(&mut lapce, "n");
+    compose(&mut lapce, "ni");
     assert_eq!(texts(&lapce), ["why "]);
     crate::quit::quit(&mut lapce);
     crate::quit::wait_ended(&mut lapce);
     let mut lapce = restart(lapce);
     wait_for_the_work(&mut lapce);
     lapce.wait_until_app("the comment", |lapce| texts(lapce) == ["why ni"]);
+}
+
+pub fn a_box_is_closed_with_what_was_typed_after_a_composition() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 18);
+    press(&mut lapce, "c");
+    lapce.type_text("a");
+    let close = |lapce: &mut Lapce| {
+        with_first_tab(lapce, |tab| tab.common.commented.close());
+        texts(lapce)
+    };
+    // One that ended by a key, by its own end, and by nothing.
+    compose(&mut lapce, "ni");
+    lapce.press_key("ArrowLeft", &[]);
+    lapce.type_text("x");
+    assert_eq!(close(&mut lapce), ["anxi"]);
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    compose(&mut lapce, "");
+    assert_eq!(close(&mut lapce), ["anxi"]);
+    press(&mut lapce, "c");
+    compose(&mut lapce, "ni");
+    lapce.send_ime(winit::event::Ime::Commit("you".to_string()));
+    lapce.settle();
+    assert_eq!(close(&mut lapce), ["anxiyou"]);
 }

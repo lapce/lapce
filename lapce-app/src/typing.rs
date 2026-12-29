@@ -58,11 +58,6 @@ impl Typing {
         }
     }
 
-    /// The windows in which an input method composes.
-    pub fn composing(&self) -> Vec<WindowId> {
-        self.0.composing.borrow().iter().copied().collect()
-    }
-
     /// Runs `action` once nobody types or is asked something, in place of one that waits already.
     pub fn once_over(&self, action: impl FnOnce() + 'static) {
         self.0.waiting.replace(Some(Box::new(action)));

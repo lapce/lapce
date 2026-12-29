@@ -30,6 +30,7 @@ use crate::{
         diff_rows::Side,
         unified::Table,
     },
+    text_field::Composed,
 };
 
 /// The piece of work of a window tab and its comments, which editors ask for theirs.
@@ -83,6 +84,8 @@ pub struct OpenComment {
     comment: Comment,
     is_new: bool,
     comments: WorkComments,
+    /// What an input method composes in its box.
+    pub composed: Composed,
 }
 
 impl OpenComment {
@@ -108,8 +111,11 @@ impl OpenComment {
         }
     }
 
-    /// One that was emptied is deleted. A new one has nothing to bring back.
+    /// One that was emptied is deleted, and what is composed in it is kept. A new one has nothing to bring back.
     fn end(&self) {
+        if let Some(text) = self.composed.take() {
+            self.set_text(text);
+        }
         self.comments.change(self.id(), |kept| {
             if kept.is_deleted || !kept.text.trim().is_empty() {
                 return;
@@ -222,6 +228,7 @@ impl CommentedWork {
             comment,
             is_new,
             comments,
+            composed: Composed::default(),
         }));
     }
 
