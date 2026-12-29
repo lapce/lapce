@@ -379,7 +379,6 @@ impl ListOf {
     }
 
     fn rows(&self) -> impl View + use<> {
-        let config = self.common.config;
         let line_height = self.common.ui_line_height;
         let listed = self.listed.listed();
         let ids = Memo::new(move |_| {

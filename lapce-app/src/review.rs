@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     all_comments::WorkComments,
-    comment::{About, CommentSide},
+    comment::About,
     commented::CommentedWork,
     listed::ListedComments,
     turn::{Compared, DiffOrigin},
@@ -126,15 +126,12 @@ impl ReviewData {
             };
             let mut paths = BTreeSet::new();
             for about in &comments.about() {
-                if about.side == CommentSide::New {
-                    paths.insert(about.path.clone());
-                    // One that was renamed is told of by the name it has now, too.
-                    paths.extend(
-                        texts.with(|texts| {
-                            file_now(&work.root, about, texts, review)
-                        }),
-                    );
-                }
+                // Of an old line too, as it is told whether the file is there.
+                paths.insert(about.path.clone());
+                // One that was renamed is told of by the name it has now, too.
+                paths.extend(
+                    texts.with(|texts| file_now(&work.root, about, texts, review)),
+                );
             }
             paths
         });

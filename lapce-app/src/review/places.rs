@@ -112,3 +112,49 @@ fn find_all(
     let found = found?.into_iter().flatten().collect();
     (latest.load(Ordering::Acquire) == look).then_some(found)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use floem::reactive::{SignalGet, deliveries};
+
+    use super::*;
+
+    /// An answer of the look that is still under way would put the places back.
+    #[test]
+    fn taking_the_places_ends_the_look_before() {
+        let places = CommentPlaces::new(Scope::new());
+        let look = |text: &str| {
+            let of = (BufferId::next(), 0);
+            let wanted = Wanted {
+                comment: "a".to_string(),
+                about: 0,
+                lines: 1..2,
+                text_id: "text".to_string(),
+                text: "a\nb\n".into(),
+            };
+            places.look(Rope::from(text), of, vec![wanted]);
+            of
+        };
+        let of = || places.found().get_untracked().map(|(of, _)| of);
+        let start = Instant::now();
+        let looked_in = look("b\n");
+        while of() != Some(looked_in) {
+            assert!(start.elapsed() < Duration::from_secs(20), "no answer");
+            std::thread::sleep(Duration::from_millis(1));
+            deliveries::run();
+        }
+        let is_there_by = start.elapsed() * 5 + Duration::from_millis(100);
+
+        look("c\nb\n");
+        let taken = (BufferId::next(), 0);
+        places.take(taken, Found::new());
+        let start = Instant::now();
+        while start.elapsed() < is_there_by {
+            deliveries::run();
+            assert_eq!(of(), Some(taken));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
