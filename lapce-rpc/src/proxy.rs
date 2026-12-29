@@ -122,13 +122,18 @@ pub enum ProxyRequest {
         term_id: TermId,
     },
     /// Pastes `text`, if `program` is still in front as it is written. A text that has a control
-    /// character is refused, so no byte that ends a line is written, and a shell never carries the
-    /// text out.
+    /// character is refused, so no byte that ends a line is written, and a shell that reads UTF-8
+    /// never carries the text out.
     ///
-    /// The program can end before it has read all of it, and two take its first letters for
-    /// something else then: a shell in vi mode that does not know the marks of a paste, as commands,
-    /// which can run a line of its history again, and a program that takes single keys, as answers.
-    /// So have `text` begin with a letter that starts to type in vi's command mode, such as R.
+    /// The program can end before it has read all of it, and three take the rest for something else
+    /// then:
+    ///
+    /// - A shell in vi mode that does not know the marks of a paste takes the first letters as
+    ///   commands, which can run a line of its history again. So have `text` begin with a letter
+    ///   that starts to type in vi's command mode, such as R.
+    /// - A program that takes single keys takes the first letters as answers.
+    /// - A shell that does not read UTF-8 takes letters beyond ASCII as commands, and a bash can run
+    ///   what is in backticks then.
     TerminalPaste {
         term_id: TermId,
         program: TerminalProgram,

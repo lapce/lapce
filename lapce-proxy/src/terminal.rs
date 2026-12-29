@@ -649,6 +649,14 @@ mod tests {
                 ("HISTFILE", "/dev/null"),
                 ("ENV", ""),
                 ("PS1", PROMPT),
+                (
+                    "LC_ALL",
+                    if cfg!(target_os = "macos") {
+                        "en_US.UTF-8"
+                    } else {
+                        "C.UTF-8"
+                    },
+                ),
             ];
             let environment =
                 environment.map(|(k, v)| (k.to_string(), v.to_string()));
@@ -1002,14 +1010,19 @@ mod tests {
     /// The program can end with a part of the paste read, and the shell has the rest at its prompt.
     #[test]
     fn a_shell_that_gets_the_rest_of_a_paste_carries_nothing_out() {
-        const TEXT: &str = "touch ran;touch ran;touch ran&touch ran||touch ran";
+        // A letter on each side of the backticks, as the program can have read a part of one.
+        const TEXT: &str =
+            "\u{5168};touch ran;`touch ran` \u{445};touch ran&touch ran||touch ran";
         // With no R before them, these two run the last line of the history.
-        const TEXT_IN_VI: &str = "R kvZZ k0xPP0r#1# ;touch ran;touch ran&touch ran";
+        const TEXT_IN_VI: &str =
+            "R kvZZ k0xPP0r#1# \u{5168};`touch ran` \u{445};touch ran&touch ran";
         let rounds = std::env::var("LAPCE_TEST_ROUNDS");
         let rounds: usize = rounds.map_or(1, |rounds| rounds.parse().unwrap());
         let ends = Arc::new(AtomicBool::new(false));
         let cores = thread::available_parallelism().map_or(4, |cores| cores.get());
-        let load: Vec<_> = (0..cores)
+        // It would slow the tests beside it down.
+        let busy = if rounds > 1 { cores } else { 0 };
+        let load: Vec<_> = (0..busy)
             .map(|_| {
                 let ends = ends.clone();
                 thread::spawn(move || {
