@@ -204,19 +204,25 @@ fn outcomes(tab: &WindowTabData) -> Vec<(CommandKind, usize, State, State, bool)
     let editor = active(tab);
     let mut all = Vec::new();
     let is_on = tab.common.is_reviewing_untracked();
+    // It takes far longer than a command does.
+    let mut is_prepared = is_on;
     for kind in commands() {
         for (n, cursor) in cursors().into_iter().enumerate() {
             // The commands go to the find field while it has the focus.
             editor.find_focus.set(false);
-            if !is_on {
+            if !is_prepared {
                 prepare(&editor);
             }
+            let rev = editor.doc().rev();
             editor.cursor().set(cursor);
             tab.common.caret_note.set(None);
             let before = state(&editor);
             run_on(&editor, &kind);
             let has_note = tab.common.caret_note.get_untracked().is_some();
             all.push((kind.clone(), n, before, state(&editor), has_note));
+            // Those of editing also change what there is to paste.
+            let can_change = matches!(kind, CommandKind::Edit(_));
+            is_prepared = is_on || !can_change && editor.doc().rev() == rev;
         }
     }
     all
