@@ -208,6 +208,8 @@ struct Looker {
     /// Whether one more was found to be in it since the rows were.
     is_to_arrange: bool,
     contents: HashMap<Oid, Option<Content>>,
+    /// Of merges, whether they have work of their own.
+    own_merges: HashMap<Oid, bool>,
     /// The commits of the default branch with this last one, by what they change.
     changed_by: Option<(Oid, HashMap<Content, Vec<Oid>>)>,
     /// By the two commits.
@@ -511,6 +513,7 @@ impl Looker {
             is_in_by_content: HashMap::new(),
             is_to_arrange: false,
             contents: HashMap::new(),
+            own_merges: HashMap::new(),
             changed_by: None,
             counts: HashMap::new(),
             told: None,
@@ -981,8 +984,12 @@ impl Looker {
         let mut has: HashMap<(Oid, Oid), usize> = HashMap::new();
         let mut stands: Vec<Option<usize>> = Vec::new();
         for (n, row) in rows.iter().enumerate() {
-            let tip = refs.branches.get(n).map(|(_, tip)| *tip);
-            let Some(parted) = &partings[n] else {
+            let branch = refs.branches.get(n);
+            let tip = branch.map(|(_, tip)| *tip);
+            // A default branch stands on no work that it has taken in.
+            let is_default = branch
+                .is_some_and(|(name, _)| lacking.iter().any(|of| of.name == *name));
+            let Some(parted) = partings[n].as_ref().filter(|_| !is_default) else {
                 stands.push(None);
                 continue;
             };
@@ -1050,6 +1057,10 @@ impl Looker {
                 .or_insert_with(|| parted.from.of(*tip));
             let known = known_fork_point(parted, head, &logs[n], of_tip)
                 .filter(|commit| is_in_no_default(lacking, lower, commit));
+            #[cfg(test)]
+            if known.is_some() {
+                assert_eq!(known, fork_point(repo, head, lower, *tip)?, "{lower}");
+            }
             let commit = match known {
                 Some(commit) => Some(commit),
                 None => fork_point(repo, head, lower, *tip)?,
@@ -1283,10 +1294,10 @@ impl Looker {
             self.changed_by = Some((tip, changed_by));
         }
         let mut has_any = false;
-        let mut has_merge = false;
+        let mut without_content = Vec::new();
         for commit in own {
             let Some(content) = self.content_of(repo, commit)? else {
-                has_merge |= repo.find_commit(commit)?.parent_count() > 1;
+                without_content.push(commit);
                 continue;
             };
             has_any = true;
@@ -1300,7 +1311,36 @@ impl Looker {
                 return Ok(false);
             }
         }
-        Ok(has_any && (!has_merge || changes_nothing(repo, head, tip)?))
+        if !has_any {
+            return Ok(false);
+        }
+        for commit in without_content {
+            if self.has_work_of_its_own(repo, commit)? {
+                return changes_nothing(repo, head, tip);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `commit` is a merge that has another tree than git makes of its parents. This does
+    /// not hang on what the default branch has now.
+    fn has_work_of_its_own(
+        &mut self,
+        repo: &Repository,
+        commit: Oid,
+    ) -> Result<bool> {
+        if let Some(known) = self.own_merges.get(&commit) {
+            return Ok(*known);
+        }
+        let of = repo.find_commit(commit)?;
+        let parents: Vec<_> = of.parent_ids().collect();
+        let has_work = match parents[..] {
+            [] | [_] => false,
+            [first, second] => merged(repo, first, second)? != Some(of.tree_id()),
+            _ => true,
+        };
+        self.own_merges.insert(commit, has_work);
+        Ok(has_work)
     }
 
     /// None for a merge, and for a commit that changes nothing.
@@ -1328,18 +1368,21 @@ impl Looker {
 
 /// Whether a merge of `head` into `tip` would leave that as it is.
 fn changes_nothing(repo: &Repository, head: Oid, tip: Oid) -> Result<bool> {
-    // libgit2 writes each file that it brings together, which stays in memory here.
+    Ok(merged(repo, tip, head)? == Some(repo.find_commit(tip)?.tree_id()))
+}
+
+/// The tree of a merge of `theirs` into `ours`, or None where git asks a person.
+fn merged(repo: &Repository, ours: Oid, theirs: Oid) -> Result<Option<Oid>> {
+    // libgit2 writes what it brings together, which stays in memory here.
     let repo = Repository::open(repo.path())?;
     let files = repo.odb()?;
     files.add_new_mempack_backend(1_000)?;
-    let [tip, head] = [tip, head].map(|id| repo.find_commit(id));
-    let tip = tip?;
-    let merged = repo.merge_commits(&tip, &head?, None)?;
+    let [ours, theirs] = [ours, theirs].map(|id| repo.find_commit(id));
+    let mut merged = repo.merge_commits(&ours?, &theirs?, None)?;
     if merged.has_conflicts() {
-        return Ok(false);
+        return Ok(None);
     }
-    let diff = repo.diff_tree_to_index(Some(&tip.tree()?), Some(&merged), None)?;
-    Ok(diff.deltas().len() == 0)
+    Ok(Some(merged.write_tree_to(&repo)?))
 }
 
 fn content_of(diff: &mut git2::Diff) -> Result<Option<Content>> {
@@ -2012,11 +2055,23 @@ mod tests {
 
     #[test]
     fn no_branches_stand_on_each_other_whatever_was_done() {
-        // The last has two that would stand on each other.
-        for seed in [1, 2, 3, 4, 111] {
+        // Of 111 two would stand on each other. 21 and 24 have work of which the commit that it began
+        // at is known only by asking git: of several, or since a default branch has one.
+        for (seed, has_remote) in [
+            (1, false),
+            (2, false),
+            (3, false),
+            (4, false),
+            (111, false),
+            (21, true),
+            (24, true),
+        ] {
             let mut random = Random(seed * 0x9E37_79B9);
             let mut repo = Repo::new();
             repo.commit();
+            if has_remote {
+                repo.git("remote add origin nowhere");
+            }
             let mut names = vec!["main".to_string()];
             let mut done = Vec::new();
             for step in 0..30 {
@@ -2027,7 +2082,7 @@ mod tests {
                 if random.below(2) == 0 {
                     repo.now -= 60;
                 }
-                let what = match random.below(9) {
+                let what = match random.below(if has_remote { 10 } else { 9 }) {
                     0..3 => {
                         repo.add(&format!("file-{step}"), 1);
                         continue;
@@ -2039,6 +2094,8 @@ mod tests {
                     5 => format!("commit -q --amend --allow-empty -m a{step}"),
                     6 if name != "main" => format!("rebase -q {other}"),
                     7 => format!("merge -q --no-edit {other}"),
+                    // The default branch of the remote is at another commit.
+                    9 => format!("update-ref refs/remotes/origin/main {other}"),
                     _ => format!("reset -q --hard {other}"),
                 };
                 let root = repo.root.clone();
@@ -2050,7 +2107,9 @@ mod tests {
                 let git = git2::Repository::open(&repo.root).unwrap();
                 let main = git.revparse_single("main").unwrap().id();
                 for row in &looker.rows {
-                    if let ReviewBase::Named(_) = row.base {
+                    if let ReviewBase::Named(_) = row.base
+                        && !has_remote
+                    {
                         let (commit, head) =
                             (row.commit.unwrap(), row.head.unwrap());
                         let has = |of, commit| {
@@ -2254,6 +2313,55 @@ mod tests {
         let merged = list.values().filter(|work| work.is_merged);
         let merged: Vec<_> = merged.map(|work| &work.short).collect();
         assert_eq!(merged, ["both", "plain"]);
+    }
+
+    #[test]
+    fn a_default_branch_stands_on_no_branch_that_it_has_taken_in() {
+        let mut repo = Repo::new();
+        repo.git("remote add origin nowhere");
+        repo.git("update-ref refs/remotes/origin/main main");
+        repo.git("checkout -q -b work");
+        repo.add("work", 1);
+        repo.git("checkout -q main");
+        repo.git("merge -q --ff-only work");
+        repo.git("checkout -q work");
+        repo.add("more", 1);
+        assert_eq!(
+            told(&repo),
+            ["main on origin/main +1 -0", "work on main +1 -0"]
+        );
+    }
+
+    /// As by the "Update branch" of a pull request.
+    #[test]
+    fn a_merge_of_the_default_branch_is_no_work_of_a_branch() {
+        let mut repo = Repo::new();
+        let lines: Vec<_> = (0..30).map(|n| format!("{n}\n")).collect();
+        let mut commit = |repo: &mut Repo, changed: &[(usize, &str)]| {
+            let mut lines = lines.clone();
+            changed
+                .iter()
+                .for_each(|(n, to)| lines[*n] = to.to_string());
+            repo.write("shared", &lines.concat());
+            repo.git("add -A");
+            repo.commit();
+        };
+        commit(&mut repo, &[]);
+        repo.git("checkout -q -b fix");
+        commit(&mut repo, &[(2, "fixed\n")]);
+        repo.git("checkout -q main");
+        commit(&mut repo, &[(15, "other\n")]);
+        repo.git("checkout -q fix");
+        repo.git("merge -q --no-edit main");
+        repo.git("checkout -q -b up");
+        repo.add("up", 1);
+        repo.git("checkout -q main");
+        repo.git("cherry-pick fix~1");
+        assert_eq!(told(&repo), ["fix* on main +1 -1", "up on main +2 -1"]);
+        commit(&mut repo, &[(2, "fixed anew\n"), (15, "other\n")]);
+        let list = seen(&repo, &repo.root);
+        assert!(list["fix"].is_merged, "{list:?}");
+        assert_eq!(list["up"].stands_on.short, "main");
     }
 
     #[test]
