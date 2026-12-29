@@ -41,7 +41,7 @@ const PAUSE_BY_LOOK: u32 = 10;
 /// How long lines that were counted wait for others, to be told together.
 const TOGETHER: Duration = Duration::from_millis(100);
 
-/// How far back in the default branch commits are looked for by what they change.
+/// How many of the default branch's last commits are looked through for what another changes.
 const LOOKED_THROUGH: usize = 1_000;
 
 /// New and deleted files are compared for renames up to this many of each.
@@ -189,6 +189,8 @@ struct Looker {
     /// Whether the workspace's own worktree is to be looked at.
     has_news: bool,
     refs: Option<Refs>,
+    /// The repository, while something is left to be found.
+    files: Option<WorkspaceRepository>,
     /// The folder that all worktrees have in common.
     repository: PathBuf,
     rows: Vec<Row>,
@@ -202,6 +204,8 @@ struct Looker {
     /// commits.
     is_in_by_content: HashMap<(Oid, Oid), bool>,
     contents: HashMap<Oid, Option<Content>>,
+    /// The commits of the default branch with this last one, by what they change.
+    changed_by: Option<(Oid, HashMap<Content, Vec<Oid>>)>,
     /// By the two commits.
     counts: HashMap<(Option<Oid>, Oid), Option<ChangedLines>>,
     /// Which the app has. None till it was answered.
@@ -459,6 +463,7 @@ impl Looker {
             bases: HashMap::new(),
             has_news: true,
             refs: None,
+            files: None,
             repository: PathBuf::new(),
             rows: Vec::new(),
             worktrees: HashMap::new(),
@@ -467,6 +472,7 @@ impl Looker {
             begun: HashMap::new(),
             is_in_by_content: HashMap::new(),
             contents: HashMap::new(),
+            changed_by: None,
             counts: HashMap::new(),
             told: None,
             #[cfg(test)]
@@ -980,9 +986,19 @@ impl Looker {
 
     /// Does the next thing that is still to be found out.
     fn go_on(&mut self) -> Done {
-        let Ok(files) = WorkspaceRepository::of(&self.workspace) else {
+        // One that is opened anew has read nothing of git's packs yet.
+        let known = self.files.take();
+        let Some(files) =
+            known.or_else(|| WorkspaceRepository::of(&self.workspace).ok())
+        else {
             return Done::All;
         };
+        let done = self.find_next(&files);
+        self.files = Some(files).filter(|_| done != Done::All);
+        done
+    }
+
+    fn find_next(&mut self, files: &WorkspaceRepository) -> Done {
         let due = self.rows.iter().position(|row| {
             let Some(folder) = &row.worktree else {
                 return false;
@@ -1003,6 +1019,26 @@ impl Looker {
             return Done::Worktree;
         }
         self.has_news = false;
+        let to_count = |row: &Row| {
+            let head = row
+                .head
+                .filter(|_| row.worktree.is_none() && row.has_commits)?;
+            let commits = (self.commit_of(row)?, head);
+            (!self.counts.contains_key(&commits)).then_some(commits)
+        };
+        if let Some((commit, head)) = self.rows.iter().find_map(to_count) {
+            #[cfg(test)]
+            {
+                self.counted += 1;
+            }
+            let lines = count_lines(&files.repo, commit, head);
+            let lines = lines.unwrap_or_else(|err| {
+                tracing::debug!("{head}: {err}");
+                None
+            });
+            self.counts.insert((commit, head), lines);
+            return Done::Some;
+        }
         let is_new = |row: &&Row| match (row.merged, row.head) {
             (Merged::ByContentOf(tip), Some(head)) => {
                 !self.is_in_by_content.contains_key(&(head, tip))
@@ -1026,26 +1062,6 @@ impl Looker {
             {
                 tracing::debug!("{err:?}");
             }
-            return Done::Some;
-        }
-        let to_count = |row: &Row| {
-            let head = row
-                .head
-                .filter(|_| row.worktree.is_none() && row.has_commits)?;
-            let commits = (self.commit_of(row)?, head);
-            (!self.counts.contains_key(&commits)).then_some(commits)
-        };
-        if let Some((commit, head)) = self.rows.iter().find_map(to_count) {
-            #[cfg(test)]
-            {
-                self.counted += 1;
-            }
-            let lines = count_lines(&files.repo, commit, head);
-            let lines = lines.unwrap_or_else(|err| {
-                tracing::debug!("{head}: {err}");
-                None
-            });
-            self.counts.insert((commit, head), lines);
             return Done::Some;
         }
         self.forget();
@@ -1148,22 +1164,35 @@ impl Looker {
         if own.len() > LOOKED_THROUGH {
             return Ok(false);
         }
-        let mut left = HashSet::new();
-        for commit in own {
-            left.extend(self.content_of(repo, commit)?);
-        }
-        if left.is_empty() {
-            return Ok(false);
-        }
-        for commit in walk(repo, tip, head)?.take(LOOKED_THROUGH) {
-            if let Some(content) = self.content_of(repo, commit?)? {
-                left.remove(&content);
-                if left.is_empty() {
-                    return Ok(true);
+        if self.changed_by.as_ref().is_none_or(|(of, _)| *of != tip) {
+            let mut changed_by: HashMap<_, Vec<_>> = HashMap::new();
+            let mut walk = repo.revwalk()?;
+            walk.push(tip)?;
+            for commit in walk.take(LOOKED_THROUGH) {
+                let commit = commit?;
+                if let Some(content) = self.content_of(repo, commit)? {
+                    changed_by.entry(content).or_default().push(commit);
                 }
             }
+            self.changed_by = Some((tip, changed_by));
         }
-        Ok(false)
+        let mut has_any = false;
+        for commit in own {
+            let Some(content) = self.content_of(repo, commit)? else {
+                continue;
+            };
+            has_any = true;
+            let changed_by = self.changed_by.as_ref().map(|(_, all)| all);
+            let changed_by = changed_by.and_then(|all| all.get(&content));
+            // What both have can have been taken back in the default branch since.
+            let is_there = changed_by.into_iter().flatten().any(|commit| {
+                !repo.graph_descendant_of(head, *commit).unwrap_or(true)
+            });
+            if !is_there {
+                return Ok(false);
+            }
+        }
+        Ok(has_any)
     }
 
     /// None for a merge, and for a commit that changes nothing.
@@ -2111,8 +2140,16 @@ mod tests {
         let begun = Instant::now();
         while looker.go_on() == Done::Worktree {}
         println!("15 worktrees: {:?}", begun.elapsed());
+        while looker.counted < 30 {
+            looker.go_on();
+        }
+        println!("the lines of 30: {:?}", begun.elapsed());
+        while looker.is_in_by_content.is_empty() {
+            looker.go_on();
+        }
+        println!("the lines of all: {:?}", begun.elapsed());
         while looker.go_on() != Done::All {}
-        println!("the lines: {:?}", begun.elapsed());
+        println!("what is merged: {:?}", begun.elapsed());
         let begun = Instant::now();
         looker.see_all();
         println!("again: {:?}", begun.elapsed());
