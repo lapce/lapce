@@ -472,6 +472,8 @@ pub const ALL: &[Test] = &[
         "an_edit_lapce_makes_itself_waits_for_the_text",
         an_edit_lapce_makes_itself_waits_for_the_text,
     ),
+    Test::headless_only("a_settle_that_fails_names_what_is_pending_and_for_how_long", a_settle_that_fails_names_what_is_pending_and_for_how_long),
+    Test::headless_only("a_settle_without_a_window_names_no_time", a_settle_without_a_window_names_no_time),
     Test::headless_only(
         "a_proxy_request_is_pending_until_its_response_handler_has_run",
         a_proxy_request_is_pending_until_its_response_handler_has_run,
@@ -1399,6 +1401,22 @@ pub const ALL: &[Test] = &[
     Test::headless_only("what_is_typed_while_the_disk_answers_stays", crate::review_comments::what_is_typed_while_the_disk_answers_stays),
     Test::headless_only("a_letter_runs_what_shows_its_comment", crate::review_comments::a_letter_runs_what_shows_its_comment),
     Test::headless_only("work_that_is_told_again_with_what_it_came_from_gets_its_comments", crate::review_comments::work_that_is_told_again_with_what_it_came_from_gets_its_comments),
+    Test::headless_only("a_marked_file_is_so_after_a_restart_and_with_the_next_work_of_an_agent", crate::marks::a_marked_file_is_so_after_a_restart_and_with_the_next_work_of_an_agent),
+    Test::headless_only("a_mark_that_was_made_just_before_a_quit_is_kept", crate::marks::a_mark_that_was_made_just_before_a_quit_is_kept),
+    Test::headless_only("a_file_that_is_another_than_the_list_was_told_is_not_marked", crate::marks::a_file_that_is_another_than_the_list_was_told_is_not_marked),
+    Test::headless_only("an_act_is_taken_back_where_its_marks_still_are", crate::marks::an_act_is_taken_back_where_its_marks_still_are),
+    Test::headless_only("an_act_is_taken_back_after_its_file_was_renamed", crate::marks::an_act_is_taken_back_after_its_file_was_renamed),
+    Test::headless_only("a_file_that_is_deleted_while_it_is_open_can_be_marked", crate::marks::a_file_that_is_deleted_while_it_is_open_can_be_marked),
+    Test::headless_only("a_file_that_two_lapces_have_marked_by_halves_is_reviewed", crate::marks::a_file_that_two_lapces_have_marked_by_halves_is_reviewed),
+    Test::headless_only("a_file_that_is_renamed_twice_keeps_its_marks", crate::marks::a_file_that_is_renamed_twice_keeps_its_marks),
+    Test::headless_only("a_renamed_file_keeps_its_marks", crate::marks::a_renamed_file_keeps_its_marks),
+    Test::headless_only("an_open_file_with_an_unsaved_line_is_not_all_reviewed", crate::marks::an_open_file_with_an_unsaved_line_is_not_all_reviewed),
+    Test::headless_only("an_open_file_is_judged_by_the_base_as_it_goes_on", crate::marks::an_open_file_is_judged_by_the_base_as_it_goes_on),
+    Test::headless_only("a_file_that_was_just_renamed_can_get_more_marks_or_lose_them", crate::marks::a_file_that_was_just_renamed_can_get_more_marks_or_lose_them),
+    Test::headless_only("a_repository_and_a_file_that_is_left_out_can_be_marked", crate::marks::a_repository_and_a_file_that_is_left_out_can_be_marked),
+    Test::headless_only("marks_go_with_the_work_and_stay_over_a_commit", crate::marks::marks_go_with_the_work_and_stay_over_a_commit),
+    Test::headless_only("lines_are_marked_in_the_texts_that_were_shown", crate::marks::lines_are_marked_in_the_texts_that_were_shown),
+    Test::headless_only("a_text_has_the_id_that_the_list_tells", crate::marks::a_text_has_the_id_that_the_list_tells),
     Test::headless_only("no_command_edits_a_file_in_review", crate::review_on::no_command_edits_a_file_in_review),
     Test::headless_only("no_command_edits_a_difference_in_review", crate::review_on::no_command_edits_a_difference_in_review),
     Test::headless_only("no_command_edits_an_unsaved_file_in_review", crate::review_on::no_command_edits_an_unsaved_file_in_review),
@@ -3076,6 +3094,45 @@ fn an_edit_lapce_makes_itself_waits_for_the_text() {
         editor.do_text_edit(&[TextEdit::new(range, "gamma".to_string())]);
     });
     assert_eq!(active_editor_text(&lapce), "alpha\ngamma\n");
+}
+
+fn a_settle_that_fails_names_what_is_pending_and_for_how_long() {
+    use floem::prelude::SignalGet;
+
+    let mut lapce = Lapce::start(Fixture::new().file("a.txt", "alpha\n"));
+    lapce.settle();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    lapce.with_headless(move |lapce| {
+        let window = lapce.app_data.windows.get_untracked();
+        let tab = window.values().next().unwrap().window_tabs.get_untracked();
+        tab[0].1.common.proxy.get_files(move |_| {
+            let _ = held.recv();
+        });
+    });
+    let bound = std::time::Duration::from_millis(2200);
+    let pending = lapce.settle_within(bound).unwrap_err();
+    assert!(pending.contains(", GetFiles\""), "{pending}");
+    let (_, age) = pending.rsplit_once(", for ").unwrap();
+    let age: f64 = age.split_once('s').unwrap().0.parse().unwrap();
+    assert!((1.0..60.0).contains(&age), "{pending}");
+    release.send(()).unwrap();
+    lapce.settle();
+}
+
+/// The time is over only where work is still pending.
+fn a_settle_without_a_window_names_no_time() {
+    let fixture = Fixture::new()
+        .keymaps("[[keymaps]]\ncommand = \"close_window\"\nkey = \"Ctrl+Alt+F4\"\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    lapce.press_key_closing_window("F4", &["ctrl", "alt"]);
+    let settle = std::panic::AssertUnwindSafe(|| lapce.settle());
+    let told = std::panic::catch_unwind(settle).unwrap_err();
+    let told = told.downcast_ref::<String>().unwrap();
+    assert!(
+        told.starts_with("Lapce did not settle: no window"),
+        "{told}"
+    );
 }
 
 fn a_proxy_request_is_pending_until_its_response_handler_has_run() {

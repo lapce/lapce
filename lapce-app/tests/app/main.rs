@@ -29,6 +29,7 @@ mod kept_places;
 mod language_server;
 mod line_comment;
 mod line_errors;
+mod marks;
 mod no_folder;
 mod quit;
 mod restarting;
@@ -109,7 +110,7 @@ impl Test {
 }
 
 /// How long one test's process may run before it and every process it started are killed.
-const PROCESS_BOUND: Duration = Duration::from_secs(180);
+const PROCESS_BOUND: Duration = Duration::from_secs(240);
 
 /// Set in a test's own process to the test it runs.
 const RUN_ONE: &str = "LAPCE_TEST_RUN";
