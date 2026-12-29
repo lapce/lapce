@@ -21,6 +21,7 @@
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
 - A shortcut can be recorded and saved without the mouse: Escape twice ends the recording and goes to Save, which Enter presses. A single Escape is recorded as before
 - Moving a file to the trash closes its tabs, except where they have unsaved text
+- A window tab has the name of the branch that is checked out in its folder, and the folder's name beside it where two would read the same. Without a branch it has the folder's name as before. The whole path shows under the pointer, and a screen reader has the tabs by name
 - Text on macOS is as thick as in other apps
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
 - Lapce runs on floem 0.3

@@ -1116,6 +1116,9 @@ pub const ALL: &[Test] = &[
         "a_window_tab_dropped_on_another_goes_beside_it",
         a_window_tab_dropped_on_another_goes_beside_it,
     ),
+    Test::headless_only("each_tab_has_the_name_of_its_branch", crate::tab_names::each_tab_has_the_name_of_its_branch),
+    Test::headless_only("a_long_name_of_a_branch_stays_in_its_tab", crate::tab_names::a_long_name_of_a_branch_stays_in_its_tab),
+    Test::headless_only("a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached", crate::tab_names::a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached),
     Test::headless_only(
         "an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing",
         an_editor_tab_closed_while_dragged_onto_a_tab_moves_nothing,
@@ -14532,8 +14535,8 @@ fn a_window_tab_dropped_on_another_goes_beside_it() {
         })
     };
     assert_eq!(have_a_folder(&lapce), [true, false]);
-    let from = lapce.node_bounds(&format!("Label value={folder:?}"));
-    let to = lapce.node_bounds("Label value=\"New Tab\"");
+    let from = lapce.node_bounds(&format!("Tab {folder:?}"));
+    let to = lapce.node_bounds("Tab \"New Tab\"");
     drag(&mut lapce, from, to, 0.9);
     assert_eq!(have_a_folder(&lapce), [false, true]);
 }
