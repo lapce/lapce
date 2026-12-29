@@ -336,7 +336,8 @@ impl AppData {
         self.new_window_with(folder.into_iter().collect(), Vec::new());
     }
 
-    /// Opens a window with a tab for each of `folders`, and `files` in the first.
+    /// Opens a window with a tab for each of `folders`, and `files` in that of the first one's
+    /// folder, or else in the first tab.
     fn new_window_with(&self, folders: Vec<PathBuf>, files: Vec<PathObject>) {
         let config = self
             .active_window()
@@ -367,6 +368,11 @@ impl AppData {
             path,
             ..Default::default()
         };
+        let holds = |folder: &PathBuf| files[0].path.starts_with(folder);
+        let active_tab = match files.is_empty() {
+            true => 0,
+            false => folders.iter().position(holds).unwrap_or(0),
+        };
         let mut workspaces: Vec<_> =
             folders.into_iter().map(Some).map(of_folder).collect();
         if workspaces.is_empty() {
@@ -382,7 +388,7 @@ impl AppData {
                         pos: Point::ZERO,
                         maximised: false,
                         tabs: TabsInfo {
-                            active_tab: 0,
+                            active_tab,
                             workspaces,
                         },
                     },
@@ -405,12 +411,12 @@ impl AppData {
         let local = windows.find_map(|window| {
             let tab = window.active_window_tab()?;
             let is_local = tab.workspace.kind.is_local();
-            is_local.then_some((window.window_id, tab))
+            is_local.then_some(window)
         });
         match local {
-            Some((window, tab)) => {
-                tab.open_paths(&paths);
-                Some(window)
+            Some(window) => {
+                window.open_paths(&paths);
+                Some(window.window_id)
             }
             None => {
                 let (folders, files) =

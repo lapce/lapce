@@ -174,6 +174,48 @@ pub fn a_folder_from_the_system_opens_as_a_tab() {
     assert_eq!(given, other.canonicalize().unwrap());
 }
 
+/// The names of the files that are open in the tab in front of the oldest window, and its folder.
+fn in_front(lapce: &Lapce) -> (Option<String>, Vec<String>) {
+    lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        let name = |path: &Path| -> String {
+            path.file_name().unwrap().to_string_lossy().into()
+        };
+        let mut names = Vec::new();
+        for editor in tab.main_split.editors.in_tabs() {
+            let doc = editor.doc();
+            doc.content.with_untracked(|content| {
+                names.extend(content.path().map(|path| name(path)));
+            });
+        }
+        (tab.workspace.path.as_deref().map(name), names)
+    })
+}
+
+pub fn a_file_that_is_given_with_its_folder_opens_in_the_tab_of_that() {
+    let mut lapce = Lapce::start(fixture());
+    lapce.settle();
+    give(&mut lapce, &["other/c.txt", "a.txt", "other"]);
+    lapce.wait_until_app("both files", |lapce| {
+        files(lapce) == [["a.txt", "c.txt"]] && folders(lapce)[0].len() == 2
+    });
+    let expected = (Some("other".to_string()), vec!["c.txt".to_string()]);
+    assert_eq!(in_front(&lapce), expected);
+}
+
+#[cfg(target_os = "macos")]
+pub fn a_new_window_has_the_folder_of_the_given_file_in_front() {
+    let fixture = fixture().file("folder/d.txt", "delta\n");
+    let mut lapce = Lapce::start(fixture);
+    lapce.settle();
+    crate::no_folder::close_all(&lapce);
+    give(&mut lapce, &["folder", "other", "other/c.txt"]);
+    lapce.wait_until_app("the file", |lapce| files(lapce) == [["c.txt"]]);
+    assert_eq!(folders(&lapce)[0].len(), 2);
+    let expected = (Some("other".to_string()), vec!["c.txt".to_string()]);
+    assert_eq!(in_front(&lapce), expected);
+}
+
 #[cfg(target_os = "macos")]
 pub fn files_from_the_system_open_a_window_when_there_is_none() {
     let mut lapce = Lapce::start(fixture());

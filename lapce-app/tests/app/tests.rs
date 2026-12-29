@@ -1567,6 +1567,9 @@ pub const ALL: &[Test] = &[
     #[cfg(target_os = "macos")]
     Test::headless_only("a_file_from_the_system_is_the_one_that_is_open_already", crate::given::a_file_from_the_system_is_the_one_that_is_open_already),
     Test::headless_only("a_folder_from_the_system_opens_as_a_tab", crate::given::a_folder_from_the_system_opens_as_a_tab),
+    Test::headless_only("a_file_that_is_given_with_its_folder_opens_in_the_tab_of_that", crate::given::a_file_that_is_given_with_its_folder_opens_in_the_tab_of_that),
+    #[cfg(target_os = "macos")]
+    Test::headless_only("a_new_window_has_the_folder_of_the_given_file_in_front", crate::given::a_new_window_has_the_folder_of_the_given_file_in_front),
     #[cfg(target_os = "macos")]
     Test::headless_only("files_from_the_system_open_a_window_when_there_is_none", crate::given::files_from_the_system_open_a_window_when_there_is_none),
     Test::headless_only("a_file_of_this_machine_opens_beside_a_window_of_another", crate::given::a_file_of_this_machine_opens_beside_a_window_of_another),
