@@ -769,11 +769,16 @@ impl DiffScroll {
             };
             let holds_caret = self.going.with_untracked(Option::is_some)
                 || boxes(now) > boxes(before) && !self.comments.has_one_open();
+            let pressed = self.pressed_line(before, top, height_before);
+            let pressed = pressed.filter(|_| boxes(now) < boxes(before));
+            let is_pressed = pressed.is_some();
             let line = self
                 .held
                 .take()
                 .filter(|held| (held.at - top).abs() < ROUNDING)
                 .filter(|held| held.into_row >= 0.0 || holds_caret)
+                .filter(|_| !is_pressed)
+                .or(pressed)
                 .or_else(|| self.first_line(before, top, height_before))
                 .map(scaled)
                 .and_then(|line| self.moved_first_line(line, now, moved));
@@ -791,6 +796,30 @@ impl DiffScroll {
                 to_caret: true,
             });
         }
+    }
+
+    /// The line under a press that has these rows change.
+    fn pressed_line(
+        &self,
+        rows: &DiffRows,
+        top: f64,
+        line_height: f64,
+    ) -> Option<Held> {
+        Side::BOTH.into_iter().find_map(|side| {
+            let from_top = self.sides[side as usize].press_that_closes.take()?;
+            let row = ((top + from_top) / line_height).max(0.0) as usize;
+            let Place::Line { line, index } = rows.at(side, row) else {
+                return None;
+            };
+            Some(Held {
+                side,
+                line,
+                within: RowOfLine::Index(index),
+                into_row: top - row as f64 * line_height,
+                at: top,
+                is_short: false,
+            })
+        })
     }
 
     /// The first line of a view at `top`.
