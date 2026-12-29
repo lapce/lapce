@@ -203,6 +203,24 @@ pub fn the_list_tells_what_became_of_each_comment() {
     );
     assert_eq!(text.matches("a.txt").count(), 2, "{text}");
 
+    // All of them, though one alone is new.
+    press(&mut lapce, "c");
+    lapce.type_keys(" yet");
+    press(&mut lapce, "Escape");
+    wait_for_button(&mut lapce, "Copy 1 New");
+    send(&mut lapce, LapceWorkbenchCommand::CopyAllComments);
+    wait_a_moment(&mut lapce);
+    let text = clipboard(&lapce);
+    for part in [
+        "3. a.txt",
+        "2. a.txt:150",
+        "more yet",
+        "1. b.txt",
+        "4. same.txt",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+
     // What an agent makes of the lines.
     let old = std::fs::read_to_string(path_of(&lapce, "a.txt")).unwrap();
     let new = old
