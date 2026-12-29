@@ -25,12 +25,13 @@ use serde_json::{Value, json};
 use crate::Test;
 
 /// How long a test may take, from its start, before a wait or settle fails:
-/// `LAPCE_TEST_BOUND_SECS`, or 60 seconds.
+/// `LAPCE_TEST_BOUND_SECS`, or 180 seconds. The longest takes half a minute on a quiet machine and
+/// more than two on a loaded one.
 pub fn test_bound() -> Duration {
     let secs = std::env::var("LAPCE_TEST_BOUND_SECS")
         .ok()
         .and_then(|secs| secs.parse().ok())
-        .unwrap_or(60);
+        .unwrap_or(180);
     Duration::from_secs(secs)
 }
 
