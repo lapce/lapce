@@ -2368,9 +2368,6 @@ mod tests {
 
     #[test]
     fn a_file_is_text_where_its_attributes_say_so() {
-        let mut repo = Repo::new();
-        repo.git(&["config", "diff.packed.binary", "true"]);
-        repo.git(&["config", "diff.plain.binary", "false"]);
         let kinds = [
             "none",
             "-text",
@@ -2395,7 +2392,6 @@ mod tests {
         for (n, kind) in kinds.iter().enumerate().skip(1) {
             attributes += &format!("{n}.* {kind}\n");
         }
-        repo.write(".gitattributes", attributes);
         let texts = |word: &str| {
             let text = lines(word) + "$Id: of another commit $\n";
             let zero = format!("\0{text}");
@@ -2406,23 +2402,26 @@ mod tests {
             ]
         };
         for autocrlf in ["false", "input", "true", "Input"] {
+            // One of its own: a file that is written again as it was differs for libgit2 alone, if
+            // it is binary and has `ident`.
+            let mut repo = Repo::new();
+            repo.write(".gitattributes", &attributes);
+            repo.git(&["config", "diff.packed.binary", "true"]);
+            repo.git(&["config", "diff.plain.binary", "false"]);
             repo.git(&["config", "core.autocrlf", autocrlf]);
             for n in 0..kinds.len() {
                 for (end, text) in texts(&format!("{n}")) {
-                    repo.write(&format!("{n}.{end}-{autocrlf}"), text);
+                    repo.write(&format!("{n}.{end}"), text);
                 }
             }
             repo.commit("first");
             for n in 0..kinds.len() {
                 for (end, text) in texts(&format!("{n}")) {
                     repo.write(
-                        &format!("{n}.{end}-{autocrlf}"),
+                        &format!("{n}.{end}"),
                         text.replace("line 7", "7\n7"),
                     );
-                    repo.write(
-                        &format!("{n}.{end}-{autocrlf}-new"),
-                        lines("new") + &text,
-                    );
+                    repo.write(&format!("{n}.{end}-new"), lines("new") + &text);
                 }
             }
             repo.assert_is_gits("HEAD", &format!("autocrlf={autocrlf}"));
