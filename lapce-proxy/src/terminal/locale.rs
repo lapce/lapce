@@ -159,9 +159,11 @@ mod tests {
             let output = Command::new(&test)
                 .args(["--ignored", "--exact"])
                 .arg("terminal::locale::tests::many_ask_at_once")
-                .output()
+                .start_for_output()
                 .unwrap();
             assert!(output.status.success(), "round {round}: {output:?}");
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(said.contains(" 1 passed"), "none has that name: {said}");
         }
     }
 

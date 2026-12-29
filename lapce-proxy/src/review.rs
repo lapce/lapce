@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, FileType},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
@@ -12,9 +12,9 @@ use std::{
 
 use anyhow::{Context, Result};
 use git2::{
-    Delta, Diff, DiffDelta, DiffFile, DiffFindOptions, DiffOptions, ErrorCode,
-    FileMode, Index, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Patch,
-    Repository, Tree,
+    AttrCheckFlags, AttrValue, Delta, Diff, DiffDelta, DiffFile, DiffFindOptions,
+    DiffOptions, ErrorCode, FileMode, Index, IndexEntryExtendedFlag, IndexEntryFlag,
+    ObjectType, Oid, Patch, Repository, Tree,
 };
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
@@ -1059,24 +1059,27 @@ fn count_lines(
             is_same_text: is_same,
         });
     }
-    let patch = Patch::from_diff(diff, at)?;
-    // Known once the patch is made.
-    let is_binary = diff
-        .get_delta(at)
-        .is_some_and(|delta| delta.flags().is_binary());
-    if is_binary {
+    let lines = match lines_on_disk(files, change)? {
+        Some(lines) => lines,
+        None => {
+            #[cfg(test)]
+            tests::assert_none_is_mapped(files, change);
+            let patch = Patch::from_diff(diff, at)?;
+            // Known once the patch is made.
+            let is_binary = diff
+                .get_delta(at)
+                .is_some_and(|delta| delta.flags().is_binary());
+            let lines = patch.map(|patch| patch.line_stats()).transpose()?;
+            let (_, added, removed) = lines.unwrap_or_default();
+            (!is_binary).then_some((added, removed))
+        }
+    };
+    let Some((added, removed)) = lines else {
         return Ok(Count {
             is_counted: true,
             lines: None,
             is_same_text: is_on_disk(files, change),
         });
-    }
-    let (added, removed) = match &patch {
-        Some(patch) => {
-            let (_, added, removed) = patch.line_stats()?;
-            (added, removed)
-        }
-        None => (0, 0),
     };
     // A repository in this one is a folder.
     let is_folder = change.kind == Kind::Added
@@ -1086,6 +1089,124 @@ fn count_lines(
         is_counted: true,
         lines: (!is_folder).then_some(ChangedLines { added, removed }),
         is_same_text: added + removed == 0,
+    })
+}
+
+/// Compares a file on disk, which libgit2 would map into memory, and where another program cuts such
+/// a file short the process ends by a signal. None if libgit2 has none to map: one that is no file, or
+/// that it converts. As in a patch there are no lines in a binary file.
+fn lines_on_disk(
+    files: &WorkspaceRepository,
+    change: &Change,
+) -> Result<Option<Option<(usize, usize)>>> {
+    let (Some(new), None) = (&change.new, change.kept) else {
+        return Ok(None);
+    };
+    let on_disk = files.path_of(new);
+    let kind = on_disk.symlink_metadata()?;
+    let is_repository = change.modes.1 == FileMode::Commit;
+    if is_repository || kind.is_file() && is_converted(&files.repo, new)? {
+        return Ok(None);
+    }
+    let old = change.old.as_ref().map(|(_, id)| *id);
+    let size = match old {
+        Some(old) => files.repo.odb()?.read_header(old)?.0,
+        None => 0,
+    };
+    let old_path = change.old.as_ref().map(|(path, _)| path.as_path());
+    let [of_old, of_new] = [old_path, Some(new.as_path())].map(|path| match path {
+        Some(path) => kind_of_text(&files.repo, path),
+        None => Ok(TextKind::ByContent),
+    });
+    let kinds = [of_old?, of_new?];
+    if size as i64 > LARGEST_COUNTED || kinds.contains(&TextKind::Binary) {
+        return Ok(Some(None));
+    }
+    let new = match kind.is_symlink() {
+        true => fs::read_link(&on_disk)?
+            .into_os_string()
+            .into_encoded_bytes(),
+        false => {
+            anyhow::ensure!(kind.is_file(), "{} is no file", on_disk.display());
+            match read_to_count(&on_disk)? {
+                Some(new) => new,
+                None => return Ok(Some(None)),
+            }
+        }
+    };
+    let blob = old.map(|old| files.repo.find_blob(old)).transpose()?;
+    let old = blob.as_ref().map_or(&[][..], |blob| blob.content());
+    let is_binary = [(kinds[0], old), (kinds[1], &new[..])]
+        .iter()
+        .any(|(kind, text)| *kind == TextKind::ByContent && is_binary(text));
+    if is_binary {
+        return Ok(Some(None));
+    }
+    let mut options = DiffOptions::new();
+    options.context_lines(0).force_text(true);
+    let patch = Patch::from_buffers(old, None, &new, None, Some(&mut options))?;
+    let (_, added, removed) = patch.line_stats()?;
+    Ok(Some(Some((added, removed))))
+}
+
+/// None if there is more than is counted, whatever the size was before.
+fn read_to_count(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut text = Vec::new();
+    let at_most = LARGEST_COUNTED as u64;
+    fs::File::open(path)?
+        .take(at_most + 1)
+        .read_to_end(&mut text)?;
+    Ok((text.len() as u64 <= at_most).then_some(text))
+}
+
+/// Whether libgit2 converts the text of the file at `path`, which it reads into memory for that.
+fn is_converted(repo: &Repository, path: &Path) -> Result<bool> {
+    let of = |name| repo.get_attr_bytes(path, name, AttrCheckFlags::empty());
+    if AttrValue::from_bytes(of("ident")?) == AttrValue::True {
+        return Ok(true);
+    }
+    // None where it says nothing.
+    let line_ends = |value| match AttrValue::from_bytes(value) {
+        AttrValue::True => Some(true),
+        AttrValue::False => Some(false),
+        AttrValue::String("input" | "auto") => Some(true),
+        _ => None,
+    };
+    let has_line_ends = line_ends(of("text")?).or(line_ends(of("crlf")?));
+    if let Some(has_line_ends) = has_line_ends {
+        return Ok(has_line_ends);
+    }
+    if let AttrValue::String("lf" | "crlf") = AttrValue::from_bytes(of("eol")?) {
+        return Ok(true);
+    }
+    let config = repo.config()?;
+    let value = config.get_string("core.autocrlf").unwrap_or_default();
+    Ok(value.eq_ignore_ascii_case("input")
+        || config.get_bool("core.autocrlf").unwrap_or(false))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TextKind {
+    Text,
+    Binary,
+    ByContent,
+}
+
+/// What the attributes make of the file at `path` in a diff.
+fn kind_of_text(repo: &Repository, path: &Path) -> Result<TextKind> {
+    let value = repo.get_attr_bytes(path, "diff", AttrCheckFlags::empty())?;
+    Ok(match AttrValue::from_bytes(value) {
+        AttrValue::True => TextKind::Text,
+        AttrValue::False => TextKind::Binary,
+        AttrValue::String(driver) => {
+            let name = format!("diff.{driver}.binary");
+            match repo.config()?.get_bool(&name) {
+                Ok(true) => TextKind::Binary,
+                Ok(false) => TextKind::Text,
+                Err(_) => TextKind::ByContent,
+            }
+        }
+        _ => TextKind::ByContent,
     })
 }
 
@@ -1160,8 +1281,10 @@ fn count_texts(files: &WorkspaceRepository, change: &Change) -> Result<Count> {
             let on_disk = new.symlink_metadata()?;
             if on_disk.is_symlink() {
                 fs::read_link(&new)?.into_os_string().into_encoded_bytes()
-            } else if on_disk.is_file() && !is_large(on_disk.len()) {
-                fs::read(&new)?
+            } else if on_disk.is_file()
+                && let Some(new) = read_to_count(&new)?
+            {
+                new
             } else {
                 return Ok(NOT_COUNTED);
             }
@@ -1484,8 +1607,16 @@ fn index_of_the_disk(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap, fs, path::Path, process::Output,
-        sync::atomic::Ordering, thread,
+        collections::{BTreeMap, BTreeSet},
+        fs,
+        path::Path,
+        process::Output,
+        sync::{
+            atomic::Ordering,
+            mpsc::{self, TryRecvError},
+        },
+        thread,
+        time::{Duration, Instant},
     };
 
     use lapce_core::process::Start as _;
@@ -1498,8 +1629,8 @@ mod tests {
     };
 
     use super::{
-        COMPARED_AT_MOST, COUNTED_AT_MOST, LARGEST_COUNTED, Reviews, Work,
-        references, review, review_texts,
+        COMPARED_AT_MOST, COUNTED_AT_MOST, Change, LARGEST_COUNTED, Reviews, Work,
+        WorkspaceRepository, is_converted, references, review, review_texts,
     };
     use crate::{
         dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
@@ -1703,6 +1834,19 @@ mod tests {
                 last = Some(review);
             }
             last.unwrap()
+        }
+    }
+
+    /// Claims that libgit2 has no file to map for `change`, or one that it converts.
+    pub(super) fn assert_none_is_mapped(
+        files: &WorkspaceRepository,
+        change: &Change,
+    ) {
+        if let (Some(new), None) = (&change.new, change.kept)
+            && files.path_of(new).is_file()
+        {
+            let is_converted = is_converted(&files.repo, new).unwrap();
+            assert!(is_converted, "{} is mapped", new.display());
         }
     }
 
@@ -2242,6 +2386,167 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_text_where_its_attributes_say_so() {
+        let kinds = [
+            "none",
+            "-text",
+            "text",
+            "text=auto",
+            "text=input",
+            "-crlf",
+            "crlf",
+            "eol=lf",
+            "eol=crlf",
+            "ident",
+            "-ident",
+            "diff",
+            "-diff",
+            "binary",
+            "diff=packed",
+            "diff=plain",
+            "diff=rust",
+            "diff=unknown",
+        ];
+        let mut attributes = String::new();
+        for (n, kind) in kinds.iter().enumerate().skip(1) {
+            attributes += &format!("{n}.* {kind}\n");
+        }
+        let texts = |word: &str| {
+            let text = lines(word) + "$Id: of another commit $\n";
+            let zero = format!("\0{text}");
+            [
+                ("lf", text.clone()),
+                ("crlf", text.replace('\n', "\r\n")),
+                ("zero", zero),
+            ]
+        };
+        for autocrlf in ["false", "input", "true", "Input"] {
+            // One of its own: a file that is written again as it was differs for libgit2 alone, if
+            // it is binary and has `ident`.
+            let mut repo = Repo::new();
+            repo.write(".gitattributes", &attributes);
+            repo.git(&["config", "diff.packed.binary", "true"]);
+            repo.git(&["config", "diff.plain.binary", "false"]);
+            repo.git(&["config", "core.autocrlf", autocrlf]);
+            for n in 0..kinds.len() {
+                for (end, text) in texts(&format!("{n}")) {
+                    repo.write(&format!("{n}.{end}"), text);
+                }
+            }
+            repo.commit("first");
+            for n in 0..kinds.len() {
+                for (end, text) in texts(&format!("{n}")) {
+                    repo.write(
+                        &format!("{n}.{end}"),
+                        text.replace("line 7", "7\n7"),
+                    );
+                    repo.write(&format!("{n}.{end}-new"), lines("new") + &text);
+                }
+            }
+            repo.assert_is_gits("HEAD", &format!("autocrlf={autocrlf}"));
+        }
+    }
+
+    /// An edited file and one of each other kind: renamed, moved in the index, new, staged, with
+    /// another mode, and once a link and a repository.
+    #[test]
+    fn a_file_that_is_cut_short_as_it_is_counted_does_not_end_the_process() {
+        // Of many pages of memory.
+        let long = |name: &str| lines(name).repeat(200);
+        let mut repo = Repo::new();
+        for name in [
+            "edited",
+            "moved",
+            "old",
+            "staged-edit",
+            "mode",
+            "was-link",
+            "type",
+        ] {
+            repo.write(name, long(name));
+        }
+        repo.commit("first");
+        let folder = repo.folder.path().to_path_buf();
+        repo.git(&["mv", "old", "renamed-in-index"]);
+        repo.write("staged", long("staged"));
+        repo.git(&["add", "staged"]);
+        repo.write("intended", long("intended"));
+        repo.git(&["add", "-N", "intended"]);
+        repo.write("staged-edit", long("staged-edit") + "more\n");
+        repo.git(&["add", "staged-edit"]);
+        fs::rename(folder.join("moved"), folder.join("renamed")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let executable = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(folder.join("mode"), executable).unwrap();
+            // git has a link there, and the disk a file.
+            fs::remove_file(folder.join("was-link")).unwrap();
+            symlink("edited", folder.join("was-link")).unwrap();
+            repo.git(&["add", "was-link"]);
+            fs::remove_file(folder.join("was-link")).unwrap();
+        }
+        let of = |name: &str| match name {
+            "renamed" => long("moved"),
+            "renamed-in-index" => long("old"),
+            _ => long(name),
+        };
+        let names = [
+            "edited",
+            "renamed",
+            "renamed-in-index",
+            "staged",
+            "intended",
+            "staged-edit",
+            "mode",
+            "was-link",
+            "type",
+            "untracked",
+        ];
+        let text = |name: &str, n: usize| of(name) + &format!("another line {n}\n");
+        names
+            .iter()
+            .for_each(|name| repo.write(name, text(name, 0)));
+        let kinds: BTreeSet<_> = {
+            let review = repo.against("HEAD");
+            review
+                .files
+                .iter()
+                .map(|file| file.diff.kind() as u8)
+                .collect()
+        };
+        assert_eq!(kinds.len(), 3, "modified, added and renamed");
+        let (at_work, is_over) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            // Goes also where a claim fails, or the scope would wait for the writer for ever.
+            let _at_work = at_work;
+            scope.spawn(|| {
+                let is_over = is_over;
+                for n in 0.. {
+                    if is_over.try_recv() == Err(TryRecvError::Disconnected) {
+                        break;
+                    }
+                    for name in names {
+                        fs::write(folder.join(name), text(name, n)).unwrap();
+                    }
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(4);
+            let mut told = 0;
+            while Instant::now() < until || told == 0 {
+                match repo.review(&ReviewBase::Named("HEAD".into())) {
+                    Ok(_) => told += 1,
+                    // libgit2 reads a file for its id, and fails where it became shorter.
+                    Err(ReviewError::Git(_)) => {}
+                    Err(why) => panic!("{why:?}"),
+                }
+            }
+        });
+        let review = repo.assert_is_gits("HEAD", "once they are written");
+        assert!(review.files.iter().all(|file| file.lines.is_some()));
+    }
+
+    #[test]
     fn a_repository_in_the_repository_is_one_new_entry() {
         let mut repo = Repo::with(&["a.txt"]);
         repo.git(&["init", "-q", "tools/inner"]);
@@ -2411,6 +2716,9 @@ mod tests {
         repo.write("large.txt", large.replacen("many", "some", 1));
         let review = repo.against("HEAD");
         assert_eq!(repo.told(&review)["large.txt"], ('M', None, None));
+        repo.write("large.txt", line);
+        let review = repo.against("HEAD");
+        assert_eq!(repo.told(&review)["large.txt"], ('M', None, None), "it was");
         repo.write("large.txt", &large);
         assert_eq!(repo.against("HEAD").files, []);
     }
