@@ -27,6 +27,7 @@ pub mod history;
 pub mod hover;
 pub mod id;
 pub mod inline_completion;
+mod kept_texts;
 pub mod keyed_stack;
 pub mod keymap;
 pub mod keypress;
@@ -48,6 +49,7 @@ pub mod settings;
 pub mod snippet;
 pub mod source_control;
 pub mod status;
+mod stored_files;
 pub mod terminal;
 #[cfg(feature = "test-support")]
 pub mod test_support;

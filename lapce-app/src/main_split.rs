@@ -9,7 +9,6 @@ use std::{
 
 use floem::{
     Timer,
-    file::FileDialog,
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::editor::id::EditorId,
@@ -866,17 +865,29 @@ impl MainSplitData {
                         text_from,
                     }) = result
                     {
-                        let unsaved = local_doc.kept.take();
-                        local_doc.was_on_disk.set(on_disk);
-                        *local_doc.text_from.borrow_mut() = text_from.clone();
-                        local_doc.init_content(Rope::from(content));
-                        if read_only {
-                            local_doc.content.update(|content| {
-                                if let DocContent::File { read_only, .. } = content {
-                                    *read_only = true;
-                                }
-                            });
-                        } else if let Some(unsaved) = unsaved {
+                        // What waits for the file has the unsaved text with it.
+                        Effect::batch(|| {
+                            let unsaved = local_doc.kept.take();
+                            local_doc.was_on_disk.set(on_disk);
+                            *local_doc.text_from.borrow_mut() = text_from.clone();
+                            let of_file = content.clone();
+                            local_doc.init_content(Rope::from(content));
+                            if read_only {
+                                local_doc.content.update(|content| {
+                                    if let DocContent::File { read_only, .. } =
+                                        content
+                                    {
+                                        *read_only = true;
+                                    }
+                                });
+                            }
+                            let Some(unsaved) = unsaved else {
+                                return;
+                            };
+                            if read_only {
+                                // The text says why there is no other.
+                                local_doc.unreadable.replace(Some(of_file));
+                            }
                             if unsaved.was_on_disk && !on_disk {
                                 local_doc.was_on_disk.set(true);
                                 local_doc.deleted.set(true);
@@ -885,13 +896,13 @@ impl MainSplitData {
                                 (unsaved.text_from, text_from)
                             {
                                 // The proxy has read the file as it is now.
-                                if unsaved_from != text_from {
+                                if unsaved_from != text_from && !read_only {
                                     local_doc.changed_on_disk.set(on_disk);
                                     local_doc.comes_from(unsaved_from);
                                 }
                             }
                             local_doc.reload(Rope::from(unsaved.text), false);
-                        }
+                        });
                     }
                 });
 
@@ -912,6 +923,7 @@ impl MainSplitData {
     pub fn get_scratch_doc(
         &self,
         name: &str,
+        folder: Option<&Path>,
         unsaved: Option<UnsavedText>,
     ) -> Rc<Doc> {
         let open = |docs: &im::HashMap<String, Rc<Doc>>| docs.get(name).cloned();
@@ -921,6 +933,7 @@ impl MainSplitData {
         let content = DocContent::Scratch {
             id: BufferId::next(),
             name: name.to_string(),
+            folder: folder.map(Path::to_path_buf),
         };
         let doc = Rc::new(Doc::new_content(
             self.scope,
@@ -1478,6 +1491,7 @@ impl MainSplitData {
                     let doc_content = DocContent::Scratch {
                         id: BufferId::next(),
                         name: name.clone(),
+                        folder: None,
                     };
                     let doc = Doc::new_content(
                         self.scope,
@@ -2346,7 +2360,7 @@ impl MainSplitData {
         };
         own.iter().find_map(|editor| {
             let doc = editor.doc();
-            if doc.is_pristine() || given_up.contains(&(doc.buffer_id, doc.rev())) {
+            if !doc.is_unsaved() || given_up.contains(&(doc.buffer_id, doc.rev())) {
                 return None;
             }
             let doc_content = doc.content.get_untracked();
@@ -2434,6 +2448,25 @@ impl MainSplitData {
         Some(())
     }
 
+    fn end_compositions_of(&self, child: &EditorTabChild) -> bool {
+        let editors = match child {
+            EditorTabChild::Editor(id) => {
+                self.editors.editor_untracked(*id).into_iter().collect()
+            }
+            EditorTabChild::DiffEditor(id) => {
+                let diffs = self.diff_editors.get_untracked();
+                let sides = |diff: &DiffEditorData| {
+                    vec![diff.left.clone(), diff.right.clone()]
+                };
+                diffs.get(id).map(sides).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        editors
+            .iter()
+            .fold(false, |any, editor| editor.end_composition() || any)
+    }
+
     /// Asks first about unsaved text that no other tab has, other than `given_up`.
     pub fn editor_tab_child_close(
         &self,
@@ -2441,6 +2474,9 @@ impl MainSplitData {
         child: EditorTabChild,
         given_up: &[(BufferId, u64)],
     ) -> Option<()> {
+        if self.end_compositions_of(&child) {
+            self.common.window_common.flush_input_method();
+        }
         if let Some((name, doc, editor)) =
             self.editor_tab_child_close_warning(&child, given_up)
         {
@@ -2459,20 +2495,13 @@ impl MainSplitData {
                         let main_split = main_split.clone();
                         let doc = doc.clone();
                         internal_command.send(InternalCommand::HideAlert);
-                        FileDialog::new().title("Save File").save(move |file| {
-                            let main_split = main_split.clone();
-                            let child = child.clone();
-                            let given_up = given_up.clone();
-                            let local_main_split = main_split.clone();
-                            if let Some(path) = chosen(file) {
-                                main_split.save_as(doc.clone(), path, move || {
-                                    local_main_split.clone().editor_tab_child_close(
-                                        editor_tab_id,
-                                        child.clone(),
-                                        &given_up,
-                                    );
-                                });
-                            }
+                        let then = main_split.clone();
+                        main_split.ask_and_save_as(doc, move || {
+                            then.editor_tab_child_close(
+                                editor_tab_id,
+                                child.clone(),
+                                &given_up,
+                            );
                         });
                     });
                     Some(AlertButton {
@@ -2540,6 +2569,8 @@ impl MainSplitData {
                                 action: Rc::new(move || {
                                     internal_command
                                         .send(InternalCommand::HideAlert);
+                                    // It is not to come once the file is read.
+                                    doc.kept.take();
                                     main_split.editor_tab_child_close(
                                         editor_tab_id,
                                         child.clone(),
@@ -2910,9 +2941,11 @@ impl MainSplitData {
 
     /// Saves an untitled file at `path`, and goes on with it as the file there.
     pub fn save_as(&self, doc: Rc<Doc>, path: PathBuf, action: impl Fn() + 'static) {
-        let DocContent::Scratch { name, .. } = doc.content.get_untracked() else {
+        let before = doc.content.get_untracked();
+        let is_new = matches!(before, DocContent::Scratch { .. });
+        if !is_new && doc.unreadable.borrow().is_none() {
             return;
-        };
+        }
         let error = |message| InternalCommand::ShowError {
             title: "Save".to_string(),
             message,
@@ -2939,9 +2972,19 @@ impl MainSplitData {
                     // The proxy has a text that later edits do not fit.
                     main_split.save_as(doc, path, action);
                 } else {
-                    main_split.scratch_docs.update(|docs| {
-                        docs.remove(&name);
-                    });
+                    match &before {
+                        DocContent::Scratch { name, .. } => {
+                            main_split.scratch_docs.update(|docs| {
+                                docs.remove(name);
+                            });
+                        }
+                        DocContent::File { path, .. } => {
+                            main_split.docs.update(|docs| {
+                                docs.remove(path);
+                            });
+                        }
+                        _ => {}
+                    }
                     doc.was_on_disk.set(true);
                     doc.buffer.update(|buffer| {
                         buffer.set_pristine();
@@ -3048,11 +3091,8 @@ impl MainSplitData {
                 .filter_map(|doc| {
                     doc.content.with_untracked(|content| match content {
                         DocContent::Scratch { name, .. } => {
-                            // The unwraps are safe because scratch docs are always
-                            // titled the same format and the user cannot change the name.
-                            let num_part = name.strip_prefix(PREFIX).unwrap();
-                            let num = num_part.parse::<i32>().unwrap();
-                            Some(num)
+                            // One that is another text of a file has another name.
+                            name.strip_prefix(PREFIX)?.parse::<i32>().ok()
                         }
                         _ => None,
                     })
@@ -3085,11 +3125,12 @@ impl MainSplitData {
         }
     }
 
-    pub fn save_scratch_doc(&self, doc: Rc<Doc>) {
+    /// Saves `doc` as a file that a person chooses, and does `after` then.
+    pub fn ask_and_save_as(&self, doc: Rc<Doc>, after: impl Fn() + 'static) {
         let main_split = self.clone();
-        FileDialog::new().title("Save File").save(move |file| {
+        doc.save_dialog().save(move |file| {
             if let Some(path) = chosen(file) {
-                main_split.save_as(doc.clone(), path, move || {});
+                main_split.save_as(doc, path, after);
             }
         });
     }

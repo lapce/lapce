@@ -1,24 +1,25 @@
 use std::{
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{Arc, OnceLock},
 };
 
 use anyhow::{Result, anyhow};
-use crossbeam_channel::{Sender, unbounded};
 use floem::{peniko::kurbo::Vec2, reactive::SignalGet};
 use lapce_core::directory::Directory;
 use lapce_rpc::plugin::VoltID;
-use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use crate::{
     app::{AppData, AppInfo},
     doc::DocInfo,
     editor::unified::DiffView,
+    id::WindowTabId,
+    kept_texts::{KeptTexts, Place},
+    main_split::SplitInfo,
     panel::{data::PanelOrder, kind::PanelKind},
-    unsaved_tabs::{Tabs, UnsavedTabs},
-    window::{WindowData, WindowInfo},
+    stored_files::StoredFiles,
+    unsaved_tabs::{Tabs, Unsaved},
+    window::WindowInfo,
     window_tab::WindowTabData,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
@@ -30,28 +31,12 @@ const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
 const COMMENT_LIST: &str = "comment_list";
+const UNSAVED: &str = "unsaved";
+/// The list of an older Lapce.
 const UNSAVED_TABS: &str = "unsaved_tabs";
 const COMMENTS: &str = "comments";
 const DISABLED_VOLTS: &str = "disabled_volts";
 const RECENT_WORKSPACES: &str = "recent_workspaces";
-
-pub enum SaveEvent {
-    App(AppInfo),
-    Workspace(LapceWorkspace, Box<WorkspaceInfo>),
-    RecentWorkspace(LapceWorkspace),
-    Doc(DocInfo),
-    DisabledVolts(Vec<VoltID>),
-    WorkspaceDisabledVolts(Arc<LapceWorkspace>, Vec<VoltID>),
-    PanelOrder(PanelOrder),
-    DiffView(DiffView),
-    /// Whether the list of comments is open.
-    CommentList(bool),
-    /// The unsaved tabs of the windows without a folder, and which list of them this is.
-    UnsavedTabs(u64, UnsavedTabs),
-    /// Answered once every event sent before it is written.
-    #[cfg(feature = "test-support")]
-    Written(Sender<()>),
-}
 
 static GLOBAL: OnceLock<Arc<LapceDb>> = OnceLock::new();
 
@@ -59,18 +44,8 @@ static GLOBAL: OnceLock<Arc<LapceDb>> = OnceLock::new();
 pub struct LapceDb {
     folder: PathBuf,
     workspace_folder: PathBuf,
-    save_tx: Sender<SaveEvent>,
-    unsaved_tabs: Arc<Mutex<UnsavedTabsFile>>,
-}
-
-#[derive(Default)]
-struct UnsavedTabsFile {
-    /// Those that no window has taken. The file has the taken ones too, till it is written with
-    /// what their window then has.
-    waiting: UnsavedTabs,
-    /// The number of the last list made, and of the last written.
-    made: u64,
-    written: u64,
+    files: StoredFiles,
+    unsaved: KeptTexts,
 }
 
 impl LapceDb {
@@ -97,88 +72,13 @@ impl LapceDb {
             tracing::error!("{:?}", err);
         }
 
-        let (save_tx, save_rx) = unbounded();
-
-        let db = Self {
-            save_tx,
+        let files = StoredFiles::new();
+        Ok(Self {
+            unsaved: KeptTexts::new(folder.join(UNSAVED), files.clone()),
+            files,
             workspace_folder,
             folder,
-            unsaved_tabs: Arc::default(),
-        };
-        let local_db = db.clone();
-        std::thread::Builder::new()
-            .name("SaveEventHandler".to_owned())
-            .spawn(move || -> Result<()> {
-                loop {
-                    let event = save_rx.recv()?;
-                    match event {
-                        SaveEvent::App(info) => {
-                            if let Err(err) = local_db.insert_app_info(info) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::Workspace(workspace, info) => {
-                            if let Err(err) =
-                                local_db.insert_workspace(&workspace, &info)
-                            {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::RecentWorkspace(workspace) => {
-                            if let Err(err) =
-                                local_db.insert_recent_workspace(workspace)
-                            {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::Doc(info) => {
-                            if let Err(err) = local_db.insert_doc(&info) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::DisabledVolts(volts) => {
-                            if let Err(err) = local_db.insert_disabled_volts(volts) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::WorkspaceDisabledVolts(workspace, volts) => {
-                            if let Err(err) = local_db
-                                .insert_workspace_disabled_volts(workspace, volts)
-                            {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        #[cfg(feature = "test-support")]
-                        SaveEvent::Written(reply) => {
-                            let _ = reply.send(());
-                        }
-                        SaveEvent::DiffView(view) => {
-                            if let Err(err) = local_db.insert_diff_view(view) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::CommentList(is_open) => {
-                            if let Err(err) = local_db.insert_comment_list(is_open) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::UnsavedTabs(number, tabs) => {
-                            if let Err(err) =
-                                local_db.insert_unsaved_tabs(number, &tabs)
-                            {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                        SaveEvent::PanelOrder(order) => {
-                            if let Err(err) = local_db.insert_panel_orders(&order) {
-                                tracing::error!("{:?}", err);
-                            }
-                        }
-                    }
-                }
-            })
-            .unwrap();
-        Ok(db)
+        })
     }
 
     pub fn comments_folder(&self) -> PathBuf {
@@ -186,15 +86,12 @@ impl LapceDb {
     }
 
     pub fn get_disabled_volts(&self) -> Result<Vec<VoltID>> {
-        let volts = std::fs::read_to_string(self.folder.join(DISABLED_VOLTS))?;
-        let volts: Vec<VoltID> = serde_json::from_str(&volts)?;
-        Ok(volts)
+        self.files.read(&self.folder.join(DISABLED_VOLTS))
     }
 
     pub fn save_disabled_volts(&self, volts: Vec<VoltID>) {
-        if let Err(err) = self.save_tx.send(SaveEvent::DisabledVolts(volts)) {
-            tracing::error!("{:?}", err);
-        }
+        let path = self.folder.join(DISABLED_VOLTS);
+        self.files.put(path, volts);
     }
 
     pub fn save_workspace_disabled_volts(
@@ -202,33 +99,8 @@ impl LapceDb {
         workspace: Arc<LapceWorkspace>,
         volts: Vec<VoltID>,
     ) {
-        if let Err(err) = self
-            .save_tx
-            .send(SaveEvent::WorkspaceDisabledVolts(workspace, volts))
-        {
-            tracing::error!("{:?}", err);
-        }
-    }
-
-    pub fn insert_disabled_volts(&self, volts: Vec<VoltID>) -> Result<()> {
-        let volts = serde_json::to_string_pretty(&volts)?;
-        std::fs::write(self.folder.join(DISABLED_VOLTS), volts)?;
-        Ok(())
-    }
-
-    pub fn insert_workspace_disabled_volts(
-        &self,
-        workspace: Arc<LapceWorkspace>,
-        volts: Vec<VoltID>,
-    ) -> Result<()> {
-        let folder = self.session_folder(&workspace);
-        if let Err(err) = std::fs::create_dir_all(&folder) {
-            tracing::error!("{:?}", err);
-        }
-
-        let volts = serde_json::to_string_pretty(&volts)?;
-        std::fs::write(folder.join(DISABLED_VOLTS), volts)?;
-        Ok(())
+        let path = self.session_folder(&workspace).join(DISABLED_VOLTS);
+        self.files.put(path, volts);
     }
 
     /// Where what is kept of `workspace` is, which is one place for "folder/" and "folder".
@@ -256,28 +128,18 @@ impl LapceDb {
         workspace: &LapceWorkspace,
     ) -> Result<Vec<VoltID>> {
         let folder = self.session_folder(workspace);
-        let volts = std::fs::read_to_string(folder.join(DISABLED_VOLTS))?;
-        let volts: Vec<VoltID> = serde_json::from_str(&volts)?;
-        Ok(volts)
+        self.files.read(&folder.join(DISABLED_VOLTS))
     }
 
     pub fn recent_workspaces(&self) -> Result<Vec<LapceWorkspace>> {
-        let workspaces =
-            std::fs::read_to_string(self.folder.join(RECENT_WORKSPACES))?;
-        let workspaces: Vec<LapceWorkspace> = serde_json::from_str(&workspaces)?;
-        Ok(workspaces)
+        self.files.read(&self.folder.join(RECENT_WORKSPACES))
     }
 
-    pub fn update_recent_workspace(&self, workspace: &LapceWorkspace) -> Result<()> {
+    pub fn update_recent_workspace(&self, workspace: &LapceWorkspace) {
         if workspace.path.is_none() {
-            return Ok(());
+            return;
         }
-        self.save_tx
-            .send(SaveEvent::RecentWorkspace(workspace.clone()))?;
-        Ok(())
-    }
-
-    fn insert_recent_workspace(&self, workspace: LapceWorkspace) -> Result<()> {
+        let workspace = workspace.clone();
         let mut workspaces = self.recent_workspaces().unwrap_or_default();
 
         let mut exits = false;
@@ -300,167 +162,157 @@ impl LapceDb {
             workspaces.push(workspace);
         }
         workspaces.sort_by_key(|w| -(w.last_open as i64));
-        let workspaces = serde_json::to_string_pretty(&workspaces)?;
-        std::fs::write(self.folder.join(RECENT_WORKSPACES), workspaces)?;
-
-        Ok(())
-    }
-
-    pub fn save_window_tab(&self, data: Rc<WindowTabData>) -> Result<()> {
-        let workspace = (*data.workspace).clone();
-        let workspace_info = data.workspace_info();
-
-        self.save_tx
-            .send(SaveEvent::Workspace(workspace, Box::new(workspace_info)))?;
-        // self.insert_unsaved_buffer(main_split)?;
-
-        Ok(())
+        let path = self.folder.join(RECENT_WORKSPACES);
+        self.files.put(path, workspaces);
     }
 
     pub fn get_workspace_info(
         &self,
         workspace: &LapceWorkspace,
     ) -> Result<WorkspaceInfo> {
-        let info = std::fs::read_to_string(
-            self.session_folder(workspace).join(WORKSPACE_INFO),
-        )?;
-        let info: WorkspaceInfo = serde_json::from_str(&info)?;
-        Ok(info)
+        let path = self.session_folder(workspace).join(WORKSPACE_INFO);
+        self.files.read_or_put_aside(&path)
     }
 
-    fn insert_workspace(
-        &self,
-        workspace: &LapceWorkspace,
-        info: &WorkspaceInfo,
-    ) -> Result<()> {
-        let folder = self.session_folder(workspace);
-        if let Err(err) = std::fs::create_dir_all(&folder) {
-            tracing::error!("{:?}", err);
-        }
-        let workspace_info = serde_json::to_string_pretty(info)?;
-        std::fs::write(folder.join(WORKSPACE_INFO), workspace_info)?;
-        Ok(())
-    }
-
-    /// Waits until everything saved so far is on disk.
+    /// Has the thread that writes wait, or go on.
     #[cfg(feature = "test-support")]
-    pub(crate) fn wait_until_written(&self) {
-        let (reply, written) = unbounded();
-        if self.save_tx.send(SaveEvent::Written(reply)).is_ok() {
-            let _ = written.recv();
+    pub fn hold_writes(&self, is_held: bool) {
+        self.files.hold(is_held);
+    }
+
+    /// Writes all that was saved so far.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn write_all(&self) {
+        if let Err(err) = self.files.write_all() {
+            tracing::error!("{err:?}");
         }
     }
 
-    /// Reads the unsaved tabs that the last session left, as Lapce starts.
-    pub fn read_unsaved_tabs(&self) {
-        let path = self.folder.join(UNSAVED_TABS);
-        let tabs = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|tabs| serde_json::from_str(&tabs).ok());
-        self.unsaved_tabs.lock().waiting = tabs.unwrap_or_default();
+    /// Has every write fail, as on a full disk, or none any more.
+    #[cfg(feature = "test-support")]
+    pub fn fail_writes(&self, fails: bool) {
+        self.files.fail_writes(fails);
     }
 
-    /// The unsaved tabs for a window without a folder on `machine`. The next such window gets
-    /// none.
-    pub fn take_unsaved_tabs(&self, machine: &LapceWorkspaceType) -> Tabs {
-        self.unsaved_tabs.lock().waiting.take(machine)
+    /// Begins with no window tab.
+    pub fn begin(&self) {
+        self.unsaved.begin();
     }
 
-    /// Keeps the unsaved tabs of a window tab that ends for the next window without a folder.
-    pub fn put_back_unsaved_tabs(&self, tab: &WindowTabData) {
-        self.unsaved_tabs.lock().waiting.add_of(tab);
-    }
-
-    /// Whether an unsaved text of the file at `path` waits for a window without a folder.
-    pub fn has_unsaved_text_of(
+    /// The last session of `workspace` for the window tab `id`, which opens on it, and what to open
+    /// with: the layout and the commit message, with what is not saved and no open tab has.
+    pub fn open_tab(
         &self,
-        machine: &LapceWorkspaceType,
-        path: &Path,
-    ) -> bool {
-        self.unsaved_tabs.lock().waiting.has_text_of(machine, path)
-    }
-
-    /// The unsaved tabs of all windows without a folder now, with a number to write them by.
-    fn all_unsaved_tabs(&self, data: &AppData) -> (u64, UnsavedTabs) {
-        let mut own = self.unsaved_tabs.lock();
-        own.made += 1;
-        (own.made, own.waiting.clone().with_all_of(data))
-    }
-
-    /// Writes the list in one step, unless a later one is there: they come from two threads.
-    fn insert_unsaved_tabs(&self, number: u64, tabs: &UnsavedTabs) -> Result<()> {
-        let mut own = self.unsaved_tabs.lock();
-        if number < own.written {
-            return Ok(());
-        }
-        let new = self
-            .folder
-            .join(format!("{UNSAVED_TABS}.{}", std::process::id()));
-        std::fs::write(&new, serde_json::to_string_pretty(tabs)?)?;
-        std::fs::rename(new, self.folder.join(UNSAVED_TABS))?;
-        own.written = number;
-        Ok(())
-    }
-
-    pub fn save_app(&self, data: &AppData) -> Result<()> {
-        let (number, tabs) = self.all_unsaved_tabs(data);
-        self.save_tx.send(SaveEvent::UnsavedTabs(number, tabs))?;
-        let windows = data.windows.get_untracked();
-        for (_, window) in &windows {
-            if let Err(err) = self.save_window(window.clone()) {
-                tracing::error!("{:?}", err);
-            }
-        }
-
-        let info = AppInfo {
-            windows: windows
-                .iter()
-                .map(|(_, window_data)| window_data.info())
-                .collect(),
+        id: WindowTabId,
+        workspace: &LapceWorkspace,
+    ) -> (Option<WorkspaceInfo>, SplitInfo, String) {
+        let place = Place::of(workspace);
+        let session_file = self.session_folder(workspace).join(WORKSPACE_INFO);
+        let mut session = self.get_workspace_info(workspace).ok();
+        // An older Lapce kept the texts of a folder in its session, and those of the windows
+        // without one in a list.
+        let of_session = session.as_mut().map(|session| Unsaved {
+            tabs: session.split.take_unsaved(),
+            commit_message: std::mem::take(&mut session.commit_message),
+            written: time_of(&session_file),
+        });
+        let of_session = of_session.filter(|unsaved| !unsaved.is_empty());
+        let list_file = self.folder.join(UNSAVED_TABS);
+        let mut list: Vec<(LapceWorkspaceType, Tabs)> = match place.folder {
+            None => self.files.read_or_put_aside(&list_file).unwrap_or_default(),
+            Some(_) => Vec::new(),
         };
-        if info.windows.is_empty() {
-            return Ok(());
-        }
+        let is_ours =
+            |(machine, _): &(LapceWorkspaceType, Tabs)| *machine == place.machine;
+        let of_list: Vec<_> = list.extract_if(.., |of| is_ours(of)).collect();
+        let was_in_list = !of_list.is_empty();
+        let was_in_session = of_session.is_some();
 
-        self.save_tx.send(SaveEvent::App(info))?;
-
-        Ok(())
-    }
-
-    pub fn insert_app_info(&self, info: AppInfo) -> Result<()> {
-        let info = serde_json::to_string_pretty(&info)?;
-        std::fs::write(self.folder.join(APP), info)?;
-        Ok(())
-    }
-
-    pub fn insert_app(&self, data: AppData) -> Result<()> {
-        let windows = data.windows.get_untracked();
-        if windows.is_empty() {
-            // insert_app is called after window is closed, so we don't want to store it
-            return Ok(());
-        }
-        let (number, tabs) = self.all_unsaved_tabs(&data);
-        if let Err(err) = self.insert_unsaved_tabs(number, &tabs) {
-            tracing::error!("{:?}", err);
-        }
-        for (_, window) in &windows {
-            if let Err(err) = self.insert_window(window.clone()) {
-                tracing::error!("{:?}", err);
+        let of_list = of_list.into_iter().map(|(_, tabs)| Unsaved {
+            tabs,
+            written: time_of(&list_file),
+            ..Default::default()
+        });
+        let before = of_session.into_iter().chain(of_list).collect();
+        let (all, kept) = self.unsaved.open(id, &place, before);
+        match kept {
+            Ok(files) => {
+                if let Some(session) = session.as_ref().filter(|_| was_in_session) {
+                    self.files.put_whole(session_file, session.clone(), &files);
+                }
+                if was_in_list && list.is_empty() {
+                    self.files.remove(list_file, &files);
+                } else if was_in_list {
+                    self.files.put_whole(list_file, list, &files);
+                }
             }
+            Err(err) => tracing::error!("Can't keep the unsaved texts: {err:?}"),
         }
-        let info = AppInfo {
-            windows: windows
-                .iter()
-                .map(|(_, window_data)| window_data.info())
-                .collect(),
+        let split = session.as_ref().filter(|_| place.folder.is_some());
+        let mut split =
+            split.map_or_else(SplitInfo::empty, |info| info.split.clone());
+        let message = Unsaved::open_in(all, &mut split);
+        (session, split, message)
+    }
+
+    /// Keeps what `tab` has: its layout in the session of its folder, and its unsaved texts, which
+    /// are there before a session that had them goes.
+    pub fn save_window_tab(&self, tab: &WindowTabData) -> Result<()> {
+        let mut session = tab.workspace_info();
+        let unsaved = Unsaved {
+            tabs: session.split.take_unsaved(),
+            commit_message: std::mem::take(&mut session.commit_message),
+            written: 0,
         };
-        self.insert_app_info(info)?;
+        let place = Place::of(&tab.workspace);
+        let files = self.unsaved.keep(tab.window_tab_id, &place, &[unsaved])?;
+        let path = self.session_folder(&tab.workspace).join(WORKSPACE_INFO);
+        self.files.put_whole(path, session, &files);
         Ok(())
+    }
+
+    /// Keeps what `tab` has, which ends, for the next one in its place.
+    pub fn end_tab(&self, tab: &WindowTabData) {
+        tab.end_compositions();
+        if let Err(err) = self.save_window_tab(tab) {
+            tracing::error!("{err:?}");
+        }
+        self.unsaved.end(tab.window_tab_id);
+    }
+
+    pub fn save_app(&self, app: &AppData) -> Result<()> {
+        let mut saved = Ok(());
+        for tab in app.window_tabs() {
+            let this = self.save_window_tab(&tab);
+            saved = saved.and(this);
+        }
+        let windows = app.windows.get_untracked();
+        let info = AppInfo {
+            windows: windows.values().map(|window| window.info()).collect(),
+        };
+        if !info.windows.is_empty() {
+            self.files.put(self.folder.join(APP), info);
+        }
+        saved
+    }
+
+    /// As [`Self::save_app`], and it is written when this returns, with all that was saved before.
+    /// An error if a text could not be.
+    pub fn save_app_now(&self, app: &AppData) -> Result<()> {
+        let windows = app.windows.get_untracked();
+        // As Lapce ends after its last window was closed, that one was stored before.
+        let saved = match windows.is_empty() {
+            true => Ok(()),
+            false => self.save_app(app),
+        };
+        if let Some(window) = windows.values().last() {
+            self.files.put(self.folder.join(WINDOW), window.info());
+        }
+        saved.and(self.files.write_all())
     }
 
     pub fn get_app(&self) -> Result<AppInfo> {
-        let info = std::fs::read_to_string(self.folder.join(APP))?;
-        let mut info: AppInfo = serde_json::from_str(&info)?;
+        let mut info: AppInfo = self.files.read(&self.folder.join(APP))?;
         for window in info.windows.iter_mut() {
             if window.size.width < 10.0 {
                 window.size.width = 800.0;
@@ -473,8 +325,7 @@ impl LapceDb {
     }
 
     pub fn get_window(&self) -> Result<WindowInfo> {
-        let info = std::fs::read_to_string(self.folder.join(WINDOW))?;
-        let mut info: WindowInfo = serde_json::from_str(&info)?;
+        let mut info: WindowInfo = self.files.read(&self.folder.join(WINDOW))?;
         if info.size.width < 10.0 {
             info.size.width = 800.0;
         }
@@ -484,40 +335,9 @@ impl LapceDb {
         Ok(info)
     }
 
-    pub fn save_window(&self, data: WindowData) -> Result<()> {
-        for (_, window_tab) in data.window_tabs.get_untracked().into_iter() {
-            if let Err(err) = self.save_window_tab(window_tab) {
-                tracing::error!("{:?}", err);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn insert_window(&self, data: WindowData) -> Result<()> {
-        for (_, window_tab) in data.window_tabs.get_untracked().into_iter() {
-            if let Err(err) = self.insert_window_tab(window_tab) {
-                tracing::error!("{:?}", err);
-            }
-        }
-        let info = data.info();
-        let info = serde_json::to_string_pretty(&info)?;
-        std::fs::write(self.folder.join(WINDOW), info)?;
-        Ok(())
-    }
-
-    pub fn insert_window_tab(&self, data: Rc<WindowTabData>) -> Result<()> {
-        let workspace = (*data.workspace).clone();
-        let workspace_info = data.workspace_info();
-
-        self.insert_workspace(&workspace, &workspace_info)?;
-        // self.insert_unsaved_buffer(main_split)?;
-
-        Ok(())
-    }
-
     pub fn get_panel_orders(&self) -> Result<PanelOrder> {
-        let panel_orders = std::fs::read_to_string(self.folder.join(PANEL_ORDERS))?;
-        let mut panel_orders: PanelOrder = serde_json::from_str(&panel_orders)?;
+        let path = self.folder.join(PANEL_ORDERS);
+        let mut panel_orders: PanelOrder = self.files.read(&path)?;
 
         use strum::IntoEnumIterator;
         for kind in PanelKind::iter() {
@@ -533,53 +353,26 @@ impl LapceDb {
 
     /// The view that was last chosen for differences in any window.
     pub fn get_diff_view(&self) -> DiffView {
-        let view = std::fs::read_to_string(self.folder.join(DIFF_VIEW)).ok();
-        view.and_then(|view| serde_json::from_str(&view).ok())
-            .unwrap_or_default()
+        let view = self.files.read(&self.folder.join(DIFF_VIEW));
+        view.unwrap_or_default()
     }
 
     pub fn save_diff_view(&self, view: DiffView) {
-        if let Err(err) = self.save_tx.send(SaveEvent::DiffView(view)) {
-            tracing::error!("{:?}", err);
-        }
-    }
-
-    fn insert_diff_view(&self, view: DiffView) -> Result<()> {
-        let view = serde_json::to_string(&view)?;
-        std::fs::write(self.folder.join(DIFF_VIEW), view)?;
-        Ok(())
+        self.files.put(self.folder.join(DIFF_VIEW), view);
     }
 
     /// Whether the list of comments was left open in any window.
     pub fn is_comment_list_open(&self) -> bool {
-        let is_open = std::fs::read_to_string(self.folder.join(COMMENT_LIST)).ok();
-        is_open
-            .and_then(|is_open| serde_json::from_str(&is_open).ok())
-            .unwrap_or(true)
+        let is_open = self.files.read(&self.folder.join(COMMENT_LIST));
+        is_open.unwrap_or(true)
     }
 
     pub fn save_comment_list(&self, is_open: bool) {
-        if let Err(err) = self.save_tx.send(SaveEvent::CommentList(is_open)) {
-            tracing::error!("{:?}", err);
-        }
-    }
-
-    fn insert_comment_list(&self, is_open: bool) -> Result<()> {
-        let is_open = serde_json::to_string(&is_open)?;
-        std::fs::write(self.folder.join(COMMENT_LIST), is_open)?;
-        Ok(())
+        self.files.put(self.folder.join(COMMENT_LIST), is_open);
     }
 
     pub fn save_panel_orders(&self, order: PanelOrder) {
-        if let Err(err) = self.save_tx.send(SaveEvent::PanelOrder(order)) {
-            tracing::error!("{:?}", err);
-        }
-    }
-
-    fn insert_panel_orders(&self, order: &PanelOrder) -> Result<()> {
-        let info = serde_json::to_string_pretty(order)?;
-        std::fs::write(self.folder.join(PANEL_ORDERS), info)?;
-        Ok(())
+        self.files.put(self.folder.join(PANEL_ORDERS), order);
     }
 
     pub fn save_doc_position(
@@ -597,19 +390,9 @@ impl LapceDb {
             first_row,
             cursor_offset,
         };
-        if let Err(err) = self.save_tx.send(SaveEvent::Doc(info)) {
-            tracing::error!("{:?}", err);
-        }
-    }
-
-    fn insert_doc(&self, info: &DocInfo) -> Result<()> {
-        let folder = self.session_folder(&info.workspace).join(WORKSPACE_FILES);
-        if let Err(err) = std::fs::create_dir_all(&folder) {
-            tracing::error!("{:?}", err);
-        }
-        let contents = serde_json::to_string_pretty(info)?;
-        std::fs::write(folder.join(doc_path_name(&info.path)), contents)?;
-        Ok(())
+        let folder = self.session_folder(workspace).join(WORKSPACE_FILES);
+        let path = folder.join(doc_path_name(&info.path));
+        self.files.put(path, info);
     }
 
     pub fn get_doc_info(
@@ -618,10 +401,15 @@ impl LapceDb {
         path: &Path,
     ) -> Result<DocInfo> {
         let folder = self.session_folder(workspace).join(WORKSPACE_FILES);
-        let info = std::fs::read_to_string(folder.join(doc_path_name(path)))?;
-        let info: DocInfo = serde_json::from_str(&info)?;
-        Ok(info)
+        self.files.read(&folder.join(doc_path_name(path)))
     }
+}
+
+/// When a file was written, in milliseconds since 1970.
+fn time_of(file: &Path) -> u64 {
+    let time = std::fs::metadata(file).and_then(|file| file.modified());
+    let since = time.map(|time| time.duration_since(std::time::UNIX_EPOCH));
+    since.map_or(0, |since| since.map_or(0, |since| since.as_millis() as u64))
 }
 
 fn workspace_folder_name(workspace: &LapceWorkspace) -> String {

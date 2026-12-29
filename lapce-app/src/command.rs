@@ -25,7 +25,7 @@ use strum_macros::{Display, EnumIter, EnumString, IntoStaticStr};
 use crate::{
     alert::AlertButton,
     debug::RunDebugMode,
-    doc::Doc,
+    doc::{Doc, Once},
     editor::location::EditorLocation,
     editor_tab::EditorTabChild,
     id::EditorTabId,
@@ -1146,8 +1146,10 @@ pub enum InternalCommand {
     PathDeleted {
         path: PathBuf,
     },
-    SaveScratchDoc {
+    /// Asks for a new file for a document, and does `after` once it is saved there.
+    SaveAs {
         doc: Rc<Doc>,
+        after: Once,
     },
     UpdateProxyStatus {
         status: ProxyStatus,

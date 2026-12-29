@@ -70,6 +70,15 @@ pub struct WindowCommonData {
     pub marks: AllMarks,
 }
 
+impl WindowCommonData {
+    /// Has the input method drop what it still shows, which is text now.
+    pub fn flush_input_method(&self) {
+        let window = self.app_view_id.get_untracked().window();
+        window.set_ime_allowed(false);
+        window.set_ime_allowed(true);
+    }
+}
+
 /// `WindowData` is the application model for a top-level window.
 ///
 /// A top-level window can be independently moved around and
@@ -247,9 +256,7 @@ impl WindowData {
         match cmd {
             WindowCommand::SetWorkspace { workspace } => {
                 let db = LapceDb::global();
-                if let Err(err) = db.update_recent_workspace(&workspace) {
-                    tracing::error!("{:?}", err);
-                }
+                db.update_recent_workspace(&workspace);
 
                 if let Some(tab) = self.active_window_tab() {
                     tab.common.commented.close();
@@ -258,12 +265,7 @@ impl WindowData {
                 self.window_tabs.with_untracked(|window_tabs| {
                     if !window_tabs.is_empty() {
                         let active = window_tabs.len().saturating_sub(1).min(active);
-                        db.put_back_unsaved_tabs(&window_tabs[active].1);
-                        if let Err(err) =
-                            db.insert_window_tab(window_tabs[active].1.clone())
-                        {
-                            tracing::error!("{:?}", err);
-                        }
+                        db.end_tab(&window_tabs[active].1);
                     }
                 });
 
@@ -288,9 +290,7 @@ impl WindowData {
             }
             WindowCommand::NewWorkspaceTab { workspace, end } => {
                 let db = LapceDb::global();
-                if let Err(err) = db.update_recent_workspace(&workspace) {
-                    tracing::error!("{:?}", err);
-                }
+                db.update_recent_workspace(&workspace);
 
                 let window_tab = Rc::new(WindowTabData::new(
                     self.scope,
@@ -337,11 +337,7 @@ impl WindowData {
                     if index < window_tabs.len() {
                         let (_, old_window_tab) = window_tabs.remove(index);
                         old_window_tab.proxy.shutdown();
-                        let db = LapceDb::global();
-                        db.put_back_unsaved_tabs(&old_window_tab);
-                        if let Err(err) = db.save_window_tab(old_window_tab) {
-                            tracing::error!("{:?}", err);
-                        }
+                        LapceDb::global().end_tab(&old_window_tab);
                     }
                 });
 

@@ -39,9 +39,6 @@ const CANCELLED: &str = "The update was cancelled.";
 
 const WITHOUT: &str = "Restart Without Saving";
 const RESTART_KEPT: &str = "Lapce restarts to finish the update. What you don't save is there again afterwards.";
-const RESTART_LOST: &str =
-    "Lapce restarts to finish the update. What you don't save will be lost.";
-
 impl Updated {
     fn start(fixture: Fixture) -> Updated {
         let installed = Installed::new(*kinds().last().unwrap());
@@ -477,11 +474,11 @@ pub fn enter_gives_no_answer_to_the_updates_question() {
     assert_eq!(saved, "MINE alpha\n");
 }
 
-pub fn an_update_says_what_is_lost_of_a_folder_open_in_two_windows() {
+pub fn an_update_keeps_the_texts_of_a_folder_open_in_two_windows() {
     let mut updated = Updated::with_unsaved_text();
     second_window(&mut updated.lapce, ".", "b.txt");
     updated.ask_and_wait_for_the_question();
-    let message = format!("a.txt\nb.txt\n\n{RESTART_LOST}");
+    let message = format!("a.txt\nb.txt\n\n{RESTART_KEPT}");
     assert_question(&updated.lapce, "2 files", &message);
 }
 

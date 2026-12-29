@@ -271,7 +271,7 @@ impl AppData {
     ) -> (AppData, floem::Application) {
         let scope = Scope::new();
         LapceDb::set_global(db.clone());
-        LapceDb::global().read_unsaved_tabs();
+        LapceDb::global().begin();
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
         let windows = scope.create_rw_signal(im::HashMap::new());
@@ -329,8 +329,8 @@ impl AppData {
                     }
                     app_data.comments.flush();
                     app_data.marks.flush();
-                    if let Err(err) = LapceDb::global().insert_app(app_data.clone())
-                    {
+                    app_data.end_compositions();
+                    if let Err(err) = LapceDb::global().save_app_now(&app_data) {
                         tracing::error!("{:?}", err);
                     }
                 }
@@ -467,11 +467,28 @@ impl AppData {
         Some(window)
     }
 
+    /// Has all that is composed be text as it is, before anything looks for unsaved text.
+    pub fn end_compositions(&self) {
+        for tab in self.window_tabs() {
+            tab.end_compositions();
+        }
+    }
+
+    /// The window tabs of all windows, the oldest window's first.
+    pub fn window_tabs(&self) -> Vec<Rc<WindowTabData>> {
+        let windows = self.windows.get_untracked();
+        let mut windows: Vec<_> = windows.values().collect();
+        windows.sort_by_key(|window| window.window_id.into_raw());
+        let tabs = windows
+            .iter()
+            .flat_map(|window| window.window_tabs.get_untracked());
+        tabs.map(|(_, tab)| tab).collect()
+    }
+
     pub fn run_app_command(&self, cmd: AppCommand) {
         match cmd {
             AppCommand::SaveApp => {
-                let db = LapceDb::global();
-                if let Err(err) = db.save_app(self) {
+                if let Err(err) = LapceDb::global().save_app(self) {
                     tracing::error!("{:?}", err);
                 }
             }
@@ -488,7 +505,7 @@ impl AppData {
                 if is_last {
                     self.comments.flush();
                     self.marks.flush();
-                    if let Err(err) = db.insert_app(self.clone()) {
+                    if let Err(err) = db.save_app_now(self) {
                         tracing::error!("{:?}", err);
                     }
                 }
@@ -498,11 +515,7 @@ impl AppData {
                     .unwrap();
                 if let Some(window_data) = window_data {
                     for (_, tab) in window_data.window_tabs.get_untracked() {
-                        db.put_back_unsaved_tabs(&tab);
-                        // The last window's are stored above, before Lapce can end.
-                        if !is_last && let Err(err) = db.save_window_tab(tab) {
-                            tracing::error!("{:?}", err);
-                        }
+                        db.end_tab(&tab);
                     }
                     window_data.shutdown_proxies();
                     dispose_after_update(window_data.scope);
