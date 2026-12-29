@@ -18,6 +18,9 @@ winresource = "0.1.34"
 name = "lapce"
 path = "lapce-app/src/bin/lapce.rs"
 
+[lints]
+workspace = true
+
 [workspace]
 members = ["lapce-app", "lapce-proxy", "lapce-rpc", "lapce-core"]
 
