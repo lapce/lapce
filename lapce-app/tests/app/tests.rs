@@ -1243,6 +1243,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("enter_on_commit_commits", crate::commit_box::enter_on_commit_commits),
     Test::headless_only("space_on_commit_commits", crate::commit_box::space_on_commit_commits),
     Test::headless_only("a_commit_message_is_there_after_a_restart_until_its_commit", crate::commit_box::a_commit_message_is_there_after_a_restart_until_its_commit),
+    Test::headless_only("what_is_composed_in_the_commit_box_is_kept_by_a_quit", crate::commit_box::what_is_composed_in_the_commit_box_is_kept_by_a_quit),
     Test::headless_only("an_open_diff_follows_a_commit_made_in_lapce", crate::source_control::an_open_diff_follows_a_commit_made_in_lapce),
     Test::headless_only("an_open_diff_and_the_change_marks_follow_a_commit_of_a_part", crate::source_control::an_open_diff_and_the_change_marks_follow_a_commit_of_a_part),
     Test::headless_only("an_open_diff_of_a_renamed_file_follows_its_commit", crate::source_control::an_open_diff_of_a_renamed_file_follows_its_commit),

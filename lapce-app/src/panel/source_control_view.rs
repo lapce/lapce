@@ -110,6 +110,7 @@ fn message_field(source_control: SourceControlData) -> impl View {
         source_control.common.clone(),
     )
     .multiline()
+    .composes_in(source_control.composed)
     .style(move |s| {
         let config = config.get();
         let dim = config.color(LapceColor::EDITOR_DIM);

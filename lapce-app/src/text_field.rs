@@ -7,7 +7,7 @@ use floem::{
         EventCallbackConfig, EventPropagation, ImeEvent, KeyEvent, Phases, listener,
     },
     menu::Menu,
-    reactive::{RwSignal, SignalGet, SignalUpdate},
+    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::{CursorColor, CursorStyle, SelectionColor},
     ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, TextArea, TextFieldHandle, TextInput},
@@ -36,53 +36,97 @@ pub struct TextField {
 
 /// What an input method composes in a field, which has it in no text yet. A field that is taken away
 /// has nobody to tell, so what ends with it asks here.
-#[derive(Clone, Default)]
-pub struct Composed(Rc<RefCell<Option<Composition>>>);
+#[derive(Clone, Copy, Debug)]
+pub struct Composed(RwSignal<Option<Composition>>);
 
+#[derive(Debug)]
 struct Composition {
     /// The text of the field with what is composed.
     text: String,
-    /// The text without it, while the field can still tell that what was selected has gone for it. It
-    /// tells that before the next key.
-    to_come: Option<String>,
+    /// The text without it.
+    around: String,
+    /// Whether the field can still tell that what was selected has gone for it. It tells that before
+    /// the next key.
+    is_to_tell: bool,
 }
 
 impl Composed {
+    pub fn new(cx: Scope) -> Self {
+        Self(cx.create_rw_signal(None))
+    }
+
     /// The text of the field with what is composed in it, if anything is.
     pub fn take(&self) -> Option<String> {
-        self.0.take().map(|composition| composition.text)
+        self.0.with_untracked(Option::is_some).then_some(())?;
+        let composition = self.0.try_update(Option::take).flatten();
+        composition.map(|composition| composition.text)
+    }
+
+    /// Runs `read` on that text, tracked.
+    pub fn with<T>(&self, read: impl FnOnce(Option<&str>) -> T) -> T {
+        self.0
+            .with(|now| read(now.as_ref().map(|now| now.text.as_str())))
+    }
+
+    /// The text `now` with what is composed in it, untracked. Another text has nothing of it.
+    pub fn put_in(&self, now: String) -> String {
+        self.0.with_untracked(|composition| match composition {
+            Some(of) if of.around == now => of.text.clone(),
+            _ => now,
+        })
     }
 
     fn compose(&self, field: &TextFieldHandle, composed: &str) {
-        let composition = (!composed.is_empty()).then(|| {
-            let (mut around, selected) = (field.text(), field.selection());
-            let at = selected.start;
-            around.replace_range(selected, "");
-            let mut text = around.clone();
-            text.insert_str(at, composed);
-            let to_come = Some(around);
-            Composition { text, to_come }
-        });
-        self.0.replace(composition);
+        if composed.is_empty() {
+            self.take();
+            return;
+        }
+        let (mut around, selected) = (field.text(), field.selection());
+        let at = selected.start;
+        around.replace_range(selected, "");
+        let mut text = around.clone();
+        text.insert_str(at, composed);
+        self.0.set(Some(Composition {
+            text,
+            around,
+            is_to_tell: true,
+        }));
     }
 
     /// The field has the key `key` now, or something else that a person asks for.
     fn is_asked(&self, key: Option<&Key>) {
         // The field drops then what is composed, and tells nobody.
         if key == Some(&Key::Named(NamedKey::Escape)) {
-            self.0.take();
+            self.take();
         }
-        if let Some(composition) = &mut *self.0.borrow_mut() {
-            composition.to_come = None;
+        self.tells_no_more();
+    }
+
+    fn tells_no_more(&self) {
+        let is_to_tell = |now: &Option<Composition>| {
+            now.as_ref().is_some_and(|now| now.is_to_tell)
+        };
+        if self.0.with_untracked(is_to_tell) {
+            self.0.update(|now| {
+                if let Some(now) = now {
+                    now.is_to_tell = false;
+                }
+            });
         }
     }
 
     /// The field has the text `now`. A selection goes as the composition in its place begins, and any
     /// other change ends that.
     fn follow(&self, now: &str) {
-        self.0.borrow_mut().take_if(|composition| {
-            composition.to_come.take().is_none_or(|text| text != now)
-        });
+        let goes_on = |composition: &Option<Composition>| {
+            let mut of = composition.iter();
+            of.any(|of| of.is_to_tell && of.around == now)
+        };
+        if self.0.with_untracked(goes_on) {
+            self.tells_no_more();
+        } else {
+            self.take();
+        }
     }
 }
 
@@ -154,15 +198,13 @@ impl IntoView for TextField {
     type Intermediate = AnyView;
 
     fn into_intermediate(self) -> AnyView {
-        let composed = self.composed.unwrap_or_default();
+        let composed = self.composed;
+        let composed = composed.unwrap_or_else(|| Composed::new(Scope::current()));
         // The letters of a field that this one takes the place of are not in this one.
         composed.take();
-        let of_change = composed.clone();
-        let of_key = composed.clone();
-        let of_command = composed.clone();
         let on_change = self.on_change;
         let on_change = move |now: String| {
-            of_change.follow(&now);
+            composed.follow(&now);
             on_change(now);
         };
         let (field, handle, role) = if self.is_multiline {
@@ -191,7 +233,7 @@ impl IntoView for TextField {
         let id = field.id();
         let keyboard_focus = common.keyboard_focus;
         let edit: Rc<dyn Fn(EditCommand)> = Rc::new(move |command| {
-            of_command.is_asked(None);
+            composed.is_asked(None);
             run_edit(&handle, command)
         });
         focus_target_view(
@@ -222,7 +264,7 @@ impl IntoView for TextField {
                 ..Default::default()
             },
             move |_, KeyEvent { event, .. }| {
-                of_key.is_asked(Some(&event.key));
+                composed.is_asked(Some(&event.key));
                 EventPropagation::Continue
             },
         )

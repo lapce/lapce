@@ -61,7 +61,7 @@
 - Hide Lapce, Hide Others and Show All in the menu bar on macOS do so, Cmd+H and Cmd+Option+H too. They did nothing. An entry is left out while the keymap gives its key to a command
 - Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z work in the file dialogs on macOS
 - Tab in the settings scrolls to the setting it goes to. It went out of sight
-- A commit message that is typed is there again after a restart, until its commit is made
+- A commit message that is typed is there again after a restart, until its commit is made. So are the letters that an input method still composes in it
 - Tab goes from the commit message to Commit, which Enter and Space press, and on to the files' ticks, where Space sets one
 - Tab goes from the open list of a setting on to the next setting, and Shift+Tab back to its box
 - An entry of a list in the Settings, as of the colour theme, can be picked again, by a click and by the keys: Up, Down, Home and End mark one, Enter picks it and Escape closes the list. The list opens at the current entry
