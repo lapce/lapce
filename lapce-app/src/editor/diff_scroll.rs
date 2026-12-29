@@ -712,11 +712,7 @@ impl DiffScroll {
     /// Both views stand still.
     fn note_first_line(&self) {
         let top = self.view_origin(Side::Right).y;
-        // The row of a caret is held for the way there alone, and till the boxes above it are there.
-        let is_there = |held: Held| {
-            (held.at - top).abs() < ROUNDING
-                && (held.into_row >= 0.0 || !self.comments.are_known())
-        };
+        let is_there = |held: Held| (held.at - top).abs() < ROUNDING;
         if !self.held.get().is_some_and(is_there) {
             let line_height = self.line_height();
             let rows = self.held_in.borrow();
@@ -766,15 +762,18 @@ impl DiffScroll {
                 Some(Going::After { leader, .. }) => self.view_origin(leader).y,
                 None => self.view_origin(Side::Right).y,
             };
+            // The row of a caret is held for the way there, and for comments that come after it.
+            // What a person does there leaves the first line in its place.
+            let boxes = |rows: &DiffRows| -> usize {
+                rows.boxes().map(|of| of.height).sum()
+            };
+            let holds_caret = self.going.with_untracked(Option::is_some)
+                || boxes(now) > boxes(before) && !self.comments.has_one_open();
             let line = self
                 .held
                 .take()
                 .filter(|held| (held.at - top).abs() < ROUNDING)
-                .filter(|held| {
-                    let is_going = self.going.with_untracked(Option::is_some);
-                    let is_same_text = moved.iter().all(Option::is_none);
-                    held.into_row >= 0.0 || is_going || is_same_text
-                })
+                .filter(|held| held.into_row >= 0.0 || holds_caret)
                 .or_else(|| self.first_line(before, top, height_before))
                 .map(scaled)
                 .and_then(|line| self.moved_first_line(line, now, moved));
