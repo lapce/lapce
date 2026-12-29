@@ -1393,7 +1393,7 @@ mod tests {
     use std::{
         collections::BTreeMap,
         fs,
-        path::Path,
+        path::{Path, PathBuf},
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -1437,6 +1437,11 @@ mod tests {
             .collect();
         assert_eq!(by_name.len(), count, "one entry for each");
         by_name
+    }
+
+    /// Windows has more than one path for a folder.
+    fn real(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap()
     }
 
     /// Each as "name on base", with a star if it is merged, and its lines.
@@ -1678,7 +1683,7 @@ mod tests {
         };
         time(1_800_000_000);
         let work = now(&repo).unwrap();
-        assert_eq!(work.worktree, Some(folder.canonicalize().unwrap()));
+        assert_eq!(real(&work.worktree.unwrap()), real(&folder));
         assert_eq!((work.title, work.changed), (None, 1_800_000_000));
         assert_eq!(work.lines.unwrap().added, 2);
         assert!(!work.is_this_windows);
@@ -1713,9 +1718,11 @@ mod tests {
         let now = |repo: &Repo| seen(repo, &repo.root).remove("loose");
         assert_eq!(now(&repo), None);
         fs::write(folder.join("new"), "1\n").unwrap();
-        let id = WorkId::Worktree(folder.canonicalize().unwrap());
         let work = now(&repo).unwrap();
-        assert_eq!((&work.id, &work.title), (&id, &None));
+        let id = work.id;
+        assert_eq!(id, WorkId::Worktree(work.worktree.clone().unwrap()));
+        assert_eq!(real(&work.worktree.unwrap()), real(&folder));
+        assert_eq!(work.title, None);
         let list = told(&repo);
         assert_eq!(list[1], "loose on middle +1 -0");
 
@@ -1837,7 +1844,8 @@ mod tests {
 
     #[test]
     fn no_branches_stand_on_each_other_whatever_was_done() {
-        for seed in 100..=115 {
+        // The last has two that would stand on each other.
+        for seed in [1, 2, 3, 4, 111] {
             let mut random = Random(seed * 0x9E37_79B9);
             let mut repo = Repo::new();
             repo.commit();

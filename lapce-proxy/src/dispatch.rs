@@ -5200,6 +5200,72 @@ mod tests {
     }
 
     #[test]
+    fn all_work_follows_the_disk_and_git_while_the_app_asks() {
+        leave_out_settings_of_the_user();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        dispatcher.workspace = Some(folder.clone());
+        dispatcher.file_watcher.notify(FileWatchNotifier::new(
+            Some(folder.clone()),
+            core_rpc.clone(),
+            ProxyRpcHandler::new(),
+            Default::default(),
+            Default::default(),
+            dispatcher.all_work.clone(),
+        ));
+        watch_workspace(&mut dispatcher.file_watcher, &folder);
+        dispatcher.handle_notification(ProxyNotification::ListWork {
+            bases: Some(Vec::new()),
+        });
+        let wait_until = |what: &str, is_so: &dyn Fn(&CoreNotification) -> bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match core_rpc.rx().recv_deadline(end) {
+                    Ok(CoreRpc::Notification(rpc)) if is_so(&rpc) => return,
+                    Ok(_) => {}
+                    Err(_) => panic!("{what}: it is not told"),
+                }
+            }
+        };
+        wait_until("no repository", &|rpc| {
+            matches!(rpc, CoreNotification::AllWork { all: Err(_), .. })
+        });
+        let has = |rpc: &CoreNotification, name: &str, added| {
+            let list = match rpc {
+                CoreNotification::AllWork { all: Ok(all), .. } => &all.list,
+                CoreNotification::WorkChanged { changed, .. } => changed,
+                _ => return false,
+            };
+            list.iter().any(|work| {
+                work.short == name
+                    && work.lines.is_some_and(|lines| lines.added == added)
+            })
+        };
+        let file = folder.join("a.txt");
+        fs::write(&file, "first\n").unwrap();
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repo = git2::Repository::init_opts(&folder, &options).unwrap();
+        repo.config().unwrap().set_str("user.name", "Test").unwrap();
+        let mail = "test@example.invalid";
+        repo.config().unwrap().set_str("user.email", mail).unwrap();
+        wait_until("there is one", &|rpc| has(rpc, "main", 1));
+        git_commit(&folder, "first", vec![FileDiff::Added(file.clone())]).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("work", &head, false).unwrap();
+        repo.set_head("refs/heads/work").unwrap();
+        fs::write(&file, "first\nsecond\n").unwrap();
+        wait_until("it is changed", &|rpc| has(rpc, "work", 1));
+        git_commit(&folder, "second", vec![FileDiff::Modified(file.clone())])
+            .unwrap();
+        fs::write(&file, "first\nsecond\nthird\n").unwrap();
+        wait_until("and again", &|rpc| has(rpc, "work", 2));
+    }
+
+    #[test]
     fn a_look_at_git_brings_no_other() {
         for (what, folder, _, _held) in opened() {
             assert!(at_rest(&folder, 20), "{what}: it looks again and again");
