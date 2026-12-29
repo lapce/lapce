@@ -9,7 +9,7 @@ use std::{
 
 use floem::{
     Timer,
-    file::{FileDialog, FileInfo},
+    file::FileDialog,
     peniko::kurbo::{Point, Rect, Vec2},
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::editor::id::EditorId,
@@ -54,6 +54,7 @@ use crate::{
     editor_tab::{
         EditorTabChild, EditorTabChildSource, EditorTabData, EditorTabInfo,
     },
+    file_dialog::chosen,
     focus_target::FocusTarget,
     id::{
         DiffEditorId, EditorTabId, KeymapId, SettingsId, SplitId,
@@ -2455,36 +2456,21 @@ impl MainSplitData {
                         let main_split = main_split.clone();
                         let doc = doc.clone();
                         internal_command.send(InternalCommand::HideAlert);
-                        FileDialog::new().title("Save File").save(
-                            move |file: Option<FileInfo>| {
-                                let main_split = main_split.clone();
-                                let child = child.clone();
-                                let given_up = given_up.clone();
-                                let local_main_split = main_split.clone();
-                                if let Some(file) = file {
-                                    main_split.save_as(
-                                        doc.clone(),
-                                        if let Some(path) =
-                                            file.paths().last().cloned()
-                                        {
-                                            path
-                                        } else {
-                                            tracing::error!("No path");
-                                            return;
-                                        },
-                                        move || {
-                                            local_main_split
-                                                .clone()
-                                                .editor_tab_child_close(
-                                                    editor_tab_id,
-                                                    child.clone(),
-                                                    &given_up,
-                                                );
-                                        },
+                        FileDialog::new().title("Save File").save(move |file| {
+                            let main_split = main_split.clone();
+                            let child = child.clone();
+                            let given_up = given_up.clone();
+                            let local_main_split = main_split.clone();
+                            if let Some(path) = chosen(file) {
+                                main_split.save_as(doc.clone(), path, move || {
+                                    local_main_split.clone().editor_tab_child_close(
+                                        editor_tab_id,
+                                        child.clone(),
+                                        &given_up,
                                     );
-                                }
-                            },
-                        );
+                                });
+                            }
+                        });
                     });
                     Some(AlertButton {
                         text: "Save".to_string(),
@@ -3103,22 +3089,11 @@ impl MainSplitData {
 
     pub fn save_scratch_doc(&self, doc: Rc<Doc>) {
         let main_split = self.clone();
-        FileDialog::new()
-            .title("Save File")
-            .save(move |file: Option<FileInfo>| {
-                if let Some(file) = file {
-                    main_split.save_as(
-                        doc.clone(),
-                        if let Some(path) = file.paths().last().cloned() {
-                            path
-                        } else {
-                            tracing::error!("No path");
-                            return;
-                        },
-                        move || {},
-                    );
-                }
-            });
+        FileDialog::new().title("Save File").save(move |file| {
+            if let Some(path) = chosen(file) {
+                main_split.save_as(doc.clone(), path, move || {});
+            }
+        });
     }
 
     pub fn move_editor_tab_child(
