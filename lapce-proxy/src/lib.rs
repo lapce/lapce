@@ -4,8 +4,10 @@ pub mod buffer;
 pub mod cli;
 pub mod disk;
 pub mod dispatch;
+mod piece_of_work;
 pub mod plugin;
 mod quiet_paths;
+mod review;
 pub mod terminal;
 pub mod watcher;
 

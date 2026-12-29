@@ -285,16 +285,6 @@ when = "!list_focus && !input_focus"
 mode = "i"
 
 [[keymaps]]
-key = "tab"
-command = "focus_replace_editor"
-when = "search_focus"
-
-[[keymaps]]
-key = "tab"
-command = "focus_find_editor"
-when = "replace_focus"
-
-[[keymaps]]
 key = "shift+enter"
 command = "search_backward"
 when = "search_focus"
@@ -304,6 +294,12 @@ mode = "i"
 key = "enter"
 command = "search_forward"
 when = "search_focus"
+mode = "i"
+
+[[keymaps]]
+key = "enter"
+command = "replace_next"
+when = "replace_focus"
 mode = "i"
 
 [[keymaps]]
@@ -494,16 +490,19 @@ mode = "n"
 key = "c c"
 command = "delete_line_and_insert"
 mode = "n"
+when = "!review_on"
 
 [[keymaps]]
 key = "c w"
 command = "delete_word_and_insert"
 mode = "n"
+when = "!review_on"
 
 [[keymaps]]
 key = "c e"
 command = "delete_word_and_insert"
 mode = "n"
+when = "!review_on"
 
 [[keymaps]]
 key = "shift+i"
@@ -749,3 +748,55 @@ mode = "v"
 key = "shift+c"
 command = "delete_to_end_and_insert"
 mode = "n"
+
+# --------------------------------------- Review ---------------------------------------
+
+[[keymaps]]
+key = "shift+j"
+command = "next_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "shift+k"
+command = "previous_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "] c"
+command = "next_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "[ c"
+command = "previous_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "tab"
+command = "other_side_of_diff"
+when = "review_on"
+
+[[keymaps]]
+key = "s"
+command = "next_diff_view"
+when = "review_on && diff_focus"
+
+[[keymaps]]
+key = "c"
+command = "comment"
+when = "review_on"
+
+[[keymaps]]
+key = "shift+c"
+command = "next_comment"
+when = "review_on || review_focus"
+
+[[keymaps]]
+key = "shift+y"
+command = "copy_comments"
+when = "review_on || review_focus"
+
+[[keymaps]]
+key = "u"
+command = "undo_delete_comment"
+when = "review_focus || review_on && comment_deleted"

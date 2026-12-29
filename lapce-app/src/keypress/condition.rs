@@ -59,6 +59,14 @@ pub enum Condition {
     TerminalFocus,
     #[strum(serialize = "source_control_focus")]
     SourceControlFocus,
+    #[strum(serialize = "review_focus")]
+    ReviewFocus,
+    /// Review is on, and the focus is in the text of a file.
+    #[strum(serialize = "review_on")]
+    ReviewOn,
+    /// The focus is in a difference.
+    #[strum(serialize = "diff_focus")]
+    DiffFocus,
     #[strum(serialize = "file_explorer_focus")]
     FileExplorerFocus,
     #[strum(serialize = "panel_focus")]
@@ -73,6 +81,12 @@ pub enum Condition {
     SearchFocus,
     #[strum(serialize = "replace_focus")]
     ReplaceFocus,
+    /// A comment of the file in the editor can be brought back.
+    #[strum(serialize = "comment_deleted")]
+    CommentDeleted,
+    /// The field of the Search or of the Plugins panel.
+    #[strum(serialize = "search_panel_focus")]
+    SearchPanelFocus,
 }
 
 #[cfg(test)]

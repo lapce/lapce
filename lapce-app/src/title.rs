@@ -1,37 +1,58 @@
-use floem::context::LayoutChangedListener;
 use std::{rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
+    accesskit::Toggled,
     event::listener,
     menu::Menu,
     peniko::Color,
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{AlignItems, CursorStyle, JustifyContent},
     views::{Decorators, DragWindowArea, Empty, Label, Stack, Svg},
+    window::Window,
 };
-use lapce_core::meta;
+use lapce_core::{command::EditCommand, meta};
 use lapce_rpc::proxy::ProxyStatus;
 
 use crate::{
-    app::{clickable_icon, not_clickable_icon, tooltip_label, window_menu},
-    command::{LapceCommand, LapceWorkbenchCommand, WindowCommand},
+    app::{
+        clickable_icon, clickable_icon_with_state, not_clickable_icon,
+        tooltip_label, window_menu,
+    },
+    command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
-    main_split::MainSplitData,
     update::ReleaseInfo,
-    window_tab::WindowTabData,
+    window_tab::{CommonData, WindowTabData},
     workspace::LapceWorkspace,
 };
 
-fn left(
-    workspace: Arc<LapceWorkspace>,
-    lapce_command: Listener<LapceCommand>,
-    workbench_command: Listener<LapceWorkbenchCommand>,
-    config: ReadSignal<Arc<LapceConfig>>,
-    proxy_status: RwSignal<Option<ProxyStatus>>,
-    num_window_tabs: Memo<usize>,
-) -> impl View {
+/// Edits by a menu what has the focus as the menu opens, and gives it the focus back. On Linux
+/// the menu is a view that has the focus while it is open.
+pub fn edit_what_has_the_focus(
+    common: &CommonData,
+) -> impl Fn(EditCommand) + Clone + 'static {
+    let keyboard_focus = common.keyboard_focus;
+    let internal_command = common.internal_command;
+    let field = keyboard_focus.get_untracked();
+    move |command| {
+        if let Some(field) = &field
+            && field.request_focus()
+        {
+            keyboard_focus.set(Some(field.clone()));
+        }
+        internal_command.send(InternalCommand::EditInFocus { command });
+    }
+}
+
+fn left(workspace: Arc<LapceWorkspace>, common: Rc<CommonData>) -> impl View {
+    let lapce_command = common.lapce_command;
+    let workbench_command = common.workbench_command;
+    let menu_common = common.clone();
+    let config = common.config;
+    let proxy_status = common.proxy_status;
+    let num_window_tabs = common.window_common.num_window_tabs;
+    let last_focused = common.window_common.last_focused.clone();
     let is_local = workspace.kind.is_local();
     let is_macos = cfg!(target_os = "macos");
     Stack::new()
@@ -64,7 +85,16 @@ fn left(
                 || "Menu",
                 config,
             )
-            .popout_menu(move || window_menu(lapce_command, workbench_command))
+            .popout_menu(move || {
+                let edit = edit_what_has_the_focus(&menu_common);
+                window_menu(lapce_command, workbench_command, edit, None)
+            })
+            // The press takes the focus from what the entries of Edit are meant for.
+            .on_event_cont(listener::PointerDown, move |_, _| {
+                if let Some(view) = last_focused.get() {
+                    view.request_focus();
+                }
+            })
             .style(move |s| {
                 s.margin_left(4.0)
                     .margin_right(6.0)
@@ -142,7 +172,7 @@ fn left(
                         None => Color::TRANSPARENT,
                     }
                 };
-                s.height_pct(100.0)
+                s.height_full()
                     .padding_horiz(10.0)
                     .items_center()
                     .background(color)
@@ -160,10 +190,10 @@ fn left(
             }),
             DragWindowArea::new()
                 .children(Empty::new())
-                .style(|s| s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)),
+                .style(|s| s.height_full().flex_basis(0.0).flex_grow(1.0f32)),
         ))
         .style(move |s| {
-            s.height_pct(100.0)
+            s.height_full()
                 .flex_basis(0.0)
                 .flex_grow(1.0f32)
                 .items_center()
@@ -173,10 +203,11 @@ fn left(
 
 fn middle(
     workspace: Arc<LapceWorkspace>,
-    main_split: MainSplitData,
+    window_tab_data: Rc<WindowTabData>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
+    let main_split = window_tab_data.main_split.clone();
     let local_workspace = workspace.clone();
     let can_jump_backward = {
         let main_split = main_split.clone();
@@ -184,6 +215,14 @@ fn middle(
     };
     let can_jump_forward =
         Memo::new(move |_| main_split.can_jump_location_forward(true));
+
+    // On, it can always be turned off.
+    let can_press_review = {
+        let tab = window_tab_data.clone();
+        Memo::new(move |_| tab.common.is_reviewing() || tab.can_review())
+    };
+    let reviewing = window_tab_data.common.reviewing;
+    let is_reviewing = move || reviewing.with(Option::is_some);
 
     let jump_backward = move || {
         clickable_icon(
@@ -241,7 +280,7 @@ fn middle(
             Stack::new()
                 .children((
                     DragWindowArea::new().children(Empty::new()).style(|s| {
-                        s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)
+                        s.height_full().flex_basis(0.0).flex_grow(1.0f32)
                     }),
                     jump_backward(),
                     jump_forward(),
@@ -317,8 +356,27 @@ fn middle(
                         config,
                     )
                     .style(move |s| s.margin_horiz(6.0)),
+                    clickable_icon_with_state(
+                        || LapceIcons::REVIEW,
+                        move || window_tab_data.press_review(),
+                        is_reviewing,
+                        move || !can_press_review.get(),
+                        move || match is_reviewing() {
+                            true => "Review Changes: files are read only",
+                            false => "Review Changes",
+                        },
+                        move |node| {
+                            node.set_label("Review Changes");
+                            node.set_toggled(if is_reviewing() {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            });
+                        },
+                        config,
+                    ),
                     DragWindowArea::new().children(Empty::new()).style(|s| {
-                        s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)
+                        s.height_full().flex_basis(0.0).flex_grow(1.0f32)
                     }),
                 ))
                 .style(move |s| {
@@ -340,7 +398,7 @@ fn right(
     window_command: Listener<WindowCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
     latest_release: ReadSignal<Arc<Option<ReleaseInfo>>>,
-    update_in_progress: RwSignal<bool>,
+    is_updating: ReadSignal<bool>,
     num_window_tabs: Memo<usize>,
     window_maximized: RwSignal<bool>,
     config: ReadSignal<Arc<LapceConfig>>,
@@ -364,7 +422,7 @@ fn right(
         .children((
             DragWindowArea::new()
                 .children(Empty::new())
-                .style(|s| s.height_pct(100.0).flex_basis(0.0).flex_grow(1.0f32)),
+                .style(|s| s.height_full().flex_basis(0.0).flex_grow(1.0f32)),
             Stack::new()
                 .children((
                     not_clickable_icon(
@@ -405,9 +463,7 @@ fn right(
                             .separator()
                             .item(
                                 match latest_version.get_untracked() {
-                                    Some(v)
-                                        if update_in_progress.get_untracked() =>
-                                    {
+                                    Some(v) if is_updating.get_untracked() => {
                                         format!("Update in progress ({v})")
                                     }
                                     Some(v) => format!("Restart to update ({v})"),
@@ -415,7 +471,7 @@ fn right(
                                 },
                                 |i| {
                                     if latest_version.get_untracked().is_some()
-                                        && !update_in_progress.get_untracked()
+                                        && !is_updating.get_untracked()
                                     {
                                         i.action(move || {
                                             workbench_command
@@ -447,7 +503,7 @@ fn right(
                         .style(move |s| {
                             let has_update = has_update();
                             s.absolute()
-                                .size_pct(100.0, 100.0)
+                                .size_full()
                                 .justify_end()
                                 .items_end()
                                 .pointer_events_none()
@@ -473,29 +529,20 @@ fn right(
 
 pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
     let workspace = window_tab_data.workspace.clone();
-    let lapce_command = window_tab_data.common.lapce_command;
     let workbench_command = window_tab_data.common.workbench_command;
     let window_command = window_tab_data.common.window_common.window_command;
     let latest_release = window_tab_data.common.window_common.latest_release;
-    let proxy_status = window_tab_data.common.proxy_status;
     let num_window_tabs = window_tab_data.common.window_common.num_window_tabs;
     let window_maximized = window_tab_data.common.window_common.window_maximized;
     let title_height = window_tab_data.title_height;
-    let update_in_progress = window_tab_data.update_in_progress;
+    let is_updating = window_tab_data.common.window_common.is_updating;
     let config = window_tab_data.common.config;
     Stack::new()
         .children((
-            left(
-                workspace.clone(),
-                lapce_command,
-                workbench_command,
-                config,
-                proxy_status,
-                num_window_tabs,
-            ),
+            left(workspace.clone(), window_tab_data.common.clone()),
             middle(
                 workspace,
-                window_tab_data.main_split.clone(),
+                window_tab_data.clone(),
                 workbench_command,
                 config,
             ),
@@ -503,13 +550,13 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
                 window_command,
                 workbench_command,
                 latest_release,
-                update_in_progress,
+                is_updating,
                 num_window_tabs,
                 window_maximized,
                 config,
             ),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let height = rect.height();
             if height != title_height.get_untracked() {
@@ -518,7 +565,7 @@ pub fn title(window_tab_data: Rc<WindowTabData>) -> impl View {
         })
         .style(move |s| {
             let config = config.get();
-            s.width_pct(100.0)
+            s.width_full()
                 .height(37.0)
                 .items_center()
                 .background(config.color(LapceColor::PANEL_BACKGROUND))
@@ -540,7 +587,7 @@ pub fn window_controls_view(
             clickable_icon(
                 || LapceIcons::WINDOW_MINIMIZE,
                 || {
-                    floem::action::minimize_window();
+                    Window::current().set_minimized(true);
                 },
                 || false,
                 || false,
@@ -557,9 +604,8 @@ pub fn window_controls_view(
                     }
                 },
                 move || {
-                    floem::action::set_window_maximized(
-                        !window_maximized.get_untracked(),
-                    );
+                    Window::current()
+                        .set_maximized(!window_maximized.get_untracked());
                 },
                 || false,
                 || false,

@@ -14,11 +14,11 @@ use std::{
 
 use anyhow::Result;
 use floem::{
-    ext_event::create_ext_action,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     settle::{PendingGuard, PendingWork},
     ui_events::keyboard::Modifiers,
 };
+use floem_rope::Rope;
 use im::Vector;
 use itertools::Itertools;
 use lapce_core::{
@@ -26,10 +26,11 @@ use lapce_core::{
     line_ending::LineEnding, mode::Mode, movement::Movement, selection::Selection,
     syntax::Syntax,
 };
-use lapce_rpc::proxy::{PathRequest, ProxyResponse};
-use lapce_xi_rope::Rope;
+use lapce_rpc::{
+    proxy::{PathRequest, ProxyResponse},
+    source_control::ReviewBase,
+};
 use lsp_types::{DocumentSymbol, DocumentSymbolResponse};
-use nucleo::Utf32Str;
 use strum::{EnumMessage, IntoEnumIterator};
 use tracing::error;
 
@@ -39,7 +40,8 @@ use self::{
 };
 use crate::{
     command::{
-        CommandExecuted, CommandKind, InternalCommand, LapceCommand, WindowCommand,
+        CommandExecuted, CommandKind, InternalCommand, LapceCommand,
+        LapceWorkbenchCommand, WindowCommand,
     },
     db::LapceDb,
     debug::{RunDebugConfigs, RunDebugMode},
@@ -47,9 +49,11 @@ use crate::{
         EditorData,
         location::{EditorLocation, EditorPosition},
     },
+    fuzzy::Letters,
     keypress::{KeyPressData, KeyPressFocus, condition::Condition},
     lsp::path_from_url,
     main_split::MainSplitData,
+    review::{ReviewData, UNCOMMITTED},
     source_control::SourceControlData,
     window_tab::{CommonData, Focus},
     workspace::{LapceWorkspace, LapceWorkspaceType, SshHost},
@@ -164,6 +168,7 @@ struct PaletteFilter {
     items: ReadSignal<im::Vector<PaletteItem>>,
     preselect_index: RwSignal<Option<usize>>,
     index: RwSignal<usize>,
+    lists: RwSignal<u64>,
 }
 
 impl PaletteFilter {
@@ -182,6 +187,7 @@ impl PaletteFilter {
             items,
             preselect_index,
             index,
+            lists,
         } = self;
         let (filtered_items, set_filtered_items) =
             cx.create_signal(im::Vector::new());
@@ -197,10 +203,11 @@ impl PaletteFilter {
             let scope = cx.create_child();
             latest.set(Some(scope));
             let applied_input = filter_input.clone();
-            let reply = create_ext_action(scope, move |new_items| {
+            let reply = scope.create_sender(move |new_items| {
                 if run_id.get_untracked() == run
                     && input.get_untracked().input == applied_input
                 {
+                    lists.update(|lists| *lists += 1);
                     set_filtered_items.set(new_items);
                     index.set(preselect_index.unwrap_or(0));
                 }
@@ -254,6 +261,8 @@ pub struct PaletteData {
     pub preselect_index: RwSignal<Option<usize>>,
     pub items: RwSignal<im::Vector<PaletteItem>>,
     pub filtered_items: ReadSignal<im::Vector<PaletteItem>>,
+    /// How many lists `filtered_items` has held. Two lists can be of the same run and input.
+    pub lists: ReadSignal<u64>,
     pub input: RwSignal<PaletteInput>,
     kind: RwSignal<PaletteKind>,
     pub input_editor: EditorData,
@@ -267,6 +276,7 @@ pub struct PaletteData {
     pub main_split: MainSplitData,
     pub references: RwSignal<Vec<EditorLocation>>,
     pub source_control: SourceControlData,
+    review: ReviewData,
     pub common: Rc<CommonData>,
     left_diff_path: RwSignal<Option<PathBuf>>,
     file_chooser_directory: RwSignal<Option<PathBuf>>,
@@ -285,6 +295,7 @@ impl PaletteData {
         main_split: MainSplitData,
         keypress: ReadSignal<KeyPressData>,
         source_control: SourceControlData,
+        review: ReviewData,
         common: Rc<CommonData>,
     ) -> Self {
         let status = cx.create_rw_signal(PaletteStatus::Inactive);
@@ -317,12 +328,14 @@ impl PaletteData {
                 })
                 .unwrap();
         }
+        let lists = cx.create_rw_signal(0);
         let filtered_items = PaletteFilter {
             run_id: run_id.read_only(),
             input: input.read_only(),
             items: items.read_only(),
             preselect_index,
             index,
+            lists,
         }
         .start(cx, requests);
 
@@ -341,6 +354,7 @@ impl PaletteData {
             preselect_index,
             items,
             filtered_items,
+            lists: lists.read_only(),
             input_editor,
             preview_editor,
             has_preview,
@@ -352,6 +366,7 @@ impl PaletteData {
             executed_run_configs: Rc::new(RefCell::new(HashMap::new())),
             references,
             source_control,
+            review,
             common,
             left_diff_path,
             file_chooser_directory: cached_path,
@@ -517,6 +532,7 @@ impl PaletteData {
             PaletteKind::SCMReferences => {
                 self.get_scm_references();
             }
+            PaletteKind::ReviewBase => self.get_review_bases(),
             PaletteKind::TerminalProfile => self.get_terminal_profiles(),
         }
     }
@@ -532,66 +548,65 @@ impl PaletteData {
         let items_set = self.items.write_only();
         let internal_command_sender = self.common.internal_command.clone();
         let file_chooser_directory_writer = self.file_chooser_directory.write_only();
-        let send =
-            create_ext_action(self.common.scope, move |result| match result {
-                Ok(ProxyResponse::ReadDirResponse { items, dir }) => {
-                    let mut palette_items = Vec::new();
-                    let main_path = dir.path.clone();
+        let send = self.common.scope.create_sender(move |result| match result {
+            Ok(ProxyResponse::ReadDirResponse { items, dir }) => {
+                let mut palette_items = Vec::new();
+                let main_path = dir.path.clone();
+                palette_items.push(PaletteItem {
+                    content: PaletteItemContent::ConfirmFileChooserEntry {
+                        full_path: main_path.clone(),
+                    },
+                    filter_text: main_path
+                        .file_name()
+                        .unwrap_or(&OsString::from("/"))
+                        .to_str()
+                        .unwrap()
+                        .to_string(),
+                    score: 0,
+                    indices: vec![],
+                });
+                if let Some(parent) = main_path.parent() {
                     palette_items.push(PaletteItem {
-                        content: PaletteItemContent::ConfirmFileChooserEntry {
-                            full_path: main_path.clone(),
+                        content: PaletteItemContent::FileChooserEntry {
+                            path: parent.to_path_buf(),
+                            full_path: parent.to_path_buf(),
+                            is_dir: true,
                         },
-                        filter_text: main_path
+                        filter_text: "..".to_string(),
+                        score: 0,
+                        indices: vec![],
+                    });
+                }
+                for item in items {
+                    palette_items.push(PaletteItem {
+                        content: PaletteItemContent::FileChooserEntry {
+                            path: item.path.clone(),
+                            full_path: item.path.clone(),
+                            is_dir: item.is_dir,
+                        },
+                        filter_text: item
+                            .path
                             .file_name()
-                            .unwrap_or(&OsString::from("/"))
+                            .unwrap()
                             .to_str()
                             .unwrap()
                             .to_string(),
                         score: 0,
                         indices: vec![],
                     });
-                    if let Some(parent) = main_path.parent() {
-                        palette_items.push(PaletteItem {
-                            content: PaletteItemContent::FileChooserEntry {
-                                path: parent.to_path_buf(),
-                                full_path: parent.to_path_buf(),
-                                is_dir: true,
-                            },
-                            filter_text: "..".to_string(),
-                            score: 0,
-                            indices: vec![],
-                        });
-                    }
-                    for item in items {
-                        palette_items.push(PaletteItem {
-                            content: PaletteItemContent::FileChooserEntry {
-                                path: item.path.clone(),
-                                full_path: item.path.clone(),
-                                is_dir: item.is_dir,
-                            },
-                            filter_text: item
-                                .path
-                                .file_name()
-                                .unwrap()
-                                .to_str()
-                                .unwrap()
-                                .to_string(),
-                            score: 0,
-                            indices: vec![],
-                        });
-                    }
-                    // let item_len = palette_items.len();
-                    items_set.set(palette_items.into());
                 }
-                _ => {
-                    internal_command_sender.send(InternalCommand::ShowAlert {
-                        title: format!("Error loading files."),
-                        msg: format!("Could not load file picker."),
-                        buttons: Vec::new(),
-                    });
-                    file_chooser_directory_writer.set(None);
-                }
-            });
+                // let item_len = palette_items.len();
+                items_set.set(palette_items.into());
+            }
+            _ => {
+                internal_command_sender.send(InternalCommand::ShowAlert {
+                    title: format!("Error loading files."),
+                    msg: format!("Could not load file picker."),
+                    buttons: Vec::new(),
+                });
+                file_chooser_directory_writer.set(None);
+            }
+        });
         let input = match input {
             None => PathRequest::Home,
             Some(path) => PathRequest::Path(path),
@@ -641,37 +656,41 @@ impl PaletteData {
     fn get_files_and_prepend(&self, prepend: Option<im::Vector<PaletteItem>>) {
         let workspace = self.workspace.clone();
         let set_items = self.items.write_only();
-        let send =
-            create_ext_action(self.common.scope, move |items: Vec<PathBuf>| {
-                let items = items
-                    .into_iter()
-                    .map(|full_path| {
-                        // Strip the workspace prefix off the path, to avoid clutter
-                        let path =
-                            if let Some(workspace_path) = workspace.path.as_ref() {
-                                full_path
-                                    .strip_prefix(workspace_path)
-                                    .unwrap_or(&full_path)
-                                    .to_path_buf()
-                            } else {
-                                full_path.clone()
-                            };
-                        let filter_text = path.to_string_lossy().into_owned();
-                        PaletteItem {
-                            content: PaletteItemContent::File { path, full_path },
-                            filter_text,
-                            score: 0,
-                            indices: Vec::new(),
-                        }
-                    })
-                    .collect::<im::Vector<_>>();
-                let mut new_items = im::Vector::new();
-                if let Some(prepend) = prepend {
-                    new_items.append(prepend);
-                }
-                new_items.append(items);
-                set_items.set(new_items);
-            });
+        let current_run_id = self.run_id.read_only();
+        let run_id = current_run_id.get_untracked();
+        let send = self.common.scope.create_sender(move |items: Vec<PathBuf>| {
+            if current_run_id.get_untracked() != run_id {
+                return;
+            }
+            let items = items
+                .into_iter()
+                .map(|full_path| {
+                    // Strip the workspace prefix off the path, to avoid clutter
+                    let path = if let Some(workspace_path) = workspace.path.as_ref()
+                    {
+                        full_path
+                            .strip_prefix(workspace_path)
+                            .unwrap_or(&full_path)
+                            .to_path_buf()
+                    } else {
+                        full_path.clone()
+                    };
+                    let filter_text = path.to_string_lossy().into_owned();
+                    PaletteItem {
+                        content: PaletteItemContent::File { path, full_path },
+                        filter_text,
+                        score: 0,
+                        indices: Vec::new(),
+                    }
+                })
+                .collect::<im::Vector<_>>();
+            let mut new_items = im::Vector::new();
+            if let Some(prepend) = prepend {
+                new_items.append(prepend);
+            }
+            new_items.append(items);
+            set_items.set(new_items);
+        });
         self.common.proxy.get_files(move |result| {
             if let Ok(ProxyResponse::GetFilesResponse { items }) = result {
                 send(items);
@@ -688,7 +707,7 @@ impl PaletteData {
     fn get_lines(&self) {
         let editor = self.main_split.active_editor.get_untracked();
         let doc = match editor {
-            Some(editor) => editor.doc(),
+            Some(editor) => editor.file_doc(),
             None => {
                 return;
             }
@@ -834,7 +853,7 @@ impl PaletteData {
     fn get_document_symbols(&self) {
         let editor = self.main_split.active_editor.get_untracked();
         let doc = match editor {
-            Some(editor) => editor.doc(),
+            Some(editor) => editor.file_doc(),
             None => {
                 self.items.update(|items| items.clear());
                 return;
@@ -852,7 +871,7 @@ impl PaletteData {
         };
 
         let set_items = self.items.write_only();
-        let send = create_ext_action(self.common.scope, move |result| {
+        let send = self.common.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::GetDocumentSymbols { resp }) = result {
                 let items = Self::format_document_symbol_resp(resp);
                 set_items.set(items);
@@ -873,14 +892,15 @@ impl PaletteData {
             DocumentSymbolResponse::Flat(symbols) => symbols
                 .iter()
                 .map(|s| {
-                    let mut filter_text = s.name.clone();
+                    let name = s.name.replace('\n', "↵");
+                    let mut filter_text = name.clone();
                     if let Some(container_name) = s.container_name.as_ref() {
                         filter_text += container_name;
                     }
                     PaletteItem {
                         content: PaletteItemContent::DocumentSymbol {
                             kind: s.kind,
-                            name: s.name.replace('\n', "↵"),
+                            name,
                             range: s.location.range,
                             container_name: s.container_name.clone(),
                         },
@@ -905,19 +925,20 @@ impl PaletteData {
         parent: Option<String>,
         s: DocumentSymbol,
     ) {
+        let name = s.name.replace('\n', "↵");
         items.push_back(PaletteItem {
             content: PaletteItemContent::DocumentSymbol {
                 kind: s.kind,
-                name: s.name.replace('\n', "↵"),
+                name: name.clone(),
                 range: s.range,
                 container_name: parent,
             },
-            filter_text: s.name.clone(),
+            filter_text: name.clone(),
             score: 0,
             indices: Vec::new(),
         });
         if let Some(children) = s.children {
-            let parent = Some(s.name.replace('\n', "↵"));
+            let parent = Some(name);
             for child in children {
                 Self::format_document_symbol(items, parent.clone(), child);
             }
@@ -928,7 +949,7 @@ impl PaletteData {
         let input = self.input.get_untracked().input;
 
         let set_items = self.items.write_only();
-        let send = create_ext_action(self.common.scope, move |result| {
+        let send = self.common.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::GetWorkspaceSymbols { symbols }) = result {
                 let items: im::Vector<PaletteItem> = symbols
                     .iter()
@@ -1122,7 +1143,8 @@ impl PaletteData {
             let run_id = self.run_id.get_untracked();
             doc.clone().when_loaded(self.common.scope, move || {
                 let content = doc.buffer.with_untracked(|b| b.to_string());
-                if new_doc && content.is_empty() {
+                let is_reviewing = palette.common.is_reviewing_untracked();
+                if new_doc && content.is_empty() && !is_reviewing {
                     doc.reload(Rope::from(DEFAULT_RUN_TOML), false);
                 }
                 if palette.run_id.get_untracked() == run_id {
@@ -1184,7 +1206,7 @@ impl PaletteData {
             })
             .collect();
         if let Some(editor) = self.main_split.active_editor.get_untracked() {
-            let doc = editor.doc();
+            let doc = editor.file_doc();
             let language =
                 doc.syntax().with_untracked(|syntax| syntax.language.name());
             self.preselect_matching(&items, language);
@@ -1203,7 +1225,7 @@ impl PaletteData {
             })
             .collect();
         if let Some(editor) = self.main_split.active_editor.get_untracked() {
-            let doc = editor.doc();
+            let doc = editor.file_doc();
             let line_ending = doc.line_ending();
             self.preselect_matching(&items, line_ending.as_str());
         }
@@ -1235,6 +1257,50 @@ impl PaletteData {
             });
         }
         self.items.set(items);
+    }
+
+    fn get_review_bases(&self) {
+        let item = |base, name: &str, kind| PaletteItem {
+            content: PaletteItemContent::ReviewBase { base, kind },
+            filter_text: name.to_string(),
+            score: 0,
+            indices: Vec::new(),
+        };
+        let head = ReviewBase::Named(UNCOMMITTED.to_string());
+        let first = [
+            item(ReviewBase::Automatic, "Automatic", None),
+            item(head, "Uncommitted changes", None),
+        ];
+        let choice = self.review.choice_untracked();
+        let palette = self.clone();
+        let run_id = self.run_id.get_untracked();
+        let send = self.common.scope.create_sender(move |result| {
+            if palette.run_id.get_untracked() != run_id
+                || palette.status.get_untracked() == PaletteStatus::Inactive
+            {
+                return;
+            }
+            let references = match result {
+                Ok(ProxyResponse::GitReferences { references }) => references,
+                _ => Vec::new(),
+            };
+            let references = references.into_iter().map(|reference| {
+                let base = ReviewBase::Named(reference.name);
+                item(base, &reference.short, Some(reference.kind))
+            });
+            let items: im::Vector<_> =
+                first.iter().cloned().chain(references).collect();
+            // Of what is left once something is typed the first is the best.
+            if palette.input.with_untracked(|input| input.input.is_empty()) {
+                let is_choice = |item: &PaletteItem| {
+                    matches!(&item.content, PaletteItemContent::ReviewBase { base, .. }
+                        if *base == choice)
+                };
+                palette.preselect_index.set(items.iter().position(is_choice));
+            }
+            palette.items.set(items);
+        });
+        self.common.proxy.git_references(send);
     }
 
     fn get_terminal_profiles(&self) {
@@ -1287,6 +1353,12 @@ impl PaletteData {
     fn select(&self) {
         let index = self.index.get_untracked();
         let items = self.filtered_items.get_untracked();
+        if items.get(index).is_some_and(|item| !self.is_enabled(item)) {
+            self.common
+                .internal_command
+                .send(InternalCommand::RefuseEdit);
+            return;
+        }
         if self.common.focus.get_untracked() == Focus::Palette {
             self.common.focus.set(Focus::Workbench);
         }
@@ -1358,7 +1430,7 @@ impl PaletteData {
                 PaletteItemContent::Line { line, .. } => {
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1425,7 +1497,7 @@ impl PaletteData {
                 PaletteItemContent::DocumentSymbol { range, .. } => {
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1483,7 +1555,7 @@ impl PaletteData {
                 PaletteItemContent::Language { name } => {
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1497,14 +1569,19 @@ impl PaletteData {
                         };
                         doc.set_language(lang);
                     }
-                    doc.trigger_syntax_change(None);
+                    doc.parse_anew();
                 }
                 PaletteItemContent::LineEnding { kind } => {
+                    if self.common.is_reviewing_untracked() {
+                        let internal_command = self.common.internal_command;
+                        internal_command.send(InternalCommand::RefuseEdit);
+                        return;
+                    }
                     let Some(editor) = self.main_split.active_editor.get_untracked()
                     else {
                         return;
                     };
-                    let doc = editor.doc();
+                    let doc = editor.file_doc();
 
                     doc.buffer.update(|buffer| {
                         buffer.set_line_ending(*kind);
@@ -1520,6 +1597,10 @@ impl PaletteData {
                         data: Some(serde_json::json!(name.to_owned())),
                     });
                 }
+                PaletteItemContent::ReviewBase { base, .. } => self
+                    .common
+                    .internal_command
+                    .send(InternalCommand::SetReviewBase { base: base.clone() }),
                 PaletteItemContent::TerminalProfile { name: _, profile } => self
                     .common
                     .internal_command
@@ -1560,7 +1641,7 @@ impl PaletteData {
                     self.has_preview.set(true);
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1603,7 +1684,7 @@ impl PaletteData {
                     self.has_preview.set(true);
                     let editor = self.main_split.active_editor.get_untracked();
                     let doc = match editor {
-                        Some(editor) => editor.doc(),
+                        Some(editor) => editor.file_doc(),
                         None => {
                             return;
                         }
@@ -1649,6 +1730,7 @@ impl PaletteData {
                         save: false,
                     }),
                 PaletteItemContent::SCMReference { .. } => {}
+                PaletteItemContent::ReviewBase { .. } => {}
                 PaletteItemContent::TerminalProfile { .. } => {}
             }
         }
@@ -1686,6 +1768,20 @@ impl PaletteData {
         let len = self.filtered_items.with_untracked(|i| i.len());
         let new_index = Movement::Down.update_index(index, len, 1, true);
         self.index.set(new_index);
+    }
+
+    /// Whether `item` can be chosen. A new file has no use while review is on.
+    pub fn is_enabled(&self, item: &PaletteItem) -> bool {
+        let is_new_file = matches!(
+            &item.content,
+            PaletteItemContent::Command {
+                cmd: LapceCommand {
+                    kind: CommandKind::Workbench(LapceWorkbenchCommand::NewFile),
+                    ..
+                }
+            }
+        );
+        !is_new_file || !self.common.is_reviewing()
     }
 
     /// Move to the previous entry in the palette list, wrapping around if needed.
@@ -1750,7 +1846,7 @@ impl PaletteData {
         // `im::Vector` that can lead to a stack overflow!
         let mut filtered_items = Vec::new();
         let mut indices = Vec::new();
-        let mut filter_text_buf = Vec::new();
+        let mut letters = Letters::default();
         for i in &items {
             // If the run id has ever changed, then we'll just bail out of this filtering to avoid
             // wasting effort. This would happen, for example, on the user continuing to type.
@@ -1759,13 +1855,12 @@ impl PaletteData {
             }
 
             indices.clear();
-            filter_text_buf.clear();
-            let filter_text = Utf32Str::new(&i.filter_text, &mut filter_text_buf);
-            if let Some(score) = pattern.indices(filter_text, matcher, &mut indices)
+            if let Some(score) =
+                pattern.indices(letters.of(&i.filter_text), matcher, &mut indices)
             {
                 let mut item = i.clone();
                 item.score = score;
-                item.indices = indices.iter().map(|i| *i as usize).collect();
+                item.indices = letters.places(&indices);
                 filtered_items.push(item);
             }
         }
@@ -1891,6 +1986,35 @@ mod tests {
     }
 
     #[test]
+    fn the_places_of_the_letters_found_are_those_in_the_text() {
+        let mut matcher = nucleo::Matcher::new(nucleo::Config::DEFAULT);
+        for (name, input, found) in [
+            ("abc", "bc", vec!["b", "c"]),
+            ("\u{f6}\u{4e2d}a.rs", "ars", vec!["a", "r", "s"]),
+            ("\u{4e2d}\u{6587}", "\u{6587}", vec!["\u{6587}"]),
+            // Drawn as one, and none of its letters but the first is beyond ASCII.
+            ("e\u{301}ab", "ab", vec!["a", "b"]),
+            ("\u{1f468}\u{200d}\u{1f469}ab", "b", vec!["b"]),
+        ] {
+            let items = super::PaletteData::filter_items(
+                Default::default(),
+                0,
+                input,
+                items(&[name]),
+                &mut matcher,
+            );
+            let items = items.unwrap();
+            let letters: Vec<_> = items[0]
+                .indices
+                .iter()
+                .map(|&at| name.get(at..at + 1).or(name.get(at..at + 3)))
+                .collect();
+            let found: Vec<_> = found.into_iter().map(Some).collect();
+            assert_eq!(letters, found, "{input:?} in {name:?}");
+        }
+    }
+
+    #[test]
     fn the_filter_side_answers_the_newest_of_the_waiting_requests() {
         let (sender, receiver) = channel();
         for input in ["a", "ab", "abc"] {
@@ -1948,6 +2072,7 @@ mod tests {
                 items: items.read_only(),
                 preselect_index,
                 index,
+                lists: cx.create_rw_signal(0),
             }
             .start(cx, requests);
             let shown = Rc::new(RefCell::new(Vec::new()));

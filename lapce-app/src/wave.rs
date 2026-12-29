@@ -18,8 +18,8 @@ impl View for WaveBox {
     }
 
     fn paint(&mut self, cx: &mut floem::context::PaintCx) {
-        if let Some(color) = self.id.get_combined_style().get(TextColor) {
-            let layout = self.id.get_layout().unwrap_or_default();
+        if let Some(color) = self.id.combined_style().get(TextColor) {
+            let layout = self.id.layout().unwrap_or_default();
             let size = layout.size;
             let size = Size::new(size.width as f64, size.height as f64);
             let radius = 4.0;

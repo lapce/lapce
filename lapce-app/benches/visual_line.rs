@@ -13,11 +13,11 @@ use floem::{
         },
     },
 };
+use floem_rope::Rope;
 use lapce_core::{
     buffer::rope_text::{RopeText, RopeTextRef},
     cursor::CursorAffinity,
 };
-use lapce_xi_rope::Rope;
 
 const FONT_SIZE: usize = 12;
 

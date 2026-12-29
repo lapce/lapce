@@ -1,7 +1,7 @@
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     process::{self, Child, Command, Stdio},
     sync::Arc,
@@ -9,6 +9,8 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use crossbeam_channel::{Receiver, Sender, select};
+use floem_rope::Rope;
 use jsonrpc_lite::{Id, Params};
 use lapce_core::meta;
 use lapce_rpc::{
@@ -16,7 +18,6 @@ use lapce_rpc::{
     plugin::{PluginId, VoltID},
     style::LineStyle,
 };
-use lapce_xi_rope::Rope;
 use lsp_types::{
     notification::{Initialized, Notification},
     request::{Initialize, Request},
@@ -28,9 +29,9 @@ use serde_json::Value;
 use super::{
     client_capabilities,
     psp::{
-        PluginHandlerNotification, PluginHostHandler, PluginServerHandler,
-        PluginServerRpcHandler, ResponseSender, RpcCallback,
-        handle_plugin_server_message,
+        HAS_STOPPED, PluginHandlerNotification, PluginHostHandler,
+        PluginServerHandler, PluginServerRpcHandler, ResponseSender, RpcCallback,
+        STOPPED_EARLY, handle_plugin_server_message,
     },
 };
 use crate::{buffer::Buffer, plugin::PluginCatalogRpcHandler};
@@ -65,6 +66,8 @@ pub struct LspClient {
     workspace: Option<PathBuf>,
     host: PluginHostHandler,
     options: Option<Value>,
+    /// Takes whether the server has answered `initialize`, or why not.
+    started: Sender<Result<()>>,
 }
 
 impl PluginServerHandler for LspClient {
@@ -95,7 +98,7 @@ impl PluginServerHandler for LspClient {
             Shutdown => {
                 self.shutdown();
             }
-            SpawnedPluginLoaded { .. } => {}
+            SpawnedPluginLoaded { .. } | SpawnedPluginFailed { .. } => {}
         }
     }
 
@@ -125,7 +128,7 @@ impl PluginServerHandler for LspClient {
         language_id: String,
         path: PathBuf,
         text_document: TextDocumentIdentifier,
-        text: lapce_xi_rope::Rope,
+        text: floem_rope::Rope,
     ) {
         self.host.handle_did_save_text_document(
             language_id,
@@ -139,9 +142,9 @@ impl PluginServerHandler for LspClient {
         &mut self,
         language_id: String,
         document: lsp_types::VersionedTextDocumentIdentifier,
-        delta: lapce_xi_rope::RopeDelta,
-        text: lapce_xi_rope::Rope,
-        new_text: lapce_xi_rope::Rope,
+        delta: floem_rope::RopeDelta,
+        text: floem_rope::Rope,
+        new_text: floem_rope::Rope,
         change: Arc<
             Mutex<(
                 Option<TextDocumentContentChangeEvent>,
@@ -169,6 +172,28 @@ impl PluginServerHandler for LspClient {
     }
 }
 
+/// Lets everyone run the file at `path` who can read it. By the program `chmod` this could take for
+/// ever: on macOS another thread can start a child that takes the pipes of `chmod` with it, and
+/// they end only with that one.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = path.metadata()?.permissions();
+    let mode = permissions.mode();
+    let executable = mode | (mode & 0o444) >> 2;
+    if executable == mode {
+        return Ok(());
+    }
+    permissions.set_mode(executable);
+    std::fs::set_permissions(path, permissions)
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 impl LspClient {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -183,19 +208,19 @@ impl LspClient {
         server_uri: Url,
         args: Vec<String>,
         options: Option<Value>,
+        started: Sender<Result<()>>,
     ) -> Result<Self> {
         let server = match server_uri.scheme() {
             "file" => {
-                let path = server_uri.to_file_path().map_err(|_| anyhow!(""))?;
-                #[cfg(unix)]
-                if let Err(err) = std::process::Command::new("chmod")
-                    .arg("+x")
-                    .arg(&path)
-                    .output()
-                {
+                let path = server_uri
+                    .to_file_path()
+                    .map_err(|_| anyhow!("not a path of this computer"))?;
+                if let Err(err) = make_executable(&path) {
                     tracing::error!("{:?}", err);
                 }
-                path.to_str().ok_or_else(|| anyhow!(""))?.to_string()
+                path.to_str()
+                    .ok_or_else(|| anyhow!("its path is not text"))?
+                    .to_string()
             }
             "urn" => server_uri.path().to_string(),
             _ => return Err(anyhow!("uri not supported")),
@@ -239,6 +264,7 @@ impl LspClient {
 
         let local_server_rpc = server_rpc.clone();
         let core_rpc = plugin_rpc.core_rpc.clone();
+        let catalog_rpc = plugin_rpc.clone();
         let volt_id_closure = volt_id.clone();
         let name = volt_display_name.clone();
         thread::spawn(move || {
@@ -268,6 +294,11 @@ impl LspClient {
                                 volt_id_closure.author, volt_id_closure.name
                             )),
                         );
+                        local_server_rpc.end_io();
+                        let server = local_server_rpc.plugin_id;
+                        if let Err(err) = catalog_rpc.server_stopped(server) {
+                            tracing::error!("{:?}", err);
+                        }
                         return;
                     }
                 };
@@ -319,9 +350,12 @@ impl LspClient {
             workspace,
             host,
             options,
+            started,
         })
     }
 
+    /// Returns once the server has started or could not. One that is still starting when
+    /// `spawner_ended` disconnects is ended.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         plugin_rpc: PluginCatalogRpcHandler,
@@ -335,7 +369,9 @@ impl LspClient {
         server_uri: Url,
         args: Vec<String>,
         options: Option<Value>,
-    ) -> Result<PluginId> {
+        spawner_ended: Receiver<()>,
+    ) -> Result<()> {
+        let (started_tx, started) = crossbeam_channel::bounded(1);
         let mut lsp = Self::new(
             plugin_rpc,
             document_selector,
@@ -348,14 +384,23 @@ impl LspClient {
             server_uri,
             args,
             options,
+            started_tx,
         )?;
-        let plugin_id = lsp.server_rpc.plugin_id;
 
-        let rpc = lsp.server_rpc.clone();
+        let server_rpc = lsp.server_rpc.clone();
+        let rpc = server_rpc.clone();
         thread::spawn(move || {
             rpc.mainloop(&mut lsp);
         });
-        Ok(plugin_id)
+        select! {
+            recv(started) -> result => result?,
+            recv(spawner_ended) -> _ => {
+                // The main loop waits for the answer to `initialize`, and ends the server for
+                // the error it is given.
+                server_rpc.end_io();
+                Err(anyhow!("the plugin has ended"))
+            }
+        }
     }
 
     fn initialize(&mut self) {
@@ -385,16 +430,21 @@ impl LspClient {
             root_path: None,
             work_done_progress_params: WorkDoneProgressParams::default(),
         };
-        match self.server_rpc.server_request(
+        let answer = self.server_rpc.server_request(
             Initialize::METHOD,
             params,
             None,
             None,
             false,
-        ) {
-            Ok(value) => {
-                let result: InitializeResult =
-                    serde_json::from_value(value).unwrap();
+        );
+        let result = match answer {
+            Ok(value) => serde_json::from_value::<InitializeResult>(value)
+                .map_err(|err| anyhow!("its first answer is wrong: {err}")),
+            Err(err) if err.message == HAS_STOPPED => Err(anyhow!(STOPPED_EARLY)),
+            Err(err) => Err(anyhow!(err.message)),
+        };
+        match result {
+            Ok(result) => {
                 self.host.server_capabilities = result.capabilities;
                 self.server_rpc.server_notification(
                     Initialized::METHOD,
@@ -411,9 +461,12 @@ impl LspClient {
                     self.server_rpc.shutdown();
                     self.shutdown();
                 }
+                let _ = self.started.send(Ok(()));
             }
             Err(err) => {
-                tracing::error!("{:?}", err);
+                self.server_rpc.shutdown();
+                self.shutdown();
+                let _ = self.started.send(Err(err));
             }
         }
         //     move |result| {
@@ -553,5 +606,27 @@ pub fn get_change_for_sync_kind(
         }
         TextDocumentSyncKind::INCREMENTAL => Some(vec![content_change.clone()]),
         _ => None,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use super::make_executable;
+
+    #[test]
+    fn a_server_can_be_run_by_all_who_can_read_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = folder.path().join("server");
+        fs::write(&server, "").unwrap();
+        for (before, after) in [(0o644, 0o755), (0o600, 0o700), (0o755, 0o755)] {
+            fs::set_permissions(&server, fs::Permissions::from_mode(before))
+                .unwrap();
+            make_executable(&server).unwrap();
+            let mode = server.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, after, "{before:o}");
+        }
+        assert!(make_executable(&folder.path().join("none")).is_err());
     }
 }

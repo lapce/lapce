@@ -1,14 +1,21 @@
 //! The views Lapce sends keys to, so floem's focus can follow Lapce's.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use floem::{
     AnyView, IntoView, View, ViewId,
     accesskit::Role,
-    reactive::{RwSignal, Scope, SignalUpdate, SignalWith},
+    event::{EventPropagation, listener},
+    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::{FocusScope, Style},
+    ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
     views::Decorators,
 };
+use lapce_core::command::EditCommand;
 use lapce_rpc::terminal::TermId;
 
 use floem::views::editor::id::EditorId;
@@ -32,6 +39,13 @@ pub enum FocusTarget {
     Replace(EditorId),
     /// A tab that is not an editor: settings, keymap, theme colours, a plugin.
     EditorTabChild(EditorTabChild),
+    /// The field for the commit's message, which edits its text itself.
+    CommitMessage,
+    /// The field that searches the extensions, which edits its text itself.
+    ExtensionSearch,
+    /// The field of the comment that is open with the caret in this editor, which edits its text
+    /// itself.
+    Comment(EditorId),
     CodeAction,
     About,
     Alert,
@@ -45,6 +59,76 @@ pub enum FocusTarget {
 pub struct FocusTargets {
     views: RwSignal<HashMap<FocusTarget, ViewId>>,
     inputs: RwSignal<HashSet<ViewId>>,
+}
+
+/// The field that has floem's focus and hears the keys of editing itself.
+#[derive(Clone)]
+pub struct FocusedField {
+    view: ViewId,
+    edit: Rc<dyn Fn(EditCommand)>,
+}
+
+impl FocusedField {
+    /// The field `view`, on which `edit` does what the command's key does there.
+    pub fn new(view: ViewId, edit: Rc<dyn Fn(EditCommand)>) -> Self {
+        Self { view, edit }
+    }
+
+    /// Asks for the focus, unless the field was removed. Returns whether it was there.
+    pub fn request_focus(&self) -> bool {
+        let is_there = self.view.is_valid();
+        if is_there {
+            self.view.request_focus();
+        }
+        is_there
+    }
+
+    pub fn edit(&self, command: EditCommand) {
+        (self.edit)(command)
+    }
+
+    /// Empties `focused` if it holds `view`: it lost the focus, or is removed.
+    pub fn leave(focused: RwSignal<Option<FocusedField>>, view: ViewId) {
+        let is_view = focused
+            .try_with_untracked(|field| {
+                field.and_then(|field| field.as_ref().map(|f| f.view == view))
+            })
+            .unwrap_or(false);
+        if is_view {
+            focused.set(None);
+        }
+    }
+}
+
+impl FocusTarget {
+    /// Whether it is a field that takes the keys of editing before Lapce hears them.
+    pub fn edits_itself(&self) -> bool {
+        matches!(
+            self,
+            FocusTarget::CommitMessage
+                | FocusTarget::ExtensionSearch
+                | FocusTarget::Comment(_)
+        )
+    }
+
+    /// Whether it is a field, an editor or a terminal, which tells itself whether an input method
+    /// may type into it.
+    pub fn has_text(&self) -> bool {
+        match self {
+            FocusTarget::Editor(_)
+            | FocusTarget::Find(_)
+            | FocusTarget::Replace(_)
+            | FocusTarget::CommitMessage
+            | FocusTarget::ExtensionSearch
+            | FocusTarget::Comment(_)
+            | FocusTarget::Terminal(_) => true,
+            FocusTarget::EditorTabChild(_)
+            | FocusTarget::CodeAction
+            | FocusTarget::About
+            | FocusTarget::Alert
+            | FocusTarget::Panel(_) => false,
+        }
+    }
 }
 
 impl FocusTargets {
@@ -122,6 +206,30 @@ pub fn navigable(s: Style, config: &LapceConfig) -> Style {
     s.keyboard_navigable()
         .outline_color(config.color(LapceColor::EDITOR_FOCUS))
         .focus_visible(|s| s.outline(2.0))
+}
+
+/// Makes `button`, beside a field that Lapce sends keys to, one that Tab reaches and that Enter
+/// and Space press. Lapce hears its other keys.
+pub fn button_beside_field(
+    button: impl IntoView,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> AnyView {
+    button
+        .into_any()
+        .on_event(listener::KeyDown, |_, event| {
+            let is_own =
+                matches!(event.key, Key::Named(NamedKey::Enter | NamedKey::Tab))
+                    || event.code == Code::Space;
+            // Lapce would type them into the field, and floem does its part after this.
+            match is_own && (event.modifiers - Modifiers::SHIFT).is_empty() {
+                true => EventPropagation::Stop,
+                false => EventPropagation::Continue,
+            }
+        })
+        // A click leaves the keys to the field.
+        .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
+        .style(move |s| navigable(s, &config.get()))
+        .into_any()
 }
 
 /// Styles a popup to keep Tab inside it and to return floem's focus, when it closes holding it,

@@ -43,6 +43,15 @@ pub fn install(logs: Option<PathBuf>, notice: bool) {
     }));
 }
 
+/// Has Lapce go on after a panic of one of its jobs on rayon's threads, which would abort it. The
+/// panic's own report is made by then. Call it before the first job.
+pub fn go_on_after_a_jobs_panic() {
+    let pool = rayon::ThreadPoolBuilder::new().panic_handler(|_| {});
+    if let Err(err) = pool.build_global() {
+        trace!(TraceLevel::ERROR, "a job's panic will end Lapce: {err}");
+    }
+}
+
 struct Crashes {
     logs: Option<PathBuf>,
     /// This run's crash file, named at its first panic.
@@ -499,6 +508,20 @@ pub mod testing {
             "20 threads, then main" => {
                 panic_on_threads(20);
                 panics_with_a_str();
+            }
+            "a job" => {
+                let (send, ended) = std::sync::mpsc::channel::<()>();
+                rayon::spawn(move || {
+                    // Goes as the job unwinds, and the panic's report is made by then.
+                    let _send = send;
+                    panics_with_a_string(1);
+                });
+                let _ = ended.recv();
+                // Another one is still done.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let (send, done) = std::sync::mpsc::channel();
+                rayon::spawn(move || send.send(()).unwrap());
+                done.recv().unwrap();
             }
             how => unreachable!("{PANIC_VAR}={how}"),
         }

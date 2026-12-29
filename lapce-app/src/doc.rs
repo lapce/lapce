@@ -6,17 +6,12 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{self, AtomicUsize},
-    },
+    sync::{Arc, atomic},
     time::Duration,
 };
 
 use floem::{
-    ViewId,
-    action::exec_after,
-    ext_event::create_ext_action,
+    Timer,
     peniko::Color,
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -35,12 +30,16 @@ use floem::{
         view::{ScreenLines, ScreenLinesBase},
     },
 };
+use floem_rope::{
+    DeltaElement, Interval, Rope, RopeDelta, Transformer,
+    spans::{Spans, SpansBuilder},
+};
 use itertools::Itertools;
 use lapce_core::{
     buffer::{
         Buffer, InvalLines,
-        diff::{DiffLines, rope_diff},
-        rope_text::RopeText,
+        diff::{DiffLines, line_delta, rope_diff},
+        rope_text::{RopeText, RopeTextRef},
     },
     char_buffer::CharBuffer,
     command::EditCommand,
@@ -54,7 +53,12 @@ use lapce_core::{
     rope_text_pos::RopeTextPosition,
     selection::{InsertDrift, SelRegion, Selection},
     style::line_styles,
-    syntax::{BracketParser, Syntax, edit::SyntaxEdit},
+    syntax::{
+        BracketParser, Syntax,
+        edit::SyntaxEdit,
+        parses::{Parsed, Parses},
+    },
+    units::{self, Cut},
     word::{CharClassification, WordCursor, get_char_property},
 };
 use lapce_rpc::{
@@ -63,15 +67,12 @@ use lapce_rpc::{
     disk::{DiskStamp, Overwrite},
     plugin::PluginId,
     proxy::ProxyResponse,
+    source_control::{HEAD, INDEX, OldText},
     style::{LineStyle, LineStyles, Style},
 };
-use lapce_xi_rope::{
-    DeltaElement, Interval, Rope, RopeDelta, Transformer,
-    spans::{Spans, SpansBuilder},
-};
 use lsp_types::{
-    CodeActionOrCommand, CodeLens, Diagnostic, DiagnosticSeverity,
-    DocumentSymbolResponse, InlayHint, InlayHintLabel, TextEdit,
+    CodeActionOrCommand, CodeLens, DiagnosticSeverity, DocumentSymbolResponse,
+    InlayHint, InlayHintLabel, TextEdit,
 };
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -79,12 +80,18 @@ use smallvec::SmallVec;
 use crate::{
     alert::AlertButton,
     command::{CommandKind, InternalCommand, LapceCommand},
+    completion::{CompletionData, CompletionStatus},
     config::{LapceConfig, color::LapceColor},
-    editor::{EditorData, compute_screen_lines, gutter::FoldingRanges},
+    diagnostics::{DiagnosticData, Diagnostics, EditorDiagnostic},
+    editor::{
+        EditorData, compute_screen_lines, diff_rows::Side, gutter::FoldingRanges,
+        unified::Both,
+    },
     find::{Find, FindProgress, FindResult},
+    focus_target::FocusedField,
     history::DocumentHistory,
     keypress::KeyPressFocus,
-    main_split::Editors,
+    main_split::{Editors, UnsavedText},
     panel::{
         document_symbol::{SymbolData, SymbolInformationItemData},
         kind::PanelKind,
@@ -93,23 +100,48 @@ use crate::{
     workspace::LapceWorkspace,
 };
 
-#[derive(Clone, Debug)]
-pub struct DiagnosticData {
-    pub expanded: RwSignal<bool>,
-    pub diagnostics: RwSignal<im::Vector<Diagnostic>>,
-    pub diagnostics_span: RwSignal<Spans<Diagnostic>>,
+/// The offsets on `line`, to compare the many places of a file with. The end of the text is on the
+/// last one.
+fn offsets_of_line(buffer: &Buffer, line: usize) -> Range<usize> {
+    let end = if line < buffer.last_line() {
+        buffer.offset_of_line(line + 1)
+    } else {
+        usize::MAX
+    };
+    buffer.offset_of_line(line)..end
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EditorDiagnostic {
-    pub range: Option<(usize, usize)>,
-    pub diagnostic: Diagnostic,
+/// What is underlined for a place between two characters: the one after it, or the one before it at
+/// the end of a line.
+fn underlined(
+    buffer: &Buffer,
+    line: usize,
+    start: usize,
+    end: usize,
+) -> (usize, usize) {
+    if start < end {
+        return (start, end);
+    }
+    let line_end = buffer.line_end_offset(line, true);
+    if start < line_end {
+        (start, buffer.next_grapheme_offset(start, 1, line_end))
+    } else {
+        let line_start = buffer.offset_of_line(line);
+        (buffer.prev_grapheme_offset(start, 1, line_start), start)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct DocHistory {
     pub path: PathBuf,
+    /// [`HEAD`], the id of a commit, or [`INDEX`].
     pub version: String,
+}
+
+impl DocHistory {
+    pub fn short_version(&self) -> &str {
+        self.version.get(..7).unwrap_or(&self.version)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -122,6 +154,8 @@ pub enum DocContent {
     History(DocHistory),
     /// A new file which doesn't exist in the file system
     Scratch { id: BufferId, name: String },
+    /// Both sides of a difference as one text. `path` is that of the new side.
+    Both { path: PathBuf },
 }
 
 impl DocContent {
@@ -139,6 +173,7 @@ impl DocContent {
             DocContent::Local => false,
             DocContent::History(_) => true,
             DocContent::Scratch { .. } => false,
+            DocContent::Both { .. } => true,
         }
     }
 
@@ -147,7 +182,15 @@ impl DocContent {
             DocContent::File { path, .. } => Some(path),
             DocContent::Local => None,
             DocContent::History(_) => None,
-            DocContent::Scratch { .. } => None,
+            DocContent::Scratch { .. } | DocContent::Both { .. } => None,
+        }
+    }
+
+    /// The path of a file as it is now: one on disk, or one that is only in git's index.
+    pub fn path_now(&self) -> Option<&PathBuf> {
+        match self {
+            DocContent::History(of) if of.version == INDEX => Some(&of.path),
+            _ => self.path(),
         }
     }
 }
@@ -157,6 +200,9 @@ pub struct DocInfo {
     pub workspace: LapceWorkspace,
     pub path: PathBuf,
     pub scroll_offset: (f64, f64),
+    /// As in [`EditorInfo::first_row`](crate::editor::EditorInfo::first_row).
+    #[serde(default)]
+    pub first_row: Option<(usize, f64)>,
     pub cursor_offset: usize,
 }
 
@@ -272,16 +318,25 @@ pub struct Doc {
     pub deleted: RwSignal<bool>,
     /// Whether the document's file has been on disk.
     pub was_on_disk: Rc<Cell<bool>>,
+    /// Whether the text of the commit cannot be read, so that the document says why instead.
+    pub is_unreadable: Rc<Cell<bool>>,
+    /// Whether the commit has no such file.
+    pub is_absent: Rc<Cell<bool>>,
     /// Whether the file has changed on disk to what this text does not come from. No save writes
     /// over that unasked.
     pub changed_on_disk: RwSignal<bool>,
     /// What was on disk when this text was read from it or last saved. `None` with a proxy that
     /// does not tell.
     pub text_from: Rc<RefCell<Option<DiskStamp>>>,
+    /// What a session kept of the text, till the file's text is here.
+    pub kept: Rc<RefCell<Option<UnsavedText>>>,
     /// Whether the last autosave failed, which the user has been told.
     autosave_failed: Rc<Cell<bool>>,
     pub buffer: RwSignal<Buffer>,
+    /// Its tree is of the text at its revision, which an edit leaves behind. Its styles go along with
+    /// each edit.
     pub syntax: RwSignal<Syntax>,
+    parses: Rc<RefCell<Parses>>,
     semantic_styles: RwSignal<Option<Spans<Style>>>,
     /// Inlay hints for the document
     pub inlay_hints: RwSignal<Option<Spans<InlayHint>>>,
@@ -308,6 +363,9 @@ pub struct Doc {
     histories: RwSignal<im::HashMap<String, DocumentHistory>>,
     pub head_changes: RwSignal<im::Vector<DiffLines>>,
 
+    /// What a text of both sides of a difference is made of.
+    both: Rc<RefCell<Option<Rc<Both>>>>,
+
     line_styles: Rc<RefCell<LineStyles>>,
     pub parser: Rc<RefCell<BracketParser>>,
 
@@ -321,7 +379,7 @@ pub struct Doc {
     /// The diagnostics for the document
     pub diagnostics: DiagnosticData,
 
-    editors: Editors,
+    pub editors: Editors,
     pub common: Rc<CommonData>,
 
     pub document_symbol_data: RwSignal<Option<SymbolData>>,
@@ -345,6 +403,7 @@ impl Doc {
             buffer_id: BufferId::next(),
             buffer: cx.create_rw_signal(Buffer::new("")),
             syntax: cx.create_rw_signal(syntax),
+            both: Rc::default(),
             line_styles: Rc::new(RefCell::new(HashMap::new())),
             parser: Rc::new(RefCell::new(BracketParser::new(
                 String::new(),
@@ -366,8 +425,11 @@ impl Doc {
             loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            is_unreadable: Default::default(),
+            is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -382,6 +444,7 @@ impl Doc {
             folding_ranges: cx.create_rw_signal(FoldingRanges::default()),
             get_highlights_status: cx
                 .create_rw_signal(DocumentHighlightsStatus::Ready),
+            parses: Rc::default(),
             highlights: cx.create_rw_signal(None),
         }
     }
@@ -403,6 +466,7 @@ impl Doc {
             buffer_id: BufferId::next(),
             buffer: cx.create_rw_signal(Buffer::new("")),
             syntax: cx.create_rw_signal(Syntax::plaintext()),
+            both: Rc::default(),
             line_styles: Rc::new(RefCell::new(HashMap::new())),
             parser: Rc::new(RefCell::new(BracketParser::new(
                 String::new(),
@@ -413,8 +477,7 @@ impl Doc {
             inlay_hints: cx.create_rw_signal(None),
             diagnostics: DiagnosticData {
                 expanded: cx.create_rw_signal(true),
-                diagnostics: cx.create_rw_signal(im::Vector::new()),
-                diagnostics_span: cx.create_rw_signal(SpansBuilder::new(0).build()),
+                diagnostics: cx.create_rw_signal(Diagnostics::default()),
             },
             completion_lens: cx.create_rw_signal(None),
             completion_pos: cx.create_rw_signal((0, 0)),
@@ -428,8 +491,11 @@ impl Doc {
             loaded: cx.create_rw_signal(true),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            is_unreadable: Default::default(),
+            is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -441,8 +507,110 @@ impl Doc {
             folding_ranges: cx.create_rw_signal(FoldingRanges::default()),
             get_highlights_status: cx
                 .create_rw_signal(DocumentHighlightsStatus::Ready),
+            parses: Rc::default(),
             highlights: cx.create_rw_signal(None),
         }
+    }
+
+    /// The file as a commit or git's index has it, whose text comes later. For one that it does
+    /// not have the text is empty, and for one that cannot be read it says why. The document has a
+    /// scope of its own in `cx`, which ends when the last editor on it has gone.
+    pub fn of_a_commit(
+        cx: Scope,
+        history: DocHistory,
+        editors: Editors,
+        common: Rc<CommonData>,
+    ) -> Rc<Doc> {
+        let cx = cx.create_child();
+        let content = DocContent::History(history.clone());
+        let doc = Rc::new(Doc::new_history(cx, content, editors, common));
+        doc.read_version(history);
+        doc
+    }
+
+    /// Goes on with the text of another commit, whose text comes later.
+    pub fn show_version(self: &Rc<Self>, history: DocHistory) {
+        let language = LapceLanguage::from_path(&history.path);
+        let old = self.content.with_untracked(|content| match content {
+            DocContent::History(old) => Some(LapceLanguage::from_path(&old.path)),
+            _ => None,
+        });
+        self.content.set(DocContent::History(history.clone()));
+        // A language the user chose stays with a name of the same kind.
+        if old != Some(language) && !self.is_unreadable.get() {
+            self.set_syntax(Syntax::from_language(language));
+            self.parse_anew();
+        }
+        self.read_version(history);
+    }
+
+    /// Reads the text anew if it is the one at `version`, [`INDEX`] or [`HEAD`], which can be
+    /// another by now.
+    pub fn read_anew(self: &Rc<Self>, version: &str) {
+        if let Some(DocContent::History(history)) = self.content.try_get_untracked()
+            && history.version == version
+        {
+            self.read_version(history);
+        }
+    }
+
+    fn read_version(self: &Rc<Self>, history: DocHistory) {
+        let DocHistory { path, version } = history.clone();
+        let content = DocContent::History(history);
+        let send = {
+            let doc = self.clone();
+            let path = path.clone();
+            self.scope
+                .create_sender(move |result: Result<_, RpcError>| {
+                    // It can be at yet another version by now.
+                    if doc.content.with_untracked(|now| *now != content) {
+                        return;
+                    }
+                    let content = match result {
+                        Ok(ProxyResponse::BufferHeadResponse {
+                            content, ..
+                        }) => content,
+                        Ok(_) => return,
+                        Err(err) => OldText::Unreadable(err.message),
+                    };
+                    let was_unreadable = doc.is_unreadable.replace(false);
+                    doc.is_absent.set(matches!(content, OldText::Absent));
+                    let text = match content {
+                        OldText::Text(text) => text,
+                        OldText::Absent => String::new(),
+                        OldText::Unreadable(why) => {
+                            doc.is_unreadable.set(true);
+                            format!("Can't read this version: {why}")
+                        }
+                    };
+                    let is_unreadable = doc.is_unreadable.get();
+                    if is_unreadable {
+                        doc.syntax.set(Syntax::plaintext());
+                    } else if was_unreadable {
+                        doc.syntax.set(Syntax::init(&path));
+                    }
+                    let text = Rope::from(text);
+                    // The buffer has a line ending where the text has a lone "\r".
+                    let is_the_text = |buffer: &Buffer| {
+                        buffer.to_string() == Buffer::new(text.clone()).to_string()
+                    };
+                    if doc.loaded() {
+                        // A reload is an edit to all that goes by the text.
+                        if is_unreadable == was_unreadable
+                            && doc.buffer.with_untracked(is_the_text)
+                        {
+                            return;
+                        }
+                        doc.reload(text, true);
+                        if is_unreadable != was_unreadable {
+                            doc.parse_anew();
+                        }
+                    } else {
+                        doc.init_content(text);
+                    }
+                })
+        };
+        self.common.proxy.get_buffer_head(path, version, send);
     }
 
     pub fn new_history(
@@ -462,6 +630,7 @@ impl Doc {
             buffer_id: BufferId::next(),
             buffer: cx.create_rw_signal(Buffer::new("")),
             syntax: cx.create_rw_signal(syntax),
+            both: Rc::default(),
             line_styles: Rc::new(RefCell::new(HashMap::new())),
             parser: Rc::new(RefCell::new(BracketParser::new(
                 String::new(),
@@ -472,8 +641,7 @@ impl Doc {
             inlay_hints: cx.create_rw_signal(None),
             diagnostics: DiagnosticData {
                 expanded: cx.create_rw_signal(true),
-                diagnostics: cx.create_rw_signal(im::Vector::new()),
-                diagnostics_span: cx.create_rw_signal(SpansBuilder::new(0).build()),
+                diagnostics: cx.create_rw_signal(Diagnostics::default()),
             },
             completion_lens: cx.create_rw_signal(None),
             completion_pos: cx.create_rw_signal((0, 0)),
@@ -482,11 +650,14 @@ impl Doc {
             cache_rev: cx.create_rw_signal(0),
             content: cx.create_rw_signal(content),
             sticky_headers: Rc::new(RefCell::new(HashMap::new())),
-            loaded: cx.create_rw_signal(true),
+            loaded: cx.create_rw_signal(false),
             deleted: cx.create_rw_signal(false),
             was_on_disk: Default::default(),
+            is_unreadable: Default::default(),
+            is_absent: Default::default(),
             changed_on_disk: cx.create_rw_signal(false),
             text_from: Default::default(),
+            kept: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -500,6 +671,7 @@ impl Doc {
             folding_ranges: cx.create_rw_signal(FoldingRanges::default()),
             get_highlights_status: cx
                 .create_rw_signal(DocumentHighlightsStatus::Ready),
+            parses: Rc::default(),
             highlights: cx.create_rw_signal(None),
         }
     }
@@ -587,7 +759,8 @@ impl Doc {
             self.set_syntax(Syntax::init(&path));
         }
         self.init_diagnostics();
-        self.on_update(None);
+        self.parses.borrow_mut().begin_anew();
+        self.on_update();
     }
 
     pub fn find(&self) -> &Find {
@@ -628,7 +801,8 @@ impl Doc {
                 });
             });
             self.loaded.set(true);
-            self.on_update(None);
+            self.parses.borrow_mut().begin_anew();
+            self.on_update();
             self.init_parser();
             self.init_diagnostics();
             self.retrieve_head();
@@ -662,7 +836,7 @@ impl Doc {
         Effect::batch(|| {
             let reload = |buffer: &mut Buffer| buffer.reload(content, set_pristine);
             if let Some(delta) = self.loaded_buffer(reload) {
-                self.apply_deltas(&[delta]);
+                self.apply_changes(&[Change::new(&delta, true)]);
             }
         });
     }
@@ -701,6 +875,10 @@ impl Doc {
             .with_untracked(|b| String::from(b.text()) != String::from(&content));
         if changed {
             self.reload(content, true);
+            // A server that checks the files on disk does so when it hears of a save.
+            if let Some(path) = self.content.with_untracked(|c| c.path().cloned()) {
+                self.common.proxy.took_disk_text(path);
+            }
         } else {
             self.buffer.update(|buffer| buffer.set_pristine());
         }
@@ -731,9 +909,13 @@ impl Doc {
         }
     }
 
-    /// Every edit goes through here. A read-only file takes none.
+    /// Every edit goes through here. A read-only file takes none, and while review is on only the
+    /// fields do. It says nothing: what comes can be an answer that nobody waits for any more.
     fn edit_buffer<T>(&self, edit: impl FnOnce(&mut Buffer) -> T) -> Option<T> {
-        if self.content.with_untracked(|c| c.read_only()) {
+        let is_reviewing = self.common.is_reviewing_untracked();
+        let is_read_only =
+            |c: &DocContent| c.read_only() || is_reviewing && !c.is_local();
+        if self.content.with_untracked(is_read_only) {
             return None;
         }
         self.loaded_buffer(edit)
@@ -829,7 +1011,15 @@ impl Doc {
         });
 
         if !deltas.is_empty() {
+            let changes = Change::of_edits(&deltas);
             // An undo or redo that swaps the whole text leaves the cursor as it was.
+            if let [change] = &changes[..]
+                && change.compared.is_some()
+                && matches!(cmd, EditCommand::Undo | EditCommand::Redo)
+                && cursor.mode == old_cursor
+            {
+                move_cursor(cursor, |offset| change.new_offset(offset, true));
+            }
             self.buffer.with_untracked(|buffer| {
                 hold_within(cursor, buffer.text());
             });
@@ -837,24 +1027,29 @@ impl Doc {
                 buffer.set_cursor_before(old_cursor);
                 buffer.set_cursor_after(cursor.mode.clone());
             });
-            self.apply_deltas(&deltas);
+            self.apply_changes(&changes);
         }
 
         deltas
     }
 
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
-        let rev = self.rev() - deltas.len() as u64;
+        self.apply_changes(&Change::of_edits(deltas));
+    }
+
+    fn apply_changes(&self, changes: &[Change]) {
+        let rev = self.rev() - changes.len() as u64;
         Effect::batch(|| {
-            for (i, (before, delta, inval)) in deltas.iter().enumerate() {
-                self.move_carets(before, delta);
+            for (i, change) in changes.iter().enumerate() {
+                let delta = &*change.delta;
+                self.move_carets(change);
                 self.update_styles(delta);
                 self.update_inlay_hints(delta);
                 self.update_diagnostics(delta);
-                self.update_completion_lens(delta);
+                self.update_completion_lens(change.before, delta);
                 self.update_find_result(delta);
                 if let DocContent::File { path, .. } = self.content.get_untracked() {
-                    self.update_breakpoints(delta, &path, &inval.old_text);
+                    self.update_breakpoints(delta, &path, change.old_text);
                     self.common.proxy.update(
                         path,
                         delta.clone(),
@@ -862,69 +1057,81 @@ impl Doc {
                     );
                 }
             }
+            self.update_completion(changes.iter().map(|change| &*change.delta));
+            self.update_inline_completion(
+                changes.iter().map(|change| &*change.delta),
+            );
         });
 
-        // TODO(minor): We could avoid this potential allocation since most apply_delta callers are actually using a Vec
-        // which we could reuse.
-        // We use a smallvec because there is unlikely to be more than a couple of deltas
-        let edits: SmallVec<[SyntaxEdit; 3]> = deltas
-            .iter()
-            .map(|(before_text, delta, _)| {
-                SyntaxEdit::from_delta(before_text, delta.clone())
-            })
-            .collect();
-        self.on_update(Some(edits));
+        {
+            let mut parses = self.parses.borrow_mut();
+            for (i, change) in changes.iter().enumerate() {
+                let delta = change.delta.clone().into_owned();
+                let edit = SyntaxEdit::from_delta(change.before, delta.clone());
+                parses.edited(rev + i as u64 + 1, edit, delta);
+            }
+        }
+        self.on_update();
+    }
+
+    pub fn editors_on_it(&self) -> Vec<EditorData> {
+        let is_on_it = |editor: &&EditorData| {
+            let doc = editor.try_doc_untracked();
+            doc.is_some_and(|doc| doc.buffer_id == self.buffer_id)
+        };
+        self.editors.with_editors_untracked(|editors| {
+            editors.values().filter(is_on_it).cloned().collect()
+        })
     }
 
     /// Moves the carets, selections and snippet placeholders of every editor on this document
     /// with its text. The editor that made the change sets its own cursor after this.
-    fn move_carets(&self, before: &Rope, delta: &RopeDelta) {
-        let swapped = !delta
-            .els
-            .iter()
-            .any(|el| matches!(el, DeltaElement::Copy(..)));
-        let kept = swapped.then(|| KeptEnds::new(before, delta.apply(before)));
-        // `after`: whether an offset where text is inserted goes behind that text.
-        let new_offset = |offset, after| match &kept {
-            Some(kept) => kept.new_offset(offset),
-            None => Transformer::new(delta).transform(offset, after),
-        };
-
-        let editors: Vec<EditorData> =
-            self.editors.with_editors_untracked(|editors| {
-                editors
-                    .values()
-                    .filter(|editor| {
-                        editor
-                            .try_doc_untracked()
-                            .is_some_and(|doc| doc.buffer_id == self.buffer_id)
-                    })
-                    .cloned()
-                    .collect()
-            });
-        for editor in editors {
+    fn move_carets(&self, change: &Change) {
+        for editor in self.editors_on_it() {
+            editor
+                .first_line
+                .move_along(|offset| change.new_offset(offset, true));
             let old = editor.cursor().get_untracked();
             let mut cursor = old.clone();
-            move_cursor(&mut cursor, |offset| new_offset(offset, true));
+            move_cursor(&mut cursor, |offset| change.new_offset(offset, true));
             if cursor != old {
                 if cursor.mode != old.mode {
                     cursor.horiz = None;
                 }
-                editor.cursor().set(cursor);
+                editor.move_caret_along(cursor);
             }
             if editor.snippet.with_untracked(|snippet| snippet.is_some()) {
                 editor.snippet.update(|snippet| {
                     for (_, (start, end)) in snippet.iter_mut().flatten() {
-                        *start = new_offset(*start, false);
-                        *end = new_offset(*end, true);
+                        *start = change.new_offset(*start, false);
+                        // It takes in what is typed at its end.
+                        *end = change.new_offset(*end, change.compared.is_none());
                     }
                 });
             }
         }
     }
 
+    pub fn file_path(&self) -> Option<PathBuf> {
+        self.content
+            .with_untracked(|content| content.path().cloned())
+    }
+
     pub fn is_pristine(&self) -> bool {
         self.buffer.with_untracked(|b| b.is_pristine())
+    }
+
+    /// What a session keeps of the text, if it is not saved.
+    pub fn unsaved_text(&self) -> Option<UnsavedText> {
+        // It is as unsaved as it was till the file's text is here.
+        if let Some(kept) = &*self.kept.borrow() {
+            return Some(kept.clone());
+        }
+        (!self.is_pristine()).then(|| UnsavedText {
+            text: self.buffer.with_untracked(|b| b.to_string()),
+            was_on_disk: self.was_on_disk.get(),
+            text_from: self.text_from.borrow().clone(),
+        })
     }
 
     /// Get the buffer's current revision. This is used to track whether the buffer has changed.
@@ -939,9 +1146,9 @@ impl Doc {
         self.buffer.with_untracked(|b| b.line_ending())
     }
 
-    fn on_update(&self, edits: Option<SmallVec<[SyntaxEdit; 3]>>) {
+    fn on_update(&self) {
         Effect::batch(|| {
-            self.trigger_syntax_change(edits);
+            self.parse();
             self.trigger_head_change();
             self.check_auto_save();
             self.get_inlay_hints();
@@ -1004,9 +1211,9 @@ impl Doc {
             let doc = self.clone();
             let scope = self.scope;
             let format = config.editor.format_on_save;
-            exec_after(
+            Timer::after(
                 Duration::from_millis(config.editor.autosave_interval),
-                move |_| {
+                move || {
                     let current_rev = match doc
                         .buffer
                         .try_with_untracked(|b| b.as_ref().map(|b| b.rev()))
@@ -1023,11 +1230,11 @@ impl Doc {
                         return;
                     }
 
-                    if format {
+                    if format && !doc.common.is_reviewing_untracked() {
                         let formatted = doc.clone();
                         let format = move |by, over, after| {
                             let proxy = formatted.common.proxy.clone();
-                            let send = create_ext_action(scope, move |result| {
+                            let send = scope.create_sender(move |result| {
                                 let doc = formatted;
                                 let current_rev = doc.rev();
                                 if current_rev != rev
@@ -1087,29 +1294,43 @@ impl Doc {
         });
     }
 
-    pub fn trigger_syntax_change(&self, edits: Option<SmallVec<[SyntaxEdit; 3]>>) {
+    /// Parses the text anew, as after a change of its language.
+    pub fn parse_anew(&self) {
+        self.parses.borrow_mut().begin_anew();
+        self.parse();
+    }
+
+    /// Parses the text, once the parse that runs has ended.
+    fn parse(&self) {
         let (rev, text) =
             self.buffer.with_untracked(|b| (b.rev(), b.text().clone()));
-
+        let mut parses = self.parses.borrow_mut();
+        let Some(parse) = self
+            .syntax
+            .with_untracked(|syntax| parses.next(syntax, rev, text))
+        else {
+            return;
+        };
         let doc = self.clone();
-        let send = create_ext_action(self.scope, move |syntax| {
-            if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                doc.syntax.set(syntax);
-                doc.do_bracket_colorization();
-                doc.clear_style_cache();
-                doc.clear_sticky_headers_cache();
-            }
-        });
+        let send = self.scope.create_sender(move |parsed| doc.parsed(parsed));
+        rayon::spawn(move || send(parse.run()));
+    }
 
-        self.syntax.update(|syntax| {
-            syntax.cancel_flag.store(1, atomic::Ordering::Relaxed);
-            syntax.cancel_flag = Arc::new(AtomicUsize::new(0));
-        });
-        let mut syntax = self.syntax.get_untracked();
-        rayon::spawn(move || {
-            syntax.parse(rev, text, edits.as_deref());
-            send(syntax);
-        });
+    fn parsed(&self, parsed: Parsed) {
+        let rev = parsed.rev();
+        let syntax = self.parses.borrow_mut().ended(parsed);
+        let is_of_the_text = rev == self.rev();
+        if let Some(syntax) = syntax {
+            self.syntax.set(syntax);
+            if is_of_the_text {
+                self.do_bracket_colorization();
+                self.clear_sticky_headers_cache();
+            }
+            self.clear_style_cache();
+        }
+        if !is_of_the_text {
+            self.parse();
+        }
     }
 
     fn clear_style_cache(&self) {
@@ -1153,6 +1374,13 @@ impl Doc {
     /// This caches the result if possible.
     pub fn line_style(&self, line: usize) -> Arc<Vec<LineStyle>> {
         if self.line_styles.borrow().get(&line).is_none() {
+            if self.is_of_both() {
+                let styles = self.origin_of(line);
+                let styles = styles.map(|(doc, line)| doc.line_style(line));
+                let styles = styles.unwrap_or_default();
+                self.line_styles.borrow_mut().insert(line, styles.clone());
+                return styles;
+            }
             let styles = self.styles();
 
             let line_styles = styles
@@ -1169,8 +1397,131 @@ impl Doc {
         self.line_styles.borrow().get(&line).cloned().unwrap()
     }
 
+    /// Runs `f`, for a text of both sides of a difference once that is of what they have now.
+    pub fn when_both_are_current(
+        self: Rc<Self>,
+        cx: Scope,
+        f: impl FnOnce() + 'static,
+    ) {
+        if self.both().is_none_or(|both| both.is_current()) {
+            return f();
+        }
+        let f = Cell::new(Some(f));
+        cx.create_effect(move |_| {
+            self.buffer.with(|_| {});
+            if self.both().is_none_or(|both| both.is_current())
+                && let Some(f) = f.take()
+            {
+                Effect::untrack(f);
+            }
+        });
+    }
+
+    pub fn is_of_both(&self) -> bool {
+        self.both.borrow().is_some()
+    }
+
+    /// The two texts that this one is made of, if it is of both sides of a difference.
+    pub fn both(&self) -> Option<Rc<Both>> {
+        self.both.borrow().clone()
+    }
+
+    /// The text of a side that a line of the text of both is drawn as, and its line there. None
+    /// while that side has gone on to another text.
+    fn origin_of(&self, line: usize) -> Option<(Rc<Doc>, usize)> {
+        let both = self.both()?;
+        let (side, line) = both.table.place(line).filter(|_| both.is_current())?;
+        Some((both.doc(side).clone(), line))
+    }
+
+    /// The file's text that has a line of this one, and the line there. None for a removed one.
+    pub fn file_line(self: Rc<Self>, line: usize) -> Option<(Rc<Doc>, usize)> {
+        if !self.is_of_both() {
+            return Some((self, line));
+        }
+        self.origin_of(line)
+            .filter(|(doc, _)| doc.file_path().is_some())
+    }
+
+    /// Goes on with the text that `both` is of. `line_now` tells where a line of the text before is
+    /// in that.
+    pub fn show_both(&self, both: Rc<Both>, line_now: &dyn Fn(usize) -> usize) {
+        let text = |buffer: &Buffer| buffer.text().clone();
+        let before = self.buffer.with_untracked(text);
+        Effect::batch(|| {
+            let after = both.text();
+            self.both.replace(Some(both.clone()));
+            let indent = both
+                .doc(Side::Right)
+                .buffer
+                .with_untracked(Buffer::indent_style);
+            self.loaded_buffer(|buffer| {
+                buffer.reload(after, true);
+                buffer.detect_indent(|| indent);
+            });
+            let after = self.buffer.with_untracked(text);
+            let new_offset = |offset: usize| {
+                let offset = offset_within(&before, offset);
+                let line = before.line_of_offset(offset);
+                let col = offset - before.offset_of_line(line);
+                let line = line_now(line).min(after.last_line());
+                let end = after.line_end_offset(line, true);
+                let offset = (after.offset_of_line(line) + col).min(end);
+                offset_within(&after, offset)
+            };
+            for editor in self.editors_on_it() {
+                let mut cursor = editor.cursor().get_untracked();
+                move_cursor(&mut cursor, new_offset);
+                editor.move_caret_along(cursor);
+                editor.quit_on_screen_find();
+            }
+            self.find_result
+                .occurrences
+                .update(|found| move_selection(found, new_offset));
+            self.find_result.reset();
+            self.clear_style_cache();
+        });
+    }
+
+    /// Lets go of both sides, whose documents can be closed then.
+    pub fn show_neither(&self) {
+        Effect::batch(|| {
+            self.both.replace(None);
+            self.loaded_buffer(|buffer| buffer.reload(Rope::from(""), true));
+            for editor in self.editors_on_it() {
+                let modal = editor.is_modal();
+                editor.move_caret_along(Cursor::origin(modal));
+                editor.quit_on_screen_find();
+            }
+            self.find_result.occurrences.set(Selection::new());
+            self.find_result.reset();
+            self.clear_style_cache();
+        });
+    }
+
+    /// Draws the lines of both sides again, as they are drawn there now.
+    pub fn renew_both(&self) {
+        if self.both().is_some_and(|both| both.is_current()) {
+            self.clear_style_cache();
+        }
+    }
+
+    /// Asks the servers that run now for all that a server gives when asked. What none of them
+    /// gives goes.
+    pub fn renew_what_servers_gave(&self) {
+        self.ask_semantic_styles(true);
+        self.ask_inlay_hints(true);
+        self.ask_document_symbol(true);
+        self.get_code_lens();
+        self.clear_code_actions();
+    }
+
     /// Request semantic styles for the buffer from the LSP through the proxy.
     pub fn get_semantic_styles(&self) {
+        self.ask_semantic_styles(false);
+    }
+
+    fn ask_semantic_styles(&self, or_none: bool) {
         if !self.loaded() {
             return;
         }
@@ -1187,14 +1538,16 @@ impl Doc {
             .with_untracked(|b| (b.atomic_rev(), b.rev(), b.len()));
 
         let doc = self.clone();
-        let send = create_ext_action(self.scope, move |styles| {
-            if let Some(styles) = styles {
-                if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                    doc.semantic_styles.set(Some(styles));
+        let send = self
+            .scope
+            .create_sender(move |styles: Option<Spans<Style>>| {
+                if (styles.is_some() || or_none)
+                    && doc.buffer.with_untracked(|b| b.rev()) == rev
+                {
+                    doc.semantic_styles.set(styles);
                     doc.clear_style_cache();
                 }
-            }
-        });
+            });
 
         self.common.proxy.get_semantic_tokens(path, move |result| {
             if let Ok(ProxyResponse::GetSemanticTokens { styles }) = result {
@@ -1236,7 +1589,7 @@ impl Doc {
         });
         let rev = self.rev();
         if let DocContent::File { path, .. } = doc.content.get_untracked() {
-            let send = create_ext_action(cx, move |result| {
+            let send = cx.create_sender(move |result| {
                 if rev != doc.rev() {
                     return;
                 }
@@ -1247,6 +1600,8 @@ impl Doc {
                         return;
                     };
                     doc.code_lens.update(|code_lens| {
+                        // It can have been asked for twice.
+                        code_lens.clear();
                         for codelens in codelens {
                             if codelens.command.is_none() {
                                 continue;
@@ -1276,11 +1631,15 @@ impl Doc {
     }
 
     pub fn get_document_symbol(&self) {
+        self.ask_document_symbol(false);
+    }
+
+    fn ask_document_symbol(&self, or_none: bool) {
         let cx = self.scope;
         let doc = self.clone();
         let rev = self.rev();
         if let DocContent::File { path, .. } = doc.content.get_untracked() {
-            let send = create_ext_action(cx, {
+            let send = cx.create_sender({
                 let path = path.clone();
                 move |result| {
                     if rev != doc.rev() {
@@ -1305,6 +1664,8 @@ impl Doc {
                         doc.document_symbol_data.update(|symbol| {
                             *symbol = symbol_new;
                         });
+                    } else if or_none {
+                        doc.document_symbol_data.set(None);
                     }
                 }
             });
@@ -1317,6 +1678,10 @@ impl Doc {
 
     /// Request inlay hints for the buffer from the LSP through the proxy.
     pub fn get_inlay_hints(&self) {
+        self.ask_inlay_hints(false);
+    }
+
+    fn ask_inlay_hints(&self, or_none: bool) {
         if !self.loaded() {
             return;
         }
@@ -1333,15 +1698,20 @@ impl Doc {
             .with_untracked(|b| (b.clone(), b.rev(), b.len()));
 
         let doc = self.clone();
-        let send = create_ext_action(self.scope, move |hints| {
+        let send = self.scope.create_sender(move |hints| {
+            let Some(hints) = hints else {
+                return;
+            };
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
-                doc.inlay_hints.set(Some(hints));
+                doc.inlay_hints.set(hints);
                 doc.clear_text_cache();
             }
         });
 
         self.common.proxy.get_inlay_hints(path, move |result| {
-            if let Ok(ProxyResponse::GetInlayHints { mut hints }) = result {
+            let hints = if let Ok(ProxyResponse::GetInlayHints { mut hints }) =
+                result
+            {
                 // Sort the inlay hints by their position, as the LSP does not guarantee that it will
                 // provide them in the order that they are in within the file
                 // as well, Spans does not iterate in the order that they appear
@@ -1355,9 +1725,11 @@ impl Doc {
                         hint,
                     );
                 }
-                let hints = hints_span.build();
-                send(hints);
-            }
+                Some(Some(hints_span.build()))
+            } else {
+                or_none.then_some(None)
+            };
+            send(hints);
         });
     }
 
@@ -1367,34 +1739,41 @@ impl Doc {
 
     /// Update the diagnostics' positions after an edit so that they appear in the correct place.
     fn update_diagnostics(&self, delta: &RopeDelta) {
-        if self
-            .diagnostics
-            .diagnostics
-            .with_untracked(|d| d.is_empty())
-        {
-            return;
+        let told = self.diagnostics.diagnostics.get_untracked();
+        let mut diagnostics = im::Vector::clone(&told);
+        let mut transformer = Transformer::new(delta);
+        let mut moved = false;
+        for n in 0..diagnostics.len() {
+            let range = diagnostics[n].range.map(|(start, end)| {
+                let start = transformer.transform(start, true);
+                (start, transformer.transform(end, false).max(start))
+            });
+            if diagnostics[n].range != range {
+                diagnostics[n].range = range;
+                moved = true;
+            }
         }
-
-        self.diagnostics.diagnostics_span.update(|diagnostics| {
-            diagnostics.apply_shape(delta);
-        });
+        if moved {
+            self.diagnostics.diagnostics.set(diagnostics.into());
+        }
     }
 
     /// init diagnostics offset ranges from lsp positions
     pub fn init_diagnostics(&self) {
-        let len = self.buffer.with_untracked(|b| b.len());
         let diagnostics = self.diagnostics.diagnostics.get_untracked();
-
-        let span = self.buffer.with_untracked(|buffer| {
-            let mut span = SpansBuilder::new(len);
-            for diag in diagnostics.iter() {
-                let start = buffer.offset_of_position(&diag.range.start);
-                let end = buffer.offset_of_position(&diag.range.end);
-                span.add_span(Interval::new(start, end), diag.to_owned());
+        let mut diagnostics: Vec<_> = diagnostics.iter().cloned().collect();
+        self.buffer.with_untracked(|buffer| {
+            for diagnostic in &mut diagnostics {
+                let range = diagnostic.diagnostic.range;
+                let start = buffer.offset_of_position(&range.start);
+                let end = buffer.offset_of_position(&range.end);
+                // A server can name them the wrong way round.
+                diagnostic.range = Some((start.min(end), start.max(end)));
             }
-            span.build()
         });
-        self.diagnostics.diagnostics_span.set(span);
+        diagnostics.sort_by_key(|diagnostic| diagnostic.range);
+        let diagnostics = im::Vector::from(diagnostics);
+        self.diagnostics.diagnostics.set(diagnostics.into());
 
         self.clear_text_cache();
         self.clear_code_actions();
@@ -1405,7 +1784,7 @@ impl Doc {
         // let doc = self.clone();
         // let rev = self.rev();
         // if let DocContent::File { path, .. } = doc.content.get_untracked() {
-        //     let send = create_ext_action(cx, {
+        //     let send = cx.create_sender({
         //         move |result| {
         //             if rev != doc.rev() {
         //                 return;
@@ -1476,11 +1855,18 @@ impl Doc {
                             .clone()
                             .into_values()
                             .map(|mut b| {
-                                let offset = old_text.offset_of_line(b.line);
-                                let offset = transformer.transform(offset, false);
-                                let line = buffer.line_of_offset(offset);
-                                b.line = line;
-                                b.offset = offset;
+                                let start = old_text.offset_of_line(b.line);
+                                // Behind what is put in right before the line, but not behind
+                                // what the start of the line is replaced with.
+                                let behind = transformer.transform(start, true);
+                                let is_left =
+                                    transformer.transform(start + 1, false) > behind;
+                                let offset = match is_left {
+                                    true => behind,
+                                    false => transformer.transform(start, false),
+                                };
+                                b.line = buffer.line_of_offset(offset);
+                                b.offset = buffer.offset_of_line(b.line);
                                 (b.line, b)
                             })
                             .collect();
@@ -1491,34 +1877,30 @@ impl Doc {
     }
 
     /// Update the completion lens position after an edit so that it appears in the correct place.
-    pub fn update_completion_lens(&self, delta: &RopeDelta) {
+    fn update_completion_lens(&self, before: &Rope, delta: &RopeDelta) {
         let Some(completion) = self.completion_lens.get_untracked() else {
             return;
         };
 
         let (line, col) = self.completion_pos.get_untracked();
-        let offset = self
-            .buffer
-            .with_untracked(|b| b.offset_of_line_col(line, col));
+        let offset = RopeTextRef::new(before).offset_of_line_col(line, col);
 
         // If the edit is easily checkable + updateable from, then we alter the lens' text.
         // In normal typing, if we didn't do this, then the text would jitter forward and then
         // backwards as the completion lens is updated.
         // TODO: this could also handle simple deletion, but we don't currently keep track of
         // the past completion lens string content in the field.
-        if delta.as_simple_insert().is_some() {
-            let (iv, new_len) = delta.summary();
-            if iv.start() == iv.end()
-                && iv.start() == offset
-                && new_len <= completion.len()
-            {
+        if let Some(inserted) = delta.as_simple_insert() {
+            let (iv, _) = delta.summary();
+            let typed = String::from(inserted).chars().count();
+            let mut rest = completion.chars();
+            if iv.start() == offset && rest.by_ref().take(typed).count() == typed {
                 // Remove the # of newly inserted characters
                 // These aren't necessarily the same as the characters literally in the
                 // text, but the completion will be updated when the completion widget
                 // receives the update event, and it will fix this if needed.
                 // TODO: this could be smarter and use the insert's content
-                self.completion_lens
-                    .set(Some(completion[new_len..].to_string()));
+                self.completion_lens.set(Some(rest.as_str().to_string()));
             }
         }
 
@@ -1577,7 +1959,11 @@ impl Doc {
             .set(FindProgress::InProgress(Selection::new()));
 
         let find_result = self.find_result.clone();
-        let send = create_ext_action(self.scope, move |occurrences: Selection| {
+        let turn = find_result.turn.get_untracked();
+        let send = self.scope.create_sender(move |occurrences: Selection| {
+            if find_result.turn.get_untracked() != turn {
+                return;
+            }
             find_result.occurrences.set(occurrences);
             find_result.progress.set(FindProgress::Ready);
         });
@@ -1587,20 +1973,22 @@ impl Doc {
         let whole_words = self.common.find.whole_words.get_untracked();
         let pending = PendingWork::current().guard("find");
         rayon::spawn(move || {
-            let mut occurrences = Selection::new();
-            Find::find(
-                &text,
-                &search,
-                0,
-                text.len(),
-                case_matching,
-                whole_words,
-                true,
-                &mut occurrences,
-            );
-            send(occurrences);
+            send(Find::find(&text, &search, case_matching, whole_words));
             drop(pending);
         });
+    }
+
+    /// Where functions and types cut `runs`, lines of the text at `rev`. None without its tree.
+    pub fn cuts(&self, rev: u64, runs: &[Range<usize>]) -> Vec<Cut> {
+        self.syntax.with_untracked(|syntax| {
+            let layers = syntax.layers.as_ref();
+            let tree = layers
+                .filter(|_| has_tree_of(syntax, rev))
+                .and_then(|layers| layers.try_tree());
+            tree.map_or_else(Vec::new, |tree| {
+                units::cuts(syntax.language.units(), tree, runs)
+            })
+        })
     }
 
     /// Get the sticky headers for a particular line, creating them if necessary.
@@ -1608,10 +1996,17 @@ impl Doc {
         if let Some(lines) = self.sticky_headers.borrow().get(&line) {
             return lines.clone();
         }
+        let parses = self.parses.borrow();
         let lines = self.buffer.with_untracked(|buffer| {
             let offset = buffer.offset_of_line(line + 1);
             self.syntax.with_untracked(|syntax| {
-                syntax.sticky_headers(offset).map(|offsets| {
+                let offsets = parses.ask_tree(
+                    syntax,
+                    buffer.rev(),
+                    offset,
+                    Syntax::sticky_headers,
+                );
+                offsets.map(|offsets| {
                     offsets
                         .iter()
                         .filter_map(|offset| {
@@ -1640,18 +2035,19 @@ impl Doc {
             let send = {
                 let path = path.clone();
                 let doc = self.clone();
-                create_ext_action(self.scope, move |result| {
+                self.scope.create_sender(move |result| {
                     if let Ok(ProxyResponse::BufferHeadResponse {
-                        content, ..
+                        content: OldText::Text(content),
+                        ..
                     }) = result
                     {
                         let history = DocumentHistory::new(
                             path.clone(),
-                            "head".to_string(),
+                            HEAD.to_string(),
                             &content,
                         );
                         histories.update(|histories| {
-                            histories.insert("head".to_string(), history);
+                            histories.insert(HEAD.to_string(), history);
                         });
 
                         doc.trigger_head_change();
@@ -1662,7 +2058,7 @@ impl Doc {
             let path = path.clone();
             let proxy = self.common.proxy.clone();
             std::thread::spawn(move || {
-                proxy.get_buffer_head(path, move |result| {
+                proxy.get_buffer_head(path, HEAD.to_string(), move |result| {
                     send(result);
                 });
             });
@@ -1673,7 +2069,7 @@ impl Doc {
         let history = if let Some(text) =
             self.histories.with_untracked(|histories| {
                 histories
-                    .get("head")
+                    .get(HEAD)
                     .map(|history| history.buffer.text().clone())
             }) {
             text
@@ -1690,7 +2086,7 @@ impl Doc {
         let send = {
             let atomic_rev = atomic_rev.clone();
             let head_changes = self.head_changes;
-            create_ext_action(self.scope, move |changes| {
+            self.scope.create_sender(move |changes| {
                 let changes = if let Some(changes) = changes {
                     changes
                 } else {
@@ -1706,8 +2102,7 @@ impl Doc {
         };
 
         rayon::spawn(move || {
-            let changes =
-                rope_diff(left_rope, right_rope, rev, atomic_rev.clone(), None);
+            let changes = rope_diff(left_rope, right_rope, rev, atomic_rev, None);
             send(changes.map(im::Vector::from));
         });
     }
@@ -1724,7 +2119,7 @@ impl Doc {
             let doc = self.clone();
             let file = path.clone();
             let autosave = matches!(by, SaveBy::Autosave);
-            let send = create_ext_action(self.scope, move |result| {
+            let send = self.scope.create_sender(move |result| {
                 let failed = |message: String| {
                     if !(autosave && doc.autosave_failed.replace(true)) {
                         let message =
@@ -1793,7 +2188,7 @@ impl Doc {
         let file = path.clone();
         let send = {
             let over = over.clone();
-            create_ext_action(self.scope, move |result| match result {
+            self.scope.create_sender(move |result| match result {
                 Ok(ProxyResponse::SaveRefused { on_disk }) => {
                     doc.refused(&file, on_disk, by, after)
                 }
@@ -1869,13 +2264,13 @@ impl Doc {
         });
     }
 
-    fn use_disk_text(&self, after: AfterSave) {
+    pub fn use_disk_text(&self, after: AfterSave) {
         let Some(path) = self.content.with_untracked(|c| c.path().cloned()) else {
             return;
         };
         let doc = self.clone();
         let file = path.clone();
-        let send = create_ext_action(self.scope, move |result| match result {
+        let send = self.scope.create_sender(move |result| match result {
             Ok(ProxyResponse::DiskText { content, on_disk }) => {
                 doc.take_disk_text(Rope::from(content), Some(on_disk));
                 after();
@@ -1912,45 +2307,47 @@ impl Doc {
         }
     }
 
-    pub fn update_inline_completion(&self, delta: &RopeDelta) {
-        let Some(completion) = self.inline_completion.get_untracked() else {
-            return;
+    /// Closes the completion if edits of this file put it out of place.
+    fn update_completion<'a>(&self, deltas: impl Iterator<Item = &'a RopeDelta>) {
+        let completion = self.common.completion;
+        let is_here = |completion: &CompletionData| {
+            completion.status != CompletionStatus::Inactive
+                && self
+                    .content
+                    .with_untracked(|c| c.path() == Some(&completion.path))
         };
-
-        let (line, col) = self.completion_pos.get_untracked();
-        let offset = self
-            .buffer
-            .with_untracked(|b| b.offset_of_line_col(line, col));
-
-        // If the edit is easily checkable + updateable from, then we alter the text.
-        // In normal typing, if we didn't do this, then the text would jitter forward and then
-        // backwards as the completion is updated.
-        // TODO: this could also handle simple deletion, but we don't currently keep track of
-        // the past completion string content in the field.
-        if delta.as_simple_insert().is_some() {
-            let (iv, new_len) = delta.summary();
-            if iv.start() == iv.end()
-                && iv.start() == offset
-                && new_len <= completion.len()
-            {
-                // Remove the # of newly inserted characters
-                // These aren't necessarily the same as the characters literally in the
-                // text, but the completion will be updated when the completion widget
-                // receives the update event, and it will fix this if needed.
-                self.inline_completion
-                    .set(Some(completion[new_len..].to_string()));
-            }
+        if !completion.with_untracked(is_here) {
+            return;
         }
+        completion.update(|completion| {
+            deltas.for_each(|delta| completion.apply_delta(delta));
+        });
+        if !completion.with_untracked(is_here) {
+            self.clear_completion_lens();
+        }
+    }
 
-        // Shift the position by the rope delta
-        let mut transformer = Transformer::new(delta);
-
-        let new_offset = transformer.transform(offset, true);
-        let new_pos = self
-            .buffer
-            .with_untracked(|b| b.offset_to_line_col(new_offset));
-
-        self.inline_completion_pos.set(new_pos);
+    /// Has the inline completion go along with edits of this file, and shows what is left of it.
+    fn update_inline_completion<'a>(
+        &self,
+        deltas: impl Iterator<Item = &'a RopeDelta>,
+    ) {
+        let completion = self.common.inline_completion;
+        let is_here = completion.with_untracked(|completion| {
+            !completion.items.is_empty()
+                && self
+                    .content
+                    .with_untracked(|c| c.path() == Some(&completion.path))
+        });
+        if !is_here {
+            self.clear_inline_completion();
+            return;
+        }
+        completion.update(|completion| {
+            deltas.for_each(|delta| completion.apply_delta(delta));
+        });
+        let config = self.common.config.get_untracked();
+        completion.with_untracked(|completion| completion.show(&config, self));
     }
 
     pub fn code_actions(&self) -> RwSignal<CodeActions> {
@@ -1961,6 +2358,8 @@ impl Doc {
     /// Uses a language aware algorithm if syntax support is available for the current language,
     /// else falls back to a language unaware algorithm.
     pub fn find_enclosing_brackets(&self, offset: usize) -> Option<(usize, usize)> {
+        #[cfg(feature = "test-support")]
+        crate::test_support::count_a_bracket_search();
         let rev = self.rev();
         self.syntax
             .with_untracked(|syntax| {
@@ -1972,7 +2371,8 @@ impl Doc {
             // Try a language unaware search for enclosing brackets in case it is the latter.
             .unwrap_or_else(|| {
                 self.buffer.with_untracked(|buffer| {
-                    WordCursor::new(buffer.text(), offset).find_enclosing_pair()
+                    WordCursor::new(buffer.text(), offset)
+                        .find_enclosing_pair_within(BRACKETS_WITHIN)
                 })
             })
     }
@@ -2020,7 +2420,7 @@ impl Doc {
 
         let doc = self.clone();
 
-        let handle_response = create_ext_action(self.scope, move |response| {
+        let handle_response = self.scope.create_sender(move |response| {
             let mut new_highlights: Option<Vec<DocumentHighlight>> = None;
 
             if doc.buffer.with_untracked(|b| b.rev()) == rev {
@@ -2075,8 +2475,9 @@ impl Document for Doc {
     }
 
     fn find_unmatched(&self, offset: usize, previous: bool, ch: char) -> usize {
+        let rev = self.rev();
         self.syntax().with_untracked(|syntax| {
-            if syntax.layers.is_some() {
+            if has_tree_of(syntax, rev) {
                 syntax
                     .find_tag(offset, previous, &CharBuffer::from(ch))
                     .unwrap_or(offset)
@@ -2086,7 +2487,8 @@ impl Document for Doc {
                 let new_offset = if previous {
                     cursor.previous_unmatched(ch)
                 } else {
-                    cursor.next_unmatched(ch)
+                    // It gives the offset behind the character.
+                    cursor.next_unmatched(ch).map(|end| end - ch.len_utf8())
                 };
 
                 new_offset.unwrap_or(offset)
@@ -2095,8 +2497,9 @@ impl Document for Doc {
     }
 
     fn find_matching_pair(&self, offset: usize) -> usize {
+        let rev = self.rev();
         self.syntax().with_untracked(|syntax| {
-            if syntax.layers.is_some() {
+            if has_tree_of(syntax, rev) {
                 syntax.find_matching_pair(offset).unwrap_or(offset)
             } else {
                 let text = self.text();
@@ -2124,6 +2527,10 @@ impl Document for Doc {
                 base,
             };
         };
+
+        // The rows from the first line on, or the view can be past the end of those that are known.
+        let height = base.with_untracked(|base| base.active_viewport.height());
+        Effect::untrack(|| editor_data.lay_out_from_first_line(height));
 
         compute_screen_lines(
             self.common.config,
@@ -2178,10 +2585,22 @@ impl Document for Doc {
 impl DocumentPhantom for Doc {
     fn phantom_text(
         &self,
-        _: EditorId,
-        _: &EditorStyle,
+        edid: EditorId,
+        style: &EditorStyle,
         line: usize,
     ) -> PhantomTextLine {
+        if self.is_of_both() {
+            let origin = self.origin_of(line);
+            let origin =
+                origin.map(|(doc, line)| doc.phantom_text(edid, style, line));
+            let mut text = origin.map(|line| line.text).unwrap_or_default();
+            // What is about to be typed there is not for here.
+            text.retain(|text| {
+                use PhantomTextKind::{Diagnostic, InlayHint};
+                matches!(text.kind, Diagnostic | InlayHint)
+            });
+            return PhantomTextLine { text };
+        }
         let config = &self.common.config.get_untracked();
 
         let (start_offset, end_offset) = self.buffer.with_untracked(|buffer| {
@@ -2205,7 +2624,7 @@ impl DocumentPhantom for Doc {
             .map(|(interval, inlay_hint)| {
                 let (col, affinity) = self.buffer.with_untracked(|b| {
                     let mut cursor =
-                        lapce_xi_rope::Cursor::new(b.text(), interval.start);
+                        floem_rope::Cursor::new(b.text(), interval.start);
 
                     let next_char = cursor.peek_next_codepoint();
                     let prev_char = cursor.prev_codepoint();
@@ -2276,14 +2695,14 @@ impl DocumentPhantom for Doc {
                     .editor
                     .enable_error_lens
                     .then_some(())
-                    .map(|_| self.diagnostics.diagnostics_span.get_untracked())
+                    .map(|_| self.diagnostics.diagnostics.get_untracked())
                     .map(|diags| {
+                        let offsets = offsets_of_line(buffer, line);
                         diags
-                            .iter_chunks(start_offset..end_offset)
-                            .filter_map(|(iv, diag)| {
-                                let end = iv.end();
-                                let end_line = buffer.line_of_offset(end);
-                                if end_line == line
+                            .on_line(&offsets)
+                            .filter_map(|diagnostic| {
+                                let diag = &diagnostic.diagnostic;
+                                if offsets.contains(&diagnostic.last_offset()?)
                                     && diag.severity < Some(DiagnosticSeverity::HINT)
                                 {
                                     let fg = {
@@ -2425,15 +2844,24 @@ impl CommonAction for Doc {
         register: &mut Register,
     ) {
         let copies = matches!(motion_mode, MotionMode::Yank { .. });
+        // A delete places the cursor itself.
+        let places = matches!(motion_mode, MotionMode::Delete { .. });
         let run = move |buffer: &mut Buffer| {
-            Action::execute_motion_mode(
+            let deltas = Action::execute_motion_mode(
                 cursor,
                 buffer,
                 motion_mode,
                 range,
                 is_vertical,
                 register,
-            )
+            );
+            if !places {
+                for (_, delta, _) in &deltas {
+                    cursor.apply_delta(delta);
+                    cursor.horiz = None;
+                }
+            }
+            deltas
         };
         let deltas = if copies {
             self.loaded_buffer(run)
@@ -2475,8 +2903,12 @@ impl DocStyling {
     ) {
         let config = self.config.get_untracked();
         let phantom_text = self.doc.phantom_text(edid, style, line);
-        if let Some(bracket_styles) = self.doc.parser.borrow().bracket_pos.get(&line)
-        {
+        let origin = self.doc.origin_of(line);
+        let (doc, line) = match &origin {
+            Some((doc, line)) => (doc, *line),
+            None => (&self.doc, line),
+        };
+        if let Some(bracket_styles) = doc.parser.borrow().bracket_pos.get(&line) {
             for bracket_style in bracket_styles.iter() {
                 if let Some(fg_color) = bracket_style.style.fg_color.as_ref() {
                     if let Some(fg_color) = config.style_color(fg_color) {
@@ -2532,10 +2964,15 @@ impl Styling for DocStyling {
         if line_content.trim().is_empty() {
             let text = self.doc.rope_text();
             let offset = text.offset_of_line(line);
-            if let Some(offset) =
-                self.doc.syntax.with_untracked(|s| s.parent_offset(offset))
-            {
-                return text.line_of_offset(offset);
+            let parses = self.doc.parses.borrow();
+            let parent = self.doc.syntax.with_untracked(|syntax| {
+                let parent = |syntax: &Syntax, offset| {
+                    Some(vec![syntax.parent_offset(offset)?])
+                };
+                parses.ask_tree(syntax, self.doc.rev(), offset, parent)
+            });
+            if let Some(parent) = parent {
+                return text.line_of_offset(parent[0]);
             }
         }
 
@@ -2559,11 +2996,16 @@ impl Styling for DocStyling {
         default: Attrs,
         attrs_list: &mut AttrsList,
     ) {
+        #[cfg(feature = "test-support")]
+        crate::test_support::count_a_line_laid_out();
         let config = self.doc.common.config.get_untracked();
 
         self.apply_colorization(edid, style, line, &default, attrs_list);
 
         let phantom_text = self.doc.phantom_text(edid, style, line);
+        // A style that changes how wide a letter is, such as bold, has to be in the key of a line
+        // in diff_counts.rs too, and in the widest letter there: a diff keeps the number of a
+        // line's rows over a change of styles.
         for line_style in self.doc.line_style(line).iter() {
             if let Some(fg_color) = line_style.style.fg_color.as_ref() {
                 if let Some(fg_color) = config.style_color(fg_color) {
@@ -2608,58 +3050,58 @@ impl Styling for DocStyling {
             });
         layout_line.extra_style.extend(phantom_styles);
 
-        let (start_offset, end_offset) = doc.buffer.with_untracked(|buffer| {
-            (buffer.offset_of_line(line), buffer.offset_of_line(line + 1))
+        let origin = doc.origin_of(line);
+        let (doc, line) = match &origin {
+            Some((doc, line)) => (doc, *line),
+            None => (doc, line),
+        };
+        let on_line: Vec<_> = doc.buffer.with_untracked(|buffer| {
+            let offsets = offsets_of_line(buffer, line);
+            let of_line = |diagnostic: &EditorDiagnostic| {
+                let (start, end) = diagnostic.range?;
+                let (start, end) = underlined(buffer, line, start, end);
+                let col = |offset: usize| offset.saturating_sub(offsets.start);
+                Some((col(start), col(end), diagnostic.diagnostic.severity))
+            };
+            doc.diagnostics.diagnostics.with_untracked(|all| {
+                all.on_line(&offsets).filter_map(of_line).collect()
+            })
         });
 
         let mut max_severity: Option<DiagnosticSeverity> = None;
-        doc.diagnostics.diagnostics_span.with_untracked(|diags| {
-            diags
-                .iter_chunks(start_offset..end_offset)
-                .for_each(|(iv, diag)| {
-                    let start = iv.start();
-                    let end = iv.end();
+        for (start, end, severity) in on_line {
+            if severity < Some(DiagnosticSeverity::HINT) {
+                let start = phantom_text.col_after(start, true);
+                let end = phantom_text.col_after(end, false);
 
-                    if start <= end_offset
-                        && end >= start_offset
-                        && diag.severity < Some(DiagnosticSeverity::HINT)
-                    {
-                        let start = start.saturating_sub(start_offset);
-                        let end = end - start_offset;
-                        let start = phantom_text.col_after(start, true);
-                        let end = phantom_text.col_after(end, false);
-
-                        match (diag.severity, max_severity) {
-                            (Some(severity), Some(max)) => {
-                                if severity < max {
-                                    max_severity = Some(severity);
-                                }
-                            }
-                            (Some(severity), None) => {
-                                max_severity = Some(severity);
-                            }
-                            _ => {}
+                match (severity, max_severity) {
+                    (Some(severity), Some(max)) => {
+                        if severity < max {
+                            max_severity = Some(severity);
                         }
-
-                        let color_name = match diag.severity {
-                            Some(DiagnosticSeverity::ERROR) => {
-                                LapceColor::LAPCE_ERROR
-                            }
-                            _ => LapceColor::LAPCE_WARN,
-                        };
-                        let color = config.color(color_name);
-                        let styles = extra_styles_for_range(
-                            layout,
-                            start,
-                            end,
-                            None,
-                            None,
-                            Some(color),
-                        );
-                        layout_line.extra_style.extend(styles);
                     }
-                });
-        });
+                    (Some(severity), None) => {
+                        max_severity = Some(severity);
+                    }
+                    _ => {}
+                }
+
+                let color_name = match severity {
+                    Some(DiagnosticSeverity::ERROR) => LapceColor::LAPCE_ERROR,
+                    _ => LapceColor::LAPCE_WARN,
+                };
+                let color = config.color(color_name);
+                let styles = extra_styles_for_range(
+                    layout,
+                    start,
+                    end,
+                    None,
+                    None,
+                    Some(color),
+                );
+                layout_line.extra_style.extend(styles);
+            }
+        }
 
         // Add the styling for the diagnostic severity, if applicable
         if let Some(max_severity) = max_severity {
@@ -2700,7 +3142,7 @@ impl Styling for DocStyling {
         };
 
         // If the find is active, then we don't want to paint the caret
-        !e_data.find_focus.get_untracked()
+        !e_data.find_focus.get_untracked() && !e_data.has_a_block_caret()
     }
 }
 
@@ -2710,6 +3152,15 @@ impl std::fmt::Debug for Doc {
     }
 }
 
+/// How many bytes to each side of the caret are searched for its brackets where there is no parse.
+const BRACKETS_WITHIN: usize = 100_000;
+
+/// Whether the offsets in the tree are those of the text at `rev`. After an edit they are of an
+/// older one until the parse is done.
+fn has_tree_of(syntax: &Syntax, rev: u64) -> bool {
+    syntax.layers.is_some() && !syntax.text.is_empty() && syntax.rev == rev
+}
+
 /// Get the previous unmatched character `c` from the `offset` using `syntax` if applicable
 fn syntax_prev_unmatched(
     buffer: &Buffer,
@@ -2717,7 +3168,7 @@ fn syntax_prev_unmatched(
     c: char,
     offset: usize,
 ) -> Option<usize> {
-    if syntax.layers.is_some() {
+    if has_tree_of(syntax, buffer.rev()) {
         syntax.find_tag(offset, true, &CharBuffer::new(c))
     } else {
         WordCursor::new(buffer.text(), offset).previous_unmatched(c)
@@ -2726,7 +3177,7 @@ fn syntax_prev_unmatched(
 
 fn should_blink(
     focus: RwSignal<Focus>,
-    keyboard_focus: RwSignal<Option<ViewId>>,
+    keyboard_focus: RwSignal<Option<FocusedField>>,
 ) -> impl Fn() -> bool {
     move || {
         let Some(focus) = focus.try_get_untracked() else {
@@ -2743,7 +3194,7 @@ fn should_blink(
             return true;
         }
 
-        if keyboard_focus.get_untracked().is_some() {
+        if keyboard_focus.with_untracked(|field| field.is_some()) {
             return true;
         }
         false
@@ -2789,24 +3240,27 @@ fn extra_styles_for_range(
     styles.into_iter()
 }
 
-fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
-    let move_selection = |selection: &mut Selection| {
-        let Some(last) = selection.last_inserted().cloned() else {
-            return;
-        };
-        let others = selection.regions().iter().filter(|region| **region != last);
-        let mut moved = Selection::new();
-        // The region added last is the main one.
-        for region in others.chain([&last]) {
-            moved.add_region(SelRegion::new(
-                new_offset(region.start),
-                new_offset(region.end),
-                region.affinity,
-                region.horiz.clone(),
-            ));
-        }
-        *selection = moved;
+fn move_selection(selection: &mut Selection, new_offset: impl Fn(usize) -> usize) {
+    let Some(last) = selection.last_inserted().cloned() else {
+        return;
     };
+    let others = selection.regions().iter().filter(|region| **region != last);
+    let mut moved = Selection::new();
+    // The region added last is the main one.
+    for region in others.chain([&last]) {
+        moved.add_region(SelRegion::new(
+            new_offset(region.start),
+            new_offset(region.end),
+            region.affinity,
+            region.horiz.clone(),
+        ));
+    }
+    *selection = moved;
+}
+
+fn move_cursor(cursor: &mut Cursor, new_offset: impl Fn(usize) -> usize) {
+    let move_selection =
+        |selection: &mut Selection| move_selection(selection, &new_offset);
     match &mut cursor.mode {
         CursorMode::Normal { offset, .. } => *offset = new_offset(*offset),
         CursorMode::Visual { start, end, .. } => {
@@ -2826,60 +3280,109 @@ pub fn hold_within(cursor: &mut Cursor, text: &Rope) {
     move_cursor(cursor, |offset| offset_within(text, offset));
 }
 
-/// `offset`, or the end of `text` past it, at the start of a character.
+/// `offset`, or the end of `text` past it, at the start of a character. A `\r\n` counts as one.
 pub fn offset_within(text: &Rope, offset: usize) -> usize {
-    text.at_or_prev_codepoint_boundary(offset.min(text.len()))
-        .unwrap_or(0)
+    let offset = text
+        .at_or_prev_codepoint_boundary(offset.min(text.len()))
+        .unwrap_or(0);
+    let is_in_break = offset > 0
+        && offset < text.len()
+        && text.byte_at(offset - 1) == b'\r'
+        && text.byte_at(offset) == b'\n';
+    offset - usize::from(is_in_break)
 }
 
-/// What a text that was swapped whole has in common with the one before it: its start and end.
-struct KeptEnds {
-    start: usize,
-    end: usize,
-    before_len: usize,
-    after: Rope,
+/// Whether `delta` leaves nothing of the text before it.
+pub fn replaces_all(delta: &RopeDelta) -> bool {
+    !delta
+        .els
+        .iter()
+        .any(|el| matches!(el, DeltaElement::Copy(..)))
 }
 
-impl KeptEnds {
-    fn new(before: &Rope, after: Rope) -> Self {
-        let (old, new) = (String::from(before), String::from(&after));
-        let mut start = old
-            .bytes()
-            .zip(new.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !old.is_char_boundary(start) {
-            start -= 1;
-        }
-        let mut end = old[start..]
-            .bytes()
-            .rev()
-            .zip(new[start..].bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !old.is_char_boundary(old.len() - end) {
-            end -= 1;
-        }
-        KeptEnds {
-            start,
-            end,
-            before_len: before.len(),
-            after,
-        }
-    }
+/// An edit as all that stands in the text goes along with it.
+struct Change<'a> {
+    before: &'a Rope,
+    delta: Cow<'a, RopeDelta>,
+    old_text: &'a Rope,
+    /// The new text, if the delta is from a comparison of the two: nobody has typed just that.
+    compared: Option<Rope>,
+    /// Where the old text's end was replaced, and how far what stood there can go.
+    end: Option<(usize, usize)>,
+}
 
-    /// Where the text at `offset` is now. An offset between the ends stays as it is, or goes to
-    /// the new end of what is between them.
-    fn new_offset(&self, offset: usize) -> usize {
-        let from_end = self.before_len.saturating_sub(offset);
-        if offset <= self.start {
-            offset
-        } else if from_end <= self.end {
-            self.after.len() - from_end
+impl<'a> Change<'a> {
+    fn new(
+        (before, delta, inval): &'a (Rope, RopeDelta, InvalLines),
+        is_reload: bool,
+    ) -> Self {
+        let is_swap = replaces_all(delta);
+        let delta = if is_swap {
+            Cow::Owned(line_delta(before, &delta.apply(before)))
         } else {
-            offset_within(&self.after, offset.min(self.after.len() - self.end))
+            Cow::Borrowed(delta)
+        };
+        let compared = (is_reload || is_swap).then(|| delta.apply(before));
+        let end = compared
+            .as_ref()
+            .and_then(|after| replaced_end(before, &delta, after));
+        Self {
+            before,
+            delta,
+            old_text: &inval.old_text,
+            compared,
+            end,
         }
     }
+
+    fn of_edits(deltas: &'a [(Rope, RopeDelta, InvalLines)]) -> Vec<Self> {
+        deltas.iter().map(|delta| Self::new(delta, false)).collect()
+    }
+
+    /// Where the text at `offset` is now. `after`: whether an offset where text is put in goes
+    /// behind it.
+    fn new_offset(&self, offset: usize, after: bool) -> usize {
+        let to = Transformer::new(&self.delta).transform(offset, after);
+        let to = match self.end {
+            Some((from, furthest)) if offset >= from => to.min(furthest),
+            _ => to,
+        };
+        match &self.compared {
+            Some(text) => offset_within(text, to),
+            None => to,
+        }
+    }
+}
+
+/// If `delta` puts text in at the end of `before`, where that begins in `before`, and the end of
+/// the line it begins on in the new text. What stood on a last line without a break stays with the
+/// first of the lines there now, and does not go to the last.
+fn replaced_end(
+    before: &Rope,
+    delta: &RopeDelta,
+    after: &Rope,
+) -> Option<(usize, usize)> {
+    if !matches!(delta.els.last(), Some(DeltaElement::Insert(_))) {
+        return None;
+    }
+    if before.is_empty() {
+        return Some((0, 0));
+    }
+    if before.line_content(before.last_line()).is_empty() {
+        return None;
+    }
+    let (mut from, mut to) = (0, 0);
+    let mut len = 0;
+    for el in &delta.els {
+        match el {
+            DeltaElement::Copy(start, end) => {
+                len += end - start;
+                (from, to) = (*end, len);
+            }
+            DeltaElement::Insert(text) => len += text.len(),
+        }
+    }
+    Some((from, after.line_end_offset(after.line_of_offset(to), true)))
 }
 
 #[cfg(test)]
@@ -2892,14 +3395,15 @@ mod tests {
         },
     };
 
+    use floem_rope::{Rope, RopeDelta};
     use lapce_core::{
+        buffer::InvalLines,
         cursor::{Cursor, CursorAffinity, CursorMode},
         mode::VisualMode,
         selection::Selection,
     };
-    use lapce_xi_rope::Rope;
 
-    use super::{KeptEnds, extra_styles_for_range, move_cursor};
+    use super::{Change, extra_styles_for_range, move_cursor, offset_within};
 
     // DejaVu Sans Mono: 2048 units per em, ascent 1901 and descent 483. At 20 px the
     // glyphs reach 18.56 above the baseline and 4.72 below it; a 30 px line adds 3.36
@@ -2938,36 +3442,53 @@ mod tests {
         );
     }
 
-    /// Where offsets of `before` are in `after`, another program's version of it.
+    /// Where offsets of `before` go when `after` takes its place whole.
     fn moved(before: &str, after: &str, offsets: &[usize]) -> Vec<usize> {
-        let kept = KeptEnds::new(&Rope::from(before), Rope::from(after));
-        offsets
-            .iter()
-            .map(|&offset| kept.new_offset(offset))
-            .collect()
+        let before = Rope::from(before);
+        let swap =
+            RopeDelta::simple_edit(0..before.len(), after.into(), before.len());
+        let inval = InvalLines {
+            start_line: 0,
+            inval_count: 0,
+            new_count: 0,
+            old_text: before.clone(),
+        };
+        let edit = (before, swap, inval);
+        let change = Change::new(&edit, false);
+        assert_eq!(String::from(change.delta.apply(&edit.0)), after);
+        let place = |&offset| change.new_offset(offset, true);
+        offsets.iter().map(place).collect()
     }
 
     #[test]
-    fn texts_that_part_within_a_character_are_cut_beside_it() {
-        // Both characters start with the same byte.
-        assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 1, 3, 4]);
-        // And these two end with the same byte.
-        assert_eq!(moved("axx\u{e9}b", "a\u{129}b", &[3, 5]), [3, 3]);
-    }
-
-    #[test]
-    fn an_offset_right_behind_changed_text_stays_right_behind_it() {
+    fn a_swapped_text_keeps_what_stands_on_its_lines() {
+        assert_eq!(moved("a\u{e9}b", "a\u{e8}b", &[0, 1, 3, 4]), [0, 3, 3, 4]);
         assert_eq!(moved("abc def", "wxyz def", &[3, 7]), [4, 8]);
+        let before = "a\nb\n}\nheld line\n}\nc\n";
+        let held = before.find("held").unwrap();
+        let after = "new\na\nb\n}\nnew\nheld line\n}\nC\n";
+        let now = after.find("held").unwrap();
+        assert_eq!(moved(before, after, &[held, held + 5]), [now, now + 5]);
     }
 
     #[test]
-    fn an_offset_in_changed_text_goes_to_its_new_end_at_most() {
-        assert_eq!(moved("one three two", "one x two", &[8, 13]), [5, 9]);
+    fn nothing_goes_between_the_two_letters_of_a_break() {
+        let (unix, windows) = ("one\ntwo\n", "one\r\ntwo\r\n");
+        assert_eq!(moved(unix, windows, &[3, 4, 7, 8]), [3, 5, 8, 10]);
+        assert_eq!(moved(windows, unix, &[3, 5, 8, 10]), [3, 4, 7, 8]);
+        assert_eq!(offset_within(&windows.into(), 4), 3);
     }
 
     #[test]
-    fn a_repeated_text_made_shorter_keeps_offsets_in_order() {
-        assert_eq!(moved("aaaa", "aa", &[0, 1, 2, 3, 4]), [0, 1, 2, 2, 2]);
+    fn what_stands_on_a_last_line_without_a_break_stays_on_its_line() {
+        // Select All and a letter, then the undo of it.
+        assert_eq!(moved("q", "alpha\nbeta\n", &[0, 1]), [5, 5]);
+        assert_eq!(moved("a\nlast", "a\nother\nc\nd", &[1, 4, 6]), [1, 7, 7]);
+        assert_eq!(moved("a\nlast", "a\nlast\nc\nd", &[2, 6]), [2, 6]);
+        assert_eq!(moved("a\nlast", "a\nnew\nlast", &[2, 6]), [6, 10]);
+        // Select All and Delete, then the undo of it.
+        assert_eq!(moved("", "alpha\nbeta", &[0]), [0]);
+        assert_eq!(moved("alpha\nbeta", "", &[0, 7]), [0, 0]);
     }
 
     #[test]

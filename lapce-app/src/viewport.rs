@@ -1,10 +1,9 @@
 use std::rc::Rc;
 
 use floem::{
-    context::LayoutChangedListener,
     kurbo::{Rect, Size, Vec2},
     reactive::{RwSignal, SignalGet, SignalUpdate},
-    views::{Decorators, Scroll, scroll::ScrollChangedListener},
+    views::{Decorators, Scroll, scroll::ScrollChanged},
 };
 
 pub trait OnViewport {
@@ -19,7 +18,7 @@ impl OnViewport for Scroll {
         let offset = RwSignal::new(Vec2::ZERO);
         let action = Rc::new(action);
         let on_layout = action.clone();
-        self.on_event_stop(LayoutChangedListener, move |_, e| {
+        self.on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let new_size = e.new_box.size();
             if size.get_untracked() != new_size {
                 size.set(new_size);
@@ -29,7 +28,7 @@ impl OnViewport for Scroll {
                 ));
             }
         })
-        .on_event_cont(ScrollChangedListener, move |_, e| {
+        .on_event_cont(ScrollChanged::listener(), move |_, e| {
             if offset.get_untracked() != e.offset {
                 offset.set(e.offset);
                 action(Rect::from_origin_size(

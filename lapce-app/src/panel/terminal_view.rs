@@ -1,9 +1,7 @@
-use floem::context::LayoutChangedListener;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use floem::{
     ParentView, View, ViewId,
-    action::show_context_menu,
     event::{EventPropagation, listener},
     kurbo::Size,
     menu::Menu,
@@ -13,6 +11,7 @@ use floem::{
         Decorators, Empty, Label, Stack, Svg, Tab,
         scroll::{Scroll, VerticalScrollAsHorizontal},
     },
+    window::Window,
 };
 use lapce_rpc::terminal::TermId;
 
@@ -24,7 +23,6 @@ use crate::{
     debug::RunDebugMode,
     keyed_stack::keyed_stack,
     listener::Listener,
-    main_split::dispose_after_update,
     terminal::{
         panel::TerminalPanelData, tab::TerminalTabData, view::terminal_view,
     },
@@ -43,7 +41,7 @@ pub fn terminal_panel(window_tab_data: Rc<WindowTabData>) -> impl View {
                 focus.set(Focus::Panel(PanelKind::Terminal));
             }
         })
-        .style(|s| s.absolute().size_pct(100.0, 100.0).flex_col())
+        .style(|s| s.absolute().size_full().flex_col())
         .debug_name("Terminal Panel")
 }
 
@@ -58,6 +56,12 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
     let icon_width = RwSignal::new(0.0);
     let scroll_size = RwSignal::new(Size::ZERO);
     let workbench_command = window_tab_data.common.workbench_command;
+    // The buttons move as they add and close tabs, so the second of two quick clicks on one can be
+    // beside it. Such a pair is no double click on the header.
+    let on_button = Rc::new(Cell::new(false));
+    let began_on_button = Rc::new(Cell::new(false));
+    let on_close = on_button.clone();
+    let on_add = on_button.clone();
 
     Stack::new()
         .children((
@@ -73,6 +77,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 },
                 |(_, tab)| tab.terminal_tab_id,
                 move |(index, tab)| {
+                    let on_close = on_close.clone();
                     let terminal = terminal.clone();
                     let local_terminal = terminal.clone();
                     let terminal_tab_id = tab.terminal_tab_id;
@@ -170,6 +175,10 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                                                 || "Close",
                                                 config,
                                             )
+                                            .on_event_cont(
+                                                listener::PointerDown,
+                                                move |_, _| on_close.set(true),
+                                            )
                                             .style(|s| s.margin_horiz(6.0)),
                                             Empty::new().style(move |s| {
                                                 s.absolute()
@@ -200,7 +209,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                             Stack::new()
                                 .children({
                                     Label::new(|| "".to_string()).style(move |s| {
-                                        s.size_pct(100.0, 100.0)
+                                        s.size_full()
                                 .border_bottom(if active_index() == index.get() {
                                     2.0
                                 } else {
@@ -220,7 +229,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                                 .style(|s| {
                                     s.absolute()
                                         .padding_horiz(3.0)
-                                        .size_pct(100.0, 100.0)
+                                        .size_full()
                                         .pointer_events_none()
                                 }),
                         ))
@@ -237,7 +246,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                         })
                 },
             ))
-            .on_event_stop(LayoutChangedListener, move |_, e| {
+            .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                 let rect = e.new_box;
                 if rect.size() != scroll_size.get_untracked() {
                     scroll_size.set(rect.size());
@@ -267,7 +276,8 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                     || "New Terminal",
                     config,
                 ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_cont(listener::PointerDown, move |_, _| on_add.set(true))
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     let width = rect.size().width;
                     if icon_width.get_untracked() != width {
@@ -276,7 +286,7 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 })
                 .style(|s| s.padding_horiz(10)),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let size = rect.size();
             if header_width.get_untracked() != size.width {
@@ -286,15 +296,26 @@ fn terminal_tab_header(window_tab_data: Rc<WindowTabData>) -> impl View {
                 header_height.set(size.height);
             }
         })
+        .on_event_cont(listener::PointerDown, {
+            let began_on_button = began_on_button.clone();
+            move |_, event| {
+                let on_button = on_button.take();
+                if event.state.count <= 1 || on_button {
+                    began_on_button.set(on_button);
+                }
+            }
+        })
         .on_event(listener::DoubleClick, move |_, _| {
-            window_tab_data
-                .panel
-                .toggle_maximize(&crate::panel::kind::PanelKind::Terminal);
+            if !began_on_button.get() {
+                window_tab_data
+                    .panel
+                    .toggle_maximize(&crate::panel::kind::PanelKind::Terminal);
+            }
             EventPropagation::Stop
         })
         .style(move |s| {
             let config = config.get();
-            s.width_pct(100.0)
+            s.width_full()
                 .items_center()
                 .border_bottom(1.0)
                 .border_color(config.color(LapceColor::LAPCE_BORDER))
@@ -310,7 +331,6 @@ fn terminal_tab_split(
     let internal_command = terminal_panel_data.common.internal_command;
     let workspace = terminal_panel_data.workspace.clone();
     let active = terminal_tab_data.active;
-    let terminal_tab_scope = terminal_tab_data.scope;
     keyed_stack(
         move || {
             let terminals = terminal_tab_data.terminals.get();
@@ -324,7 +344,6 @@ fn terminal_tab_split(
         |(_, terminal)| terminal.term_id,
         move |(index, terminal)| {
             let terminal_panel_data = terminal_panel_data.clone();
-            let terminal_scope = terminal.scope;
             Stack::new()
                 .children({
                     let terminal_view = terminal_view(
@@ -334,6 +353,8 @@ fn terminal_tab_split(
                         terminal.run_debug.read_only(),
                         terminal_panel_data,
                         terminal.launch_error,
+                        terminal.composed,
+                        terminal.input_method_area.clone(),
                         internal_command,
                         workspace.clone(),
                     );
@@ -355,17 +376,12 @@ fn terminal_tab_split(
                             }
                         })
                         .on_event_stop(listener::PointerWheel, move |_, event| {
-                            terminal
-                                .clone()
-                                .wheel_scroll(crate::pointer::wheel_delta(event).y);
+                            terminal.wheel_scroll(event);
                         })
-                        .on_cleanup(move || {
-                            dispose_after_update(terminal_scope);
-                        })
-                        .style(|s| s.size_pct(100.0, 100.0))
+                        .style(|s| s.size_full())
                 })
                 .style(move |s| {
-                    s.size_pct(100.0, 100.0).padding_horiz(10.0).apply_if(
+                    s.size_full().padding_horiz(10.0).apply_if(
                         index.get() > 0,
                         |s| {
                             s.border_left(1.0).border_color(
@@ -376,10 +392,7 @@ fn terminal_tab_split(
                 })
         },
     )
-    .on_cleanup(move || {
-        dispose_after_update(terminal_tab_scope);
-    })
-    .style(|s| s.size_pct(100.0, 100.0))
+    .style(|s| s.size_full())
 }
 
 fn terminal_tab_content(window_tab_data: Rc<WindowTabData>) -> impl View {
@@ -392,7 +405,7 @@ fn terminal_tab_content(window_tab_data: Rc<WindowTabData>) -> impl View {
             terminal_tab_split(terminal.clone(), tab, tab_index.get_untracked())
         },
     )
-    .style(|s| s.size_pct(100.0, 100.0))
+    .style(|s| s.size_full())
 }
 
 fn tab_secondary_click(
@@ -423,5 +436,5 @@ fn tab_secondary_click(
                 });
             })
         });
-    show_context_menu(menu, None);
+    Window::current().show_context_menu(menu, None);
 }

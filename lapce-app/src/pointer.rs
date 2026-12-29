@@ -1,16 +1,24 @@
+use std::{cell::Cell, rc::Rc};
+
 use floem::{
-    event::{EventCx, PointerScrollEventExt},
-    kurbo::{Size, Vec2},
-    ui_events::pointer::{PointerButtonEvent, PointerScrollEvent, PointerState},
+    View,
+    event::{EventCallbackConfig, EventCx, EventPropagation, Phases, listener},
+    kurbo::Vec2,
+    reactive::SignalGet,
+    ui_events::pointer::{PointerButtonEvent, PointerState},
+    views::{Decorators, editor::Editor},
 };
 
-/// Pixels scrolled per wheel line.
-const WHEEL_LINE: f64 = 60.0;
+use crate::editor::EditorData;
 
-/// How far a wheel event scrolls content, in logical pixels: positive moves
-/// the content's view down and right.
-pub fn wheel_delta(event: &PointerScrollEvent) -> Vec2 {
-    -event.resolve_to_points(Some(Size::new(WHEEL_LINE, WHEEL_LINE)), None)
+/// Gives the wheel to the scroll view of `editor`'s text, as if the pointer were
+/// over the text.
+pub fn wheel_to_text(cx: &mut EventCx, editor: &Editor) -> EventPropagation {
+    let text = editor.editor_view_id.get_untracked();
+    match text.and_then(|text| text.parent()) {
+        Some(scroll) => cx.pass_to(scroll),
+        None => EventPropagation::Continue,
+    }
 }
 
 /// Moves the pointer's position by `offset` logical pixels.
@@ -27,16 +35,55 @@ pub fn capture_pointer(cx: &mut EventCx, event: &PointerButtonEvent) {
     }
 }
 
+/// Gives the later presses of a click to the text in `view` that had the first one, where that one
+/// closed a comment and has brought something else under the pointer.
+pub fn goes_on_with_clicks(
+    view: impl View + 'static,
+    active_editor: impl SignalGet<Option<EditorData>> + 'static,
+) -> impl View {
+    let before_all = EventCallbackConfig {
+        phases: Phases::CAPTURE,
+    };
+    // The clicks still to come of a press that was given to the text.
+    let of_text = Rc::new(Cell::new(0));
+    let is_of_text = {
+        let of_text = of_text.clone();
+        move || match of_text.get() {
+            0 => EventPropagation::Continue,
+            left => {
+                of_text.set(left - 1);
+                EventPropagation::Stop
+            }
+        }
+    };
+    let is_double_of_text = is_of_text.clone();
+    view.on_event_with_config(listener::PointerDown, before_all, move |cx, press| {
+        of_text.set(0);
+        let Some(editor) = active_editor.get_untracked() else {
+            return EventPropagation::Continue;
+        };
+        let text = editor.editor.editor_view_id.get_untracked();
+        let hit = cx.hit_path.as_ref().and_then(|path| path.last());
+        let is_on_it = hit.is_some_and(|hit| Some(hit.owning_id()) == text);
+        if is_on_it || !editor.go_on_with_click(press) {
+            return EventPropagation::Continue;
+        }
+        // The second press of three is a double click too.
+        of_text.set(if press.state.count == 2 { 2 } else { 1 });
+        // A press that is stopped still moves the focus to what is under it.
+        cx.prevent_default();
+        EventPropagation::Stop
+    })
+    .on_event_with_config(listener::Click, before_all, move |_, _| is_of_text())
+    .on_event_with_config(listener::DoubleClick, before_all, move |_, _| {
+        is_double_of_text()
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{offset_state, wheel_delta};
-    use floem::{
-        kurbo::Vec2,
-        ui_events::{
-            ScrollDelta,
-            pointer::{PointerInfo, PointerScrollEvent, PointerState, PointerType},
-        },
-    };
+    use super::offset_state;
+    use floem::{kurbo::Vec2, ui_events::pointer::PointerState};
 
     /// A pointer state at physical `(x, y)`.
     fn state_at(x: f64, y: f64, scale_factor: f64) -> PointerState {
@@ -47,38 +94,6 @@ mod tests {
         state.position.x = x;
         state.position.y = y;
         state
-    }
-
-    fn scroll(delta: ScrollDelta, scale_factor: f64) -> PointerScrollEvent {
-        PointerScrollEvent {
-            pointer: PointerInfo {
-                pointer_id: None,
-                persistent_device_id: None,
-                pointer_type: PointerType::Mouse,
-            },
-            delta,
-            state: PointerState {
-                scale_factor,
-                ..Default::default()
-            },
-        }
-    }
-
-    /// The conversion Lapce had on its earlier floem: lines scaled by 60, pixels
-    /// made logical, both negated.
-    #[test]
-    fn wheel_delta_matches_the_earlier_conversion() {
-        assert_eq!(
-            wheel_delta(&scroll(ScrollDelta::LineDelta(1.0, -2.0), 2.0)),
-            Vec2::new(-60.0, 120.0)
-        );
-        assert_eq!(
-            wheel_delta(&scroll(
-                ScrollDelta::PixelDelta(state_at(30.0, -10.0, 2.0).position),
-                2.0
-            )),
-            Vec2::new(-15.0, 5.0)
-        );
     }
 
     #[test]

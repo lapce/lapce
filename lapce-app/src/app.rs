@@ -1,5 +1,4 @@
 use crate::viewport::OnViewport;
-use floem::context::{LayoutChangedListener, VisualChangedListener};
 use floem::style::CustomStylable;
 use floem::ui_events::pointer::PointerButton;
 #[cfg(target_os = "windows")]
@@ -8,7 +7,7 @@ use std::{
     cell::Cell,
     io::{BufReader, IsTerminal, Read, Write},
     ops::Range,
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::Stdio,
     rc::Rc,
     sync::{
@@ -24,20 +23,18 @@ use clap::Parser;
 use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
-    action::show_context_menu,
-    event::{EventPropagation, listener},
-    ext_event::create_ext_action,
-    menu::Menu,
+    event::{EventCallbackConfig, EventPropagation, ImeEvent, Phases, listener},
+    menu::{Menu, PredefinedMenuItem, Submenu},
     peniko::{
         Color,
         kurbo::{Point, Rect, Size},
     },
     prelude::SignalTrack,
+    reactive::ChannelSignal,
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
         SignalWith,
     },
-    receiver_signal::ChannelSignal,
     style::{
         AlignItems, CursorStyle, Display, FlexDirection, JustifyContent, Position,
         Style, Transition,
@@ -47,14 +44,14 @@ use floem::{
         style_helpers::{self, auto, fr},
     },
     text::{FontStyle, FontWeight, TextBoxEdge},
-    unit::LengthAuto,
+    unit::{LengthAuto, UnitExt},
     views::{
         Clip, Decorators, DragResizeWindowArea, DragWindowArea, Empty, Label,
         RichText, Stack, Svg, Tab, Tooltip, VirtualStack, VirtualVector,
         editor::{core::register::Clipboard, text::SystemClipboard},
         scroll::{PropagatePointerWheel, Scroll, VerticalScrollAsHorizontal},
     },
-    window::{ResizeDirection, WindowConfig, WindowId},
+    window::{ResizeDirection, Window, WindowConfig, WindowId},
 };
 use lapce_core::{
     command::{EditCommand, FocusCommand},
@@ -66,14 +63,16 @@ use lapce_rpc::{
     RpcMessage,
     core::{CoreMessage, CoreNotification},
     file::PathObject,
+    source_control::ReferenceKind,
 };
-use lsp_types::{CompletionItemKind, MessageType, ShowMessageParams};
+use lsp_types::{CompletionItemKind, MessageType};
 use notify::Watcher;
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::{filter::Targets, reload::Handle};
 
 use crate::{
     about, alert,
+    caret_note::CaretNoteView,
     code_action::CodeActionStatus,
     command::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand,
@@ -86,17 +85,19 @@ use crate::{
     db::LapceDb,
     debug::RunDebugMode,
     editor::{
-        diff::diff_show_more_section_view,
+        diff_tab::DiffTab,
         location::{EditorLocation, EditorPosition},
         view::editor_container_view,
     },
     editor_tab::{EditorTabChild, EditorTabData},
-    focus_target::{FocusTarget, focus_target_view, popup_focus_scope},
+    focus_target::{
+        FocusTarget, button_beside_field, focus_target_view, popup_focus_scope,
+    },
     focus_text::focus_text,
-    id::{EditorTabId, SplitId},
+    id::{EditorTabId, SplitId, WindowTabId},
     keyed_stack::keyed_stack,
     keymap::keymap_view,
-    keypress::keymap::KeyMap,
+    keypress::{KeyPressData, keymap::KeyMap},
     listener::Listener,
     main_split::{
         SplitContent, SplitData, SplitDirection, SplitMoveDirection, TabCloseKind,
@@ -107,16 +108,22 @@ use crate::{
         PaletteStatus,
         item::{PaletteItem, PaletteItemContent},
     },
-    panel::{position::PanelContainerPosition, view::panel_container_view},
+    panel::{
+        kind::PanelKind, position::PanelContainerPosition,
+        view::panel_container_view,
+    },
     plugin::{PluginData, plugin_info_view},
+    quit::Leaving,
+    review::all_comments::AllComments,
     settings::{settings_view, theme_color_settings_view},
     status::status,
     text_input::TextInputBuilder,
     title::{title, window_controls_view},
     tracing::*,
+    typing::Typing,
     update::ReleaseInfo,
     window::{TabsInfo, WindowData, WindowInfo},
-    window_tab::{Focus, WindowTabData},
+    window_tab::{Focus, WindowMessage, WindowTabData},
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
 
@@ -184,10 +191,16 @@ pub struct AppInfo {
 #[derive(Clone)]
 pub enum AppCommand {
     SaveApp,
-    NewWindow { folder: Option<PathBuf> },
+    NewWindow {
+        folder: Option<PathBuf>,
+    },
     CloseWindow(WindowId),
     WindowGotFocus(WindowId),
     WindowClosed(WindowId),
+    /// Quits Lapce, after a question if there is unsaved text.
+    Quit,
+    /// Quits Lapce as [`Quit`](Self::Quit) does, and starts the new version.
+    RestartToUpdate,
 }
 
 #[derive(Clone)]
@@ -199,11 +212,18 @@ pub struct AppData {
     pub app_terminated: RwSignal<bool>,
     /// The latest release information
     pub latest_release: RwSignal<Arc<Option<ReleaseInfo>>>,
+    /// Whether a new version is got ready, or what is unsaved is asked about for it.
+    pub is_updating: RwSignal<bool>,
     pub watcher: Arc<notify::RecommendedWatcher>,
     pub tracing_handle: Handle<Targets>,
     pub config: RwSignal<Arc<LapceConfig>>,
     /// Paths to extra plugins to load
     pub plugin_paths: Arc<Vec<PathBuf>>,
+    /// What Lapce was last asked to leave for.
+    pub leaving: Leaving,
+    pub typing: Typing,
+    /// The comments in Review.
+    pub comments: AllComments,
 }
 
 impl AppData {
@@ -227,7 +247,7 @@ impl AppData {
         None
     }
 
-    fn active_window(&self) -> Option<WindowData> {
+    pub(crate) fn active_window(&self) -> Option<WindowData> {
         let windows = self.windows.get_untracked();
         let active_window = self.active_window.get_untracked();
         windows
@@ -248,19 +268,27 @@ impl AppData {
     ) -> (AppData, floem::Application) {
         let scope = Scope::new();
         LapceDb::set_global(db.clone());
+        LapceDb::global().read_unsaved_tabs();
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
+        let windows = scope.create_rw_signal(im::HashMap::new());
         let app_data = AppData {
-            windows: scope.create_rw_signal(im::HashMap::new()),
+            windows,
             active_window: scope.create_rw_signal(WindowId::from_raw(0)),
             window_scale: scope.create_rw_signal(config.ui.scale()),
             app_terminated: scope.create_rw_signal(false),
             watcher: Arc::new(watcher),
             latest_release: scope.create_rw_signal(Arc::new(None)),
+            is_updating: scope.create_rw_signal(false),
             app_command: Listener::new_empty(scope),
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
+            leaving: Rc::default(),
+            typing: Typing::new(move || {
+                windows.get_untracked().values().any(WindowData::is_asked)
+            }),
+            comments: AllComments::new(db.comments_folder()),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -269,12 +297,35 @@ impl AppData {
                 app_data.run_app_command(command);
             });
         }
+        #[cfg(target_os = "macos")]
+        app_data.keep_app_menu();
+        let app = {
+            let app_data = app_data.clone();
+            app.on_open_files(move |paths| {
+                let paths = paths.into_iter().map(|path| {
+                    let path = as_on_the_disk(&path);
+                    let is_dir = path.is_dir();
+                    PathObject::from_path(path, is_dir)
+                });
+                let window = app_data.open_local_paths(paths.collect());
+                if let Some(window) = window {
+                    app_data.bring_forward(window);
+                    // macOS brings the app in front, and leaves the window in its other space.
+                    Window::from(window).focus();
+                }
+            })
+        };
         let app = {
             let app_data = app_data.clone();
             app.on_event(move |event| match event {
                 floem::AppEvent::WillTerminate => {
                     app_data.app_terminated.set(true);
-                    if let Err(err) = db.insert_app(app_data.clone()) {
+                    for window in app_data.windows.get_untracked().values() {
+                        window.close_comments();
+                    }
+                    app_data.comments.flush();
+                    if let Err(err) = LapceDb::global().insert_app(app_data.clone())
+                    {
                         tracing::error!("{:?}", err);
                     }
                 }
@@ -299,24 +350,29 @@ impl AppData {
     }
 
     pub fn new_window(&self, folder: Option<PathBuf>) {
-        let config = self
+        self.new_window_with(folder.into_iter().collect(), Vec::new());
+    }
+
+    /// Opens a window with a tab for each of `folders`, and `files` in that of the first one's
+    /// folder, or else in the first tab.
+    fn new_window_with(&self, folders: Vec<PathBuf>, files: Vec<PathObject>) {
+        let place = self
             .active_window()
             .map(|window| {
-                self.default_window_config()
-                    .size(window.common.size.get_untracked())
-                    .position(window.position.get_untracked() + (50.0, 50.0))
+                let pos = window.position.get_untracked() + (50.0, 50.0);
+                (window.common.size.get_untracked(), pos)
             })
             .or_else(|| {
-                let db = LapceDb::global();
-                db.get_window().ok().map(|info| {
-                    self.default_window_config()
-                        .size(info.size)
-                        .position(info.pos)
-                })
-            })
-            .unwrap_or_else(|| {
-                self.default_window_config().size(Size::new(800.0, 600.0))
+                let info = LapceDb::global().get_window().ok()?;
+                Some((info.size, info.pos))
             });
+        let config = self.default_window_config();
+        // The window is told of its place only once it is moved, so it gets this one to begin with.
+        let (config, size, pos) = match place {
+            Some((size, pos)) => (config.position(pos), size, pos),
+            None => (config, Size::new(800.0, 600.0), Point::ZERO),
+        };
+        let config = config.size(size);
         let config = if cfg!(target_os = "macos")
             || self.config.get_untracked().core.custom_titlebar
         {
@@ -324,29 +380,86 @@ impl AppData {
         } else {
             config
         };
-        let workspace = LapceWorkspace {
-            path: folder,
+        let of_folder = |path| LapceWorkspace {
+            path,
             ..Default::default()
         };
+        let holds = |folder: &PathBuf| files[0].path.starts_with(folder);
+        let active_tab = match files.is_empty() {
+            true => 0,
+            false => folders.iter().position(holds).unwrap_or(0),
+        };
+        let mut workspaces: Vec<_> =
+            folders.into_iter().map(Some).map(of_folder).collect();
+        if workspaces.is_empty() {
+            workspaces.push(of_folder(None));
+        }
         let app_data = self.clone();
-        floem::new_window(
-            move |window_id| {
+        Window::open(
+            move |window| {
                 app_data.app_view(
-                    window_id,
+                    window,
                     WindowInfo {
-                        size: Size::ZERO,
-                        pos: Point::ZERO,
+                        size,
+                        pos,
                         maximised: false,
                         tabs: TabsInfo {
-                            active_tab: 0,
-                            workspaces: vec![workspace],
+                            active_tab,
+                            workspaces,
                         },
                     },
-                    vec![],
+                    files,
                 )
             },
             Some(config),
         );
+    }
+
+    /// Opens files and folders of this machine: in the window in front, or in another one if
+    /// that shows a folder of another machine, which the files are not on, or in a new one.
+    /// Returns the window, unless it is new.
+    fn open_local_paths(&self, paths: Vec<PathObject>) -> Option<WindowId> {
+        let windows = self.windows.get_untracked();
+        let mut windows = self
+            .active_window()
+            .into_iter()
+            .chain(windows.values().cloned());
+        let local = windows.find_map(|window| {
+            let tab = window.active_window_tab()?;
+            let is_local = tab.workspace.kind.is_local();
+            is_local.then_some(window)
+        });
+        match local {
+            Some(window) => {
+                window.open_paths(&paths);
+                Some(window.window_id)
+            }
+            None => {
+                let (folders, files) =
+                    paths.into_iter().partition(|path: &PathObject| path.is_dir);
+                let folders: Vec<PathObject> = folders;
+                let folders = folders.into_iter().map(|folder| folder.path);
+                self.new_window_with(folders.collect(), files);
+                None
+            }
+        }
+    }
+
+    /// Opens what a second start of Lapce was given. Returns the window that comes forward for it,
+    /// unless it is new.
+    pub fn open_paths_of_another_start(
+        &self,
+        paths: Vec<PathObject>,
+    ) -> Option<WindowId> {
+        let window = match self.active_window() {
+            // It is started to get to the Lapce that runs.
+            Some(window) if paths.is_empty() => window.window_id,
+            _ => self.open_local_paths(paths)?,
+        };
+        self.bring_forward(window);
+        // The terminal that it was started from is in front.
+        Window::from(window).focus();
+        Some(window)
     }
 
     pub fn run_app_command(&self, cmd: AppCommand) {
@@ -358,11 +471,17 @@ impl AppData {
                 }
             }
             AppCommand::WindowClosed(window_id) => {
+                self.typing.compose(window_id, false);
                 if self.app_terminated.get_untracked() {
                     return;
                 }
                 let db = LapceDb::global();
-                if self.windows.with_untracked(|w| w.len()) == 1 {
+                let is_last = self.windows.with_untracked(|w| w.len()) == 1;
+                if let Some(window) = self.windows.get_untracked().get(&window_id) {
+                    window.close_comments();
+                }
+                if is_last {
+                    self.comments.flush();
                     if let Err(err) = db.insert_app(self.clone()) {
                         tracing::error!("{:?}", err);
                     }
@@ -372,6 +491,13 @@ impl AppData {
                     .try_update(|windows| windows.remove(&window_id))
                     .unwrap();
                 if let Some(window_data) = window_data {
+                    for (_, tab) in window_data.window_tabs.get_untracked() {
+                        db.put_back_unsaved_tabs(&tab);
+                        // The last window's are stored above, before Lapce can end.
+                        if !is_last && let Err(err) = db.save_window_tab(tab) {
+                            tracing::error!("{:?}", err);
+                        }
+                    }
                     window_data.shutdown_proxies();
                     dispose_after_update(window_data.scope);
                 }
@@ -380,7 +506,7 @@ impl AppData {
                 }
             }
             AppCommand::CloseWindow(window_id) => {
-                floem::close_window(window_id);
+                Window::from(window_id).close();
             }
             AppCommand::NewWindow { folder } => {
                 self.new_window(folder);
@@ -388,6 +514,8 @@ impl AppData {
             AppCommand::WindowGotFocus(window_id) => {
                 self.active_window.set(window_id);
             }
+            AppCommand::Quit => self.quit(),
+            AppCommand::RestartToUpdate => self.restart_to_update(),
         }
     }
 
@@ -461,8 +589,8 @@ impl AppData {
                 };
                 let app_data = self.clone();
                 let files = files.take().unwrap_or_default();
-                app = app.window(
-                    move |window_id| app_data.app_view(window_id, info, files),
+                app = app.open_window(
+                    move |window| app_data.app_view(window, info, files),
                     Some(config),
                 );
                 initial_windows += 1;
@@ -484,10 +612,8 @@ impl AppData {
                             config
                         };
                         let app_data = self.clone();
-                        app = app.window(
-                            move |window_id| {
-                                app_data.app_view(window_id, info, vec![])
-                            },
+                        app = app.open_window(
+                            move |window| app_data.app_view(window, info, vec![]),
                             Some(config),
                         );
                         initial_windows += 1;
@@ -525,13 +651,9 @@ impl AppData {
                 config
             };
             let app_data = self.clone();
-            app = app.window(
-                move |window_id| {
-                    app_data.app_view(
-                        window_id,
-                        info,
-                        files.take().unwrap_or_default(),
-                    )
+            app = app.open_window(
+                move |window| {
+                    app_data.app_view(window, info, files.take().unwrap_or_default())
                 },
                 Some(config),
             );
@@ -542,10 +664,11 @@ impl AppData {
 
     fn app_view(
         &self,
-        window_id: WindowId,
+        app_window: Window,
         info: WindowInfo,
         files: Vec<PathObject>,
     ) -> impl View + use<> {
+        let window_id = app_window.id().expect("a window that opens has an id");
         let app_view_id = RwSignal::new(floem::ViewId::new());
         let window_data = WindowData::new(
             window_id,
@@ -553,8 +676,11 @@ impl AppData {
             info,
             self.window_scale,
             self.latest_release.read_only(),
+            self.is_updating.read_only(),
+            self.typing.clone(),
             self.plugin_paths.clone(),
             self.app_command,
+            self.comments.clone(),
         );
 
         {
@@ -593,6 +719,7 @@ impl AppData {
         let config = window_data.config;
         // The KeyDown and PointerDown event handlers both need ownership of a WindowData object.
         let key_down_window_data = window_data.clone();
+        let capture_window_data = window_data.clone();
         let view = Stack::new()
             .children((
                 workspace_tab_header(window_data.clone()),
@@ -752,11 +879,67 @@ impl AppData {
         let pocket_before = Cell::new(false);
         let requested = Cell::new(None::<floem::ViewId>);
         let last_target = Cell::new(None::<floem::ViewId>);
-        let last_focused = Cell::new(None::<floem::ViewId>);
+        let last_focused = window_data.common.last_focused.clone();
         let complete_window_data = window_data.clone();
+        let ime_allowed = window_data.common.ime_allowed;
+
+        let (typing, composing) = (self.typing.clone(), self.typing.clone());
+        let capture = || EventCallbackConfig {
+            phases: Phases::CAPTURE,
+        };
 
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())
+            .on_event_with_config(
+                listener::KeyDown,
+                capture(),
+                move |cx, key_event| {
+                    typing.key();
+                    let tab = capture_window_data.active_window_tab();
+                    let taken = tab.is_some_and(|tab| {
+                        let holder =
+                            tab.common.focus_targets.holding_focus(|view| {
+                                cx.window_state.is_focus_within(view.element_id())
+                            });
+                        holder.is_some_and(|(target, _)| target.edits_itself())
+                            && tab.key_down_before_field(key_event)
+                    });
+                    if taken {
+                        cx.prevent_default();
+                        EventPropagation::Stop
+                    } else {
+                        EventPropagation::Continue
+                    }
+                },
+            )
+            .on_event_with_config(listener::ImePreedit, capture(), {
+                let typing = composing.clone();
+                move |_, event| {
+                    let composes = matches!(event, ImeEvent::Preedit { text, .. } if !text.is_empty());
+                    typing.compose(window_id, composes);
+                    EventPropagation::Continue
+                }
+            })
+            .on_event_with_config(listener::ImeCommit, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.compose(window_id, false);
+                    typing.key();
+                    EventPropagation::Continue
+                }
+            })
+            // Input methods go off and on as the focus moves, which ends a composition too.
+            .on_event_with_config(listener::ImeDisabled, capture(), {
+                let typing = composing.clone();
+                move |_, _| {
+                    typing.compose(window_id, false);
+                    EventPropagation::Continue
+                }
+            })
+            // A composition ends without a word as its window loses the keys.
+            .on_event_cont(listener::WindowLostFocus, move |_, _| {
+                composing.compose(window_id, false);
+            })
             .on_event_stop(listener::KeyDown, move |cx, key_event| {
                 // floem's default for a key (Tab and Alt+arrow focus moves, Enter and Space
                 // clicks) acts only where Lapce neither handles the key nor routes every key.
@@ -767,8 +950,7 @@ impl AppData {
                         tab.common
                             .focus_targets
                             .holding_focus(|view| {
-                                cx.window_state
-                                    .is_focus_within(view.get_element_id())
+                                cx.window_state.is_focus_within(view.element_id())
                             })
                             .map(|(target, _)| tab.takes_every_key(&target))
                     })
@@ -784,11 +966,38 @@ impl AppData {
                 let tab = complete_window_data.active_window_tab();
                 let holder = tab.as_ref().and_then(|tab| {
                     tab.common.focus_targets.holding_focus(|view| {
-                        window_state.is_focus_within(view.get_element_id())
+                        window_state.is_focus_within(view.element_id())
                     })
                 });
                 let focused = window_state.focused_view();
                 let moved = last_focused.replace(focused) != focused;
+                // A field that edits itself turns input methods on for itself, and off as it
+                // loses the focus.
+                let edits_itself = holder
+                    .as_ref()
+                    .is_some_and(|(target, _)| target.edits_itself());
+                // An input that Lapce does not route keys to, such as a name in the explorer.
+                let input = focused.is_some_and(|view| {
+                    tab.as_ref()
+                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
+                });
+                let has_text = tab
+                    .as_ref()
+                    .and_then(|tab| tab.focus_state_target())
+                    .is_some_and(|target| target.has_text());
+                if (input || !has_text) && ime_allowed.get_untracked() != input {
+                    ime_allowed.set(input);
+                    Window::current().set_ime_allowed(input);
+                }
+                if moved && !edits_itself {
+                    // An alert has no text, and Lapce's focus stays where it was under it.
+                    let in_an_alert = holder
+                        .as_ref()
+                        .is_some_and(|(target, _)| *target == FocusTarget::Alert);
+                    Window::current().set_ime_allowed(
+                        ime_allowed.get_untracked() && !in_an_alert,
+                    );
+                }
                 let written = focus_written.replace(false);
                 // A Lapce focus write earlier in this update wins over floem's move.
                 if moved
@@ -808,7 +1017,10 @@ impl AppData {
                     requested.set(None);
                 }
                 let previous = last_target.replace(Some(target));
-                if window_state.is_focus_within(target.get_element_id()) {
+                // The root holds every target, and is the one only for a focus in none of them.
+                let on_target = window_state.is_focus_within(target.element_id())
+                    && (target != view_id || holder.is_none());
+                if on_target {
                     requested.set(None);
                     pocket_before.set(false);
                     return;
@@ -816,22 +1028,43 @@ impl AppData {
                 // Still on the view Lapce sent keys to before, which may be in another window tab.
                 let on_previous = previous.is_some_and(|previous| {
                     previous != target
-                        && window_state.is_focus_within(previous.get_element_id())
+                        && window_state.is_focus_within(previous.element_id())
                 });
                 // A pocket: a view Lapce does not route keys to that took floem's focus itself, such
                 // as an input or a list shown in an overlay.
-                let input = focused.is_some_and(|view| {
-                    tab.as_ref()
-                        .is_some_and(|tab| tab.common.focus_targets.is_input(view))
-                });
                 let outside_targets =
                     focused != Some(view_id) && tab.is_some() && holder.is_none();
+                // A control beside a field of a panel, which Tab goes on to from there. A
+                // click gives the focus to a label too, which has no use for keys.
+                let beside_field = tab.as_ref().is_some_and(|tab| {
+                    let search = FocusTarget::Editor(tab.global_search.editor.id());
+                    let panel = FocusTarget::Panel(PanelKind::Search);
+                    tab.focus_target().is_some_and(|target| {
+                        let is_in_search = || {
+                            holder.as_ref().is_some_and(|(held, _)| *held == panel)
+                        };
+                        target.edits_itself() || target == search && is_in_search()
+                    })
+                }) && holder
+                    .as_ref()
+                    .is_some_and(|(_, view)| focused != Some(*view))
+                    && focused.is_some_and(|view| {
+                        view.focus_nav_meta_for_element(view.element_id())
+                            .is_some_and(|meta| meta.keyboard_navigable)
+                    });
                 let nothing_focused = focused.is_none();
-                let pocket =
-                    !on_previous && !nothing_focused && (input || outside_targets);
+                let pocket = !on_previous
+                    && !nothing_focused
+                    && (input || outside_targets || beside_field);
                 let keep = pocket && !(changed && pocket_before.get());
                 pocket_before.set(keep);
-                if !keep && requested.get() != Some(target) {
+                // A hidden view takes no focus: it is asked again once it is shown.
+                let hidden =
+                    std::iter::successors(Some(target), floem::ViewId::parent)
+                        .any(|view| view.is_hidden());
+                if hidden {
+                    requested.set(None);
+                } else if !keep && requested.get() != Some(target) {
                     requested.set(Some(target));
                     target.request_focus();
                 }
@@ -867,18 +1100,17 @@ impl AppData {
                 app_command.send(AppCommand::WindowClosed(window_id));
             })
             .on_event_stop(listener::FileDragDrop, move |_, dropped| {
-                for path in dropped.paths.iter() {
+                for path in dropped.paths.iter().map(|path| as_on_the_disk(path)) {
                     if path.is_dir() {
-                        app_command.send(AppCommand::NewWindow {
-                            folder: Some(path.clone()),
-                        });
+                        app_command
+                            .send(AppCommand::NewWindow { folder: Some(path) });
                     } else if let Some(win_tab_data) =
                         window_data.active_window_tab()
                     {
                         win_tab_data.common.internal_command.send(
                             InternalCommand::GoToLocation {
                                 location: EditorLocation {
-                                    path: path.clone(),
+                                    path,
                                     position: None,
                                     scroll_offset: None,
                                     ignore_unconfirmed: false,
@@ -898,7 +1130,7 @@ fn editor_tab_header(
     window_tab_data: Rc<WindowTabData>,
     active_editor_tab: ReadSignal<Option<EditorTabId>>,
     editor_tab: RwSignal<EditorTabData>,
-    dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>>,
+    dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
     let plugin = window_tab_data.plugin.clone();
@@ -913,6 +1145,36 @@ fn editor_tab_header(
 
     let editor_tab_active =
         Memo::new(move |_| editor_tab.with(|editor_tab| editor_tab.active));
+    // Whether the strip was scrolled by hand to where its tab in front is not wholly in view.
+    let is_away = Rc::new(Cell::new(false));
+    let was_away = is_away.clone();
+    // The tab in front with its file, and the rectangle that the strip shows of it. A new tab has
+    // none before its layout, and until then this stays the one before.
+    let shown_tab = Memo::new(move |before: Option<&Option<(_, Rect)>>| {
+        let before = before.cloned().flatten();
+        // The group can have lost its tabs by now.
+        let shown = editor_tab.with(|editor_tab| {
+            let (_, rect, child) = editor_tab.children.get(editor_tab.active)?;
+            let rect = rect.get();
+            (!rect.is_zero_area()).then(|| (child.clone(), rect))
+        });
+        let Some((child, rect)) = shown else {
+            return before;
+        };
+        // A file that takes a preview's place keeps its editor and tab.
+        let editor = match &child {
+            EditorTabChild::Editor(id) => editors.editor(*id),
+            _ => None,
+        };
+        let file = editor.map(|editor| editor.doc().buffer_id);
+        let tab = (child, file);
+        let is_same = before.as_ref().is_some_and(|(before, _)| *before == tab);
+        if is_same && was_away.get() {
+            return before;
+        }
+        was_away.set(false);
+        Some((tab, rect))
+    });
     let items = move || {
         let editor_tab = editor_tab.get();
         for (i, (index, _, _)) in editor_tab.children.iter().enumerate() {
@@ -943,7 +1205,7 @@ fn editor_tab_header(
         let child_for_close = child.clone();
         let child_for_mouse_close = child.clone();
         let child_for_mouse_close_2 = child.clone();
-        let child_for_click = child.clone();
+        let child_for_drag = child.clone();
         let main_split = main_split.clone();
         let plugin = plugin.clone();
         let info = child.view_info(editors, diff_editors, plugin, config);
@@ -1030,24 +1292,27 @@ fn editor_tab_header(
                 hovered.set(false);
             });
 
+            // Without a row, one placed left of the one before it goes to the next row.
+            let in_tab_column = |s: Style, column| {
+                let only = |line| Line {
+                    start: style_helpers::line(line),
+                    end: style_helpers::span(1),
+                };
+                s.grid_column(only(column)).grid_row(only(1))
+            };
+
             Stack::new()
                 .children((
                     tab_icon.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(3),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 3)
                         })
                     }),
                     tab_content.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(2),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 2)
                         })
                         .apply_if(tab_close_button == TabCloseButton::Off, |s| {
                             s.padding_right(4.)
@@ -1056,10 +1321,7 @@ fn editor_tab_header(
                     tab_close_button.style(move |s| {
                         let tab_close_button = config.get().ui.tab_close_button;
                         s.apply_if(tab_close_button == TabCloseButton::Left, |s| {
-                            s.grid_column(Line {
-                                start: style_helpers::line(1),
-                                end: style_helpers::span(1),
-                            })
+                            in_tab_column(s, 1)
                         })
                         .apply_if(tab_close_button == TabCloseButton::Off, |s| {
                             s.hide()
@@ -1119,9 +1381,13 @@ fn editor_tab_header(
                             );
                             EventPropagation::Stop
                         } else {
-                            editor_tab.update(|editor_tab| {
-                                editor_tab.active = i.get_untracked();
-                            });
+                            // A tab's menu leaves the one in front.
+                            if pointer_event.button != Some(PointerButton::Secondary)
+                            {
+                                editor_tab.update(|editor_tab| {
+                                    editor_tab.active = i.get_untracked();
+                                });
+                            }
                             EventPropagation::Continue
                         }
                     })
@@ -1135,8 +1401,22 @@ fn editor_tab_header(
                             child_for_mouse_close_2.clone(),
                         );
                     })
-                    .on_event_stop(listener::DragStart, move |_, _| {
-                        dragging.set(Some((i, editor_tab_id)));
+                    .on_event_stop(listener::DragStart, {
+                        let child = child_for_drag.clone();
+                        move |_, _| {
+                            dragging.set(Some((child.clone(), editor_tab_id)))
+                        }
+                    })
+                    .on_cleanup(move || {
+                        // A view that goes while dragged gets no DragEnd.
+                        let dragged = dragging.with_untracked(|dragging| {
+                            dragging
+                                .as_ref()
+                                .is_some_and(|(child, _)| *child == child_for_drag)
+                        });
+                        if dragged {
+                            dragging.set(None);
+                        }
                     })
                     .on_event_stop(listener::DragEnd, move |_, _| {
                         dragging.set(None);
@@ -1144,10 +1424,13 @@ fn editor_tab_header(
                     .on_event_stop(listener::DragCancel, move |_, _| {
                         dragging.set(None);
                     })
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
-                        let rect = e.new_box;
-                        header_content_size.set(rect.size());
-                    })
+                    .on_event_stop(
+                        floem::event::listener::LayoutChanged,
+                        move |_, e| {
+                            let rect = e.new_box;
+                            header_content_size.set(rect.size());
+                        },
+                    )
                     .draggable()
                     .dragging_style(move |s| {
                         let config = config.get();
@@ -1214,7 +1497,7 @@ fn editor_tab_header(
                     })
                     .debug_name("Active Tab Indicator"),
             ))
-            .on_event_stop(LayoutChangedListener, move |_, e| {
+            .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                 let rect = e.new_box;
                 layout_rect.set(rect);
             })
@@ -1231,16 +1514,8 @@ fn editor_tab_header(
             })
             .debug_name("Tab and Active Indicator")
             .on_event_stop(listener::Click, move |_, _| {
-                // floem also sends Click after a middle press, which may already have closed this
-                // tab and moved the others' indexes.
                 editor_tab.update(|editor_tab| {
-                    if let Some(index) = editor_tab
-                        .children
-                        .iter()
-                        .position(|(_, _, child)| *child == child_for_click)
-                    {
-                        editor_tab.active = index;
-                    }
+                    editor_tab.active = i.get_untracked();
                 });
             })
             .semantics(move |node| {
@@ -1263,9 +1538,7 @@ fn editor_tab_header(
                 }
             })
             .on_event(listener::DragTargetDrop, move |cx, drag_event| {
-                if let Some((from_index, from_editor_tab_id)) =
-                    dragging.get_untracked()
-                {
+                if let Some((child, from_editor_tab_id)) = dragging.get_untracked() {
                     cx.prevent_default();
                     drag_over_left.set(None);
                     let left = drag_event.current_state.logical_point().x
@@ -1273,9 +1546,9 @@ fn editor_tab_header(
                     let index = i.get_untracked();
                     let new_index = if left { index } else { index + 1 };
                     main_split.move_editor_tab_child(
+                        &child,
                         from_editor_tab_id,
                         editor_tab_id,
-                        from_index.get_untracked(),
                         new_index,
                     );
                     EventPropagation::Stop
@@ -1348,10 +1621,13 @@ fn editor_tab_header(
                                 )
                                 .style(|s| s.margin_right(6.0)),
                             ))
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                size.set(rect.size());
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    size.set(rect.size());
+                                },
+                            )
                             .debug_name("Next/Previoius Tab Buttons")
                             .style(move |s| s.items_center()),
                     )
@@ -1361,28 +1637,29 @@ fn editor_tab_header(
                 .children(
                     Scroll::new({
                         keyed_stack(items, key, view_fn)
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                let size = rect.size();
-                                if content_size.get_untracked() != size {
-                                    content_size.set(size);
-                                }
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    let size = rect.size();
+                                    if content_size.get_untracked() != size {
+                                        content_size.set(size);
+                                    }
+                                },
+                            )
                             .debug_name("Horizontal Tab Stack")
                             .accessible_role(Role::TabList)
                             .style(|s| s.height_full().items_center())
                     })
                     .on_viewport(move |rect| {
+                        let shown = shown_tab.get_untracked();
+                        is_away.set(shown.is_some_and(|(_, shown)| {
+                            shown.x0 < rect.x0 || shown.x1 > rect.x1
+                        }));
                         scroll_offset.set(rect);
                     })
                     .ensure_visible(move || {
-                        let active = editor_tab_active.get();
-                        // The group can have lost its tabs by now.
-                        editor_tab
-                            .with_untracked(|editor_tab| {
-                                Some(editor_tab.children.get(active)?.1)
-                            })
-                            .map_or(Rect::ZERO, |rect| rect.get_untracked())
+                        shown_tab.get().map_or(Rect::ZERO, |(_, rect)| rect)
                     })
                     .custom_style(|s| s.hide_bars(true))
                     .style(|s| {
@@ -1428,6 +1705,7 @@ fn editor_tab_header(
                                     .margin_left(-30.0)
                                     .width(size.get().width as f32 + 30.0)
                                     .height_full()
+                                    .pointer_events_none()
                                     .apply_if(
                                         scroll_offset.x1 >= content_size.width,
                                         |s| s.hide(),
@@ -1471,10 +1749,13 @@ fn editor_tab_header(
                                 )
                                 .style(|s| s.margin_horiz(6.0)),
                             ))
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                size.set(rect.size());
-                            })
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    size.set(rect.size());
+                                },
+                            )
                             .style(|s| s.items_center().height_full()),
                     )
                 })
@@ -1513,8 +1794,8 @@ fn editor_tab_content(
     let workspace = common.workspace.clone();
     let editors = main_split.editors;
     let diff_editors = main_split.diff_editors;
-    let config = common.config;
     let focus = common.focus;
+    let active_editor = main_split.active_editor;
     let items = move || {
         editor_tab
             .get()
@@ -1523,7 +1804,11 @@ fn editor_tab_content(
             .map(|(_, _, child)| child)
     };
     let key = |child: &EditorTabChild| child.id();
+    let in_front = Memo::new(move |_| {
+        editor_tab.with(|tab| Some(tab.children.get(tab.active)?.2.id()))
+    });
     let view_fn = move |child: EditorTabChild| {
+        let id = child.id();
         let common = common.clone();
         let focus_targets = common.focus_targets;
         let target = child.clone();
@@ -1555,6 +1840,8 @@ fn editor_tab_content(
                             false
                         }
                     };
+                    editor_data.show_comments();
+                    editor_data.view_is_new();
                     let editor_data = RwSignal::new(editor_data);
                     editor_container_view(
                         window_tab_data.clone(),
@@ -1571,118 +1858,9 @@ fn editor_tab_content(
                 let diff_editor_data = diff_editors.with_untracked(|diff_editors| {
                     diff_editors.get(&diff_editor_id).cloned()
                 });
-                if let Some(diff_editor_data) = diff_editor_data {
-                    let focus_right = diff_editor_data.focus_right;
-                    let diff_editor_tab_id = diff_editor_data.editor_tab_id;
-                    let diff_editor_scope = diff_editor_data.scope;
-                    let is_active = move |tracked: bool| {
-                        let focus = if tracked {
-                            focus.get()
-                        } else {
-                            focus.get_untracked()
-                        };
-                        if let Focus::Workbench = focus {
-                            let active_editor_tab = if tracked {
-                                active_editor_tab.get()
-                            } else {
-                                active_editor_tab.get_untracked()
-                            };
-                            let diff_editor_tab_id = if tracked {
-                                diff_editor_tab_id.get()
-                            } else {
-                                diff_editor_tab_id.get_untracked()
-                            };
-                            Some(diff_editor_tab_id) == active_editor_tab
-                        } else {
-                            false
-                        }
-                    };
-                    let left_viewport = diff_editor_data.left.viewport();
-                    let left_scroll_to = diff_editor_data.left.scroll_to();
-                    let right_viewport = diff_editor_data.right.viewport();
-                    let right_scroll_to = diff_editor_data.right.scroll_to();
-                    Effect::new(move |_| {
-                        let left_viewport = left_viewport.get();
-                        if right_viewport.get_untracked() != left_viewport {
-                            right_scroll_to
-                                .set(Some(left_viewport.origin().to_vec2()));
-                        }
-                    });
-                    Effect::new(move |_| {
-                        let right_viewport = right_viewport.get();
-                        if left_viewport.get_untracked() != right_viewport {
-                            left_scroll_to
-                                .set(Some(right_viewport.origin().to_vec2()));
-                        }
-                    });
-                    let left_editor = RwSignal::new(diff_editor_data.left.clone());
-                    let right_editor = RwSignal::new(diff_editor_data.right.clone());
-                    Stack::new()
-                        .children((
-                            Stack::new()
-                                .children(
-                                    editor_container_view(
-                                        window_tab_data.clone(),
-                                        workspace.clone(),
-                                        move |track| {
-                                            is_active(track)
-                                                && if track {
-                                                    !focus_right.get()
-                                                } else {
-                                                    !focus_right.get_untracked()
-                                                }
-                                        },
-                                        left_editor,
-                                    )
-                                    .debug_name("Left Editor"),
-                                )
-                                .on_event_cont(listener::PointerDown, move |_, _| {
-                                    focus_right.set(false);
-                                })
-                                .style(move |s| {
-                                    s.height_full()
-                                        .flex_grow(1.0f32)
-                                        .flex_basis(0.0)
-                                        .border_right(1.0)
-                                        .border_color(
-                                            config
-                                                .get()
-                                                .color(LapceColor::LAPCE_BORDER),
-                                        )
-                                }),
-                            Stack::new()
-                                .children(
-                                    editor_container_view(
-                                        window_tab_data.clone(),
-                                        workspace.clone(),
-                                        move |track| {
-                                            is_active(track)
-                                                && if track {
-                                                    focus_right.get()
-                                                } else {
-                                                    focus_right.get_untracked()
-                                                }
-                                        },
-                                        right_editor,
-                                    )
-                                    .debug_name("Right Editor"),
-                                )
-                                .on_event_cont(listener::PointerDown, move |_, _| {
-                                    focus_right.set(true);
-                                })
-                                .style(|s| {
-                                    s.height_full().flex_grow(1.0f32).flex_basis(0.0)
-                                }),
-                            diff_show_more_section_view(
-                                &diff_editor_data.left,
-                                &diff_editor_data.right,
-                            ),
-                        ))
-                        .style(|s: Style| s.size_full())
-                        .on_cleanup(move || {
-                            dispose_after_update(diff_editor_scope);
-                        })
-                        .into_any()
+                if let Some(diff) = diff_editor_data {
+                    diff.follow_view(move || in_front.get() == Some(id));
+                    DiffTab::new(window_tab_data.clone(), diff).into_any()
                 } else {
                     Label::new("empty diff editor").into_any()
                 }
@@ -1717,13 +1895,19 @@ fn editor_tab_content(
             ),
             None => child,
         };
-        child.style(|s| s.size_full())
+        // `Tab` hides one a layout later than it shows another, and with half the width each the
+        // lines of both would wrap anew.
+        child.style(move |s| {
+            s.size_full()
+                .apply_if(in_front.get() != Some(id), |s| s.hide())
+        })
     };
     let active = move || editor_tab.with(|t| t.active);
 
-    Tab::new(move || Some(active()), items, key, view_fn)
+    let content = Tab::new(move || Some(active()), items, key, view_fn)
         .style(|s| s.size_full())
-        .debug_name("Editor Tab Content")
+        .debug_name("Editor Tab Content");
+    crate::pointer::goes_on_with_clicks(content, active_editor)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1740,7 +1924,7 @@ fn editor_tab(
     plugin: PluginData,
     active_editor_tab: ReadSignal<Option<EditorTabId>>,
     editor_tab: RwSignal<EditorTabData>,
-    dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>>,
+    dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
     let common = main_split.common.clone();
@@ -1813,7 +1997,7 @@ fn editor_tab(
                                 None => 0.0,
                             };
                             s.absolute()
-                                .size_pct(width, height)
+                                .size(width.pct(), height.pct())
                                 .margin_top(margin_top as f32)
                                 .margin_left(margin_left as f32)
                                 .apply_if(pos.is_none(), |s| s.hide())
@@ -1856,7 +2040,7 @@ fn editor_tab(
                             drag_over.set(None);
                         })
                         .on_event(listener::DragTargetDrop, move |_, _| {
-                            if let Some((from_index, from_editor_tab_id)) =
+                            if let Some((child, from_editor_tab_id)) =
                                 dragging.get_untracked()
                             {
                                 if let Some(pos) = drag_over.get_untracked() {
@@ -1864,8 +2048,8 @@ fn editor_tab(
                                         DragOverPosition::Top => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Up,
                                                 );
@@ -1873,8 +2057,8 @@ fn editor_tab(
                                         DragOverPosition::Bottom => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Down,
                                                 );
@@ -1882,8 +2066,8 @@ fn editor_tab(
                                         DragOverPosition::Left => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Left,
                                                 );
@@ -1891,17 +2075,17 @@ fn editor_tab(
                                         DragOverPosition::Right => {
                                             main_split
                                                 .move_editor_tab_child_to_new_split(
+                                                    &child,
                                                     from_editor_tab_id,
-                                                    from_index.get_untracked(),
                                                     editor_tab_id,
                                                     SplitMoveDirection::Right,
                                                 );
                                         }
                                         DragOverPosition::Middle => {
                                             main_split.move_editor_tab_child(
+                                                &child,
                                                 from_editor_tab_id,
                                                 editor_tab_id,
-                                                from_index.get_untracked(),
                                                 editor_tab.with_untracked(
                                                     |editor_tab| {
                                                         editor_tab.active + 1
@@ -1917,10 +2101,13 @@ fn editor_tab(
                                 EventPropagation::Continue
                             }
                         })
-                        .on_event_stop(LayoutChangedListener, move |_, e| {
-                            let rect = e.new_box;
-                            tab_size.set(rect.size());
-                        })
+                        .on_event_stop(
+                            floem::event::listener::LayoutChanged,
+                            move |_, e| {
+                                let rect = e.new_box;
+                                tab_size.set(rect.size());
+                            },
+                        )
                         .style(move |s| {
                             s.absolute()
                                 .size_full()
@@ -2223,7 +2410,7 @@ fn split_list(
     split: ReadSignal<SplitData>,
     window_tab_data: Rc<WindowTabData>,
     plugin: PluginData,
-    dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>>,
+    dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
     let editor_tabs = main_split.editor_tabs.read_only();
@@ -2281,7 +2468,7 @@ fn split_list(
             let local_main_split = main_split.clone();
             let local_local_main_split = main_split.clone();
             child
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     match &content {
                         SplitContent::EditorTab(editor_tab_id) => {
@@ -2302,7 +2489,7 @@ fn split_list(
                         }
                     }
                 })
-                .on_event_stop(VisualChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
                     let point = e.visual_window_origin();
                     match &content {
                         SplitContent::EditorTab(editor_tab_id) => {
@@ -2346,9 +2533,9 @@ fn split_list(
             if splits.with_untracked(|splits| splits.contains_key(&split_id)) {
                 return;
             }
-            split
-                .with_untracked(|split_data| split_data.scope)
-                .dispose();
+            dispose_after_update(
+                split.with_untracked(|split_data| split_data.scope),
+            );
         })
         .debug_name("Split List")
 }
@@ -2365,7 +2552,7 @@ fn main_split(window_tab_data: Rc<WindowTabData>) -> impl View {
     let config = window_tab_data.main_split.common.config;
     let panel = window_tab_data.panel.clone();
     let plugin = window_tab_data.plugin.clone();
-    let dragging: RwSignal<Option<(RwSignal<usize>, EditorTabId)>> =
+    let dragging: RwSignal<Option<(EditorTabChild, EditorTabId)>> =
         RwSignal::new(None);
     split_list(
         root_split,
@@ -2459,6 +2646,24 @@ pub fn clickable_icon_with_state<S: std::fmt::Display + 'static>(
             }),
         tooltip_,
     )
+}
+
+/// A [`clickable_icon`] beside a field that Lapce sends keys to, which Tab reaches from there.
+pub fn field_icon(
+    icon: impl Fn() -> &'static str + 'static,
+    on_click: impl Fn() + 'static,
+    active_fn: impl Fn() -> bool + 'static,
+    disabled_fn: impl Fn() -> bool + 'static + Copy,
+    name: &'static str,
+    config: ReadSignal<Arc<LapceConfig>>,
+) -> impl View {
+    let button =
+        clickable_icon_base(icon, Some(on_click), active_fn, disabled_fn, config)
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name);
+            });
+    tooltip_label(config, button_beside_field(button, config), move || name)
 }
 
 pub fn clickable_icon_base(
@@ -2573,13 +2778,16 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
                             PanelContainerPosition::Bottom,
                         ),
                     ))
-                    .on_event_stop(LayoutChangedListener, move |_, e| {
-                        let rect = e.new_box;
-                        let width = rect.size().width;
-                        if main_split_width.get_untracked() != width {
-                            main_split_width.set(width);
-                        }
-                    })
+                    .on_event_stop(
+                        floem::event::listener::LayoutChanged,
+                        move |_, e| {
+                            let rect = e.new_box;
+                            let width = rect.size().width;
+                            if main_split_width.get_untracked() != width {
+                                main_split_width.set(width);
+                            }
+                        },
+                    )
                     .style(|s| s.flex_col().flex_grow(1.0f32))
             },
             panel_container_view(
@@ -2591,7 +2799,7 @@ fn workbench(window_tab_data: Rc<WindowTabData>) -> impl View {
                 window_tab_data.common.config,
             ),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let size = rect.size();
             if size != workbench_size.get_untracked() {
@@ -2635,6 +2843,7 @@ fn palette_item(
     palette_item_height: f64,
     config: ReadSignal<Arc<LapceConfig>>,
     keymap: Option<&KeyMap>,
+    is_enabled: Memo<bool>,
 ) -> impl View + use<> {
     match &item.content {
         PaletteItemContent::File { path, .. }
@@ -2651,28 +2860,7 @@ fn palette_item(
                 .to_string_lossy()
                 .into_owned();
             // let (folder, _) = create_signal(cx.scope, folder);
-            let folder_len = folder.len();
-
-            let file_name_indices = item
-                .indices
-                .iter()
-                .filter_map(|&i| {
-                    if folder_len > 0 {
-                        if i > folder_len {
-                            Some(i - folder_len - 1)
-                        } else {
-                            None
-                        }
-                    } else {
-                        Some(i)
-                    }
-                })
-                .collect::<Vec<_>>();
-            let folder_indices = item
-                .indices
-                .iter()
-                .filter_map(|&i| if i < folder_len { Some(i) } else { None })
-                .collect::<Vec<_>>();
+            let (file_name_indices, folder_indices) = item.marks();
 
             let path = path.to_path_buf();
             let style_path = path.clone();
@@ -2720,26 +2908,7 @@ fn palette_item(
             let kind = *kind;
             let text = name.to_string();
             let hint = container_name.clone().unwrap_or_default();
-            let text_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i < text.len() { Some(i) } else { None }
-                })
-                .collect();
-            let hint_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i >= text.len() {
-                        Some(i - text.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let (text_indices, hint_indices) = item.marks();
             Stack::new().children(
                 Stack::new()
                     .children((
@@ -2800,26 +2969,7 @@ fn palette_item(
             };
 
             let hint = path.to_string_lossy().to_string();
-            let text_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i < text.len() { Some(i) } else { None }
-                })
-                .collect();
-            let hint_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i >= text.len() {
-                        Some(i - text.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let (text_indices, hint_indices) = item.marks();
             Stack::new().children(
                 Stack::new()
                     .children((
@@ -2869,26 +3019,7 @@ fn palette_item(
                 run_config.program,
                 run_config.args.clone().unwrap_or_default().join(" ")
             );
-            let text_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i < text.len() { Some(i) } else { None }
-                })
-                .collect();
-            let hint_indices: Vec<usize> = item
-                .indices
-                .iter()
-                .filter_map(|i| {
-                    let i = *i;
-                    if i >= text.len() {
-                        Some(i - text.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let (text_indices, hint_indices) = item.marks();
             Stack::new().children(
                 Stack::new()
                     .children((
@@ -2952,12 +3083,22 @@ fn palette_item(
                         focus_text(
                             move || text.clone(),
                             move || indices.clone(),
-                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                            move || {
+                                config.get().color(if is_enabled.get() {
+                                    LapceColor::EDITOR_FOCUS
+                                } else {
+                                    LapceColor::EDITOR_DIM
+                                })
+                            },
                         )
-                        .style(|s| {
+                        .style(move |s| {
                             s.flex_row()
                                 .flex_grow(1.0f32)
                                 .align_items(AlignItems::CENTER)
+                                .apply_if(!is_enabled.get(), |s| {
+                                    let config = config.get();
+                                    s.color(config.color(LapceColor::EDITOR_DIM))
+                                })
                         }),
                         Stack::new().children((keyed_stack(
                             move || keys.clone(),
@@ -3002,6 +3143,33 @@ fn palette_item(
                 .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
+        PaletteItemContent::ReviewBase { kind, .. } => {
+            let text = item.filter_text;
+            let indices = item.indices;
+            let kind = match kind {
+                None => "",
+                Some(ReferenceKind::Branch) => "branch",
+                Some(ReferenceKind::RemoteBranch) => "remote branch",
+                Some(ReferenceKind::Tag) => "tag",
+            };
+            Stack::new().children(
+                Stack::new()
+                    .children((
+                        focus_text(
+                            move || text.clone(),
+                            move || indices.clone(),
+                            move || config.get().color(LapceColor::EDITOR_FOCUS),
+                        )
+                        .style(|s| s.min_width(0.0).margin_right(6.0)),
+                        Label::new(kind).style(move |s| {
+                            s.flex_shrink(0.0f32)
+                                .color(config.get().color(LapceColor::EDITOR_DIM))
+                                .selectable(false)
+                        }),
+                    ))
+                    .style(|s| s.items_center().max_width_full()),
+            )
+        }
         PaletteItemContent::FileChooserEntry { is_dir, .. } => {
             let file_name = item.filter_text;
             let indices = item.indices;
@@ -3038,7 +3206,7 @@ fn palette_item(
         }
         PaletteItemContent::ConfirmFileChooserEntry { .. } => {
             let text = format!("Open {}", item.filter_text);
-            let indices = item.indices;
+            let indices = item.marks().0;
 
             let (svg_path, svg_color) = (
                 config.get().ui_svg(LapceIcons::ADD),
@@ -3162,19 +3330,17 @@ fn palette_content(
     let index = window_tab_data.palette.index.read_only();
     let clicked_index = window_tab_data.palette.clicked_index.write_only();
     let config = window_tab_data.common.config;
-    let run_id = window_tab_data.palette.run_id;
-    let input = window_tab_data.palette.input.read_only();
+    let lists = window_tab_data.palette.lists;
     let palette_item_height = 25.0;
     let workspace = window_tab_data.workspace.clone();
+    let palette = window_tab_data.palette.clone();
     Stack::new()
         .children((
             Scroll::new({
                 let workspace = workspace.clone();
                 VirtualStack::full(
                     move || PaletteItems(items.get()),
-                    move |(i, _item)| {
-                        (run_id.get_untracked(), *i, input.get_untracked().input)
-                    },
+                    move |(i, _item)| (lists.get_untracked(), *i),
                     move |(i, item)| {
                         let workspace = workspace.clone();
                         let keymap = {
@@ -3193,6 +3359,11 @@ fn palette_content(
                                 .and_then(|maps| maps.first())
                         };
                         let name = palette_item_name(&item);
+                        let is_enabled = {
+                            let palette = palette.clone();
+                            let item = item.clone();
+                            Memo::new(move |_| palette.is_enabled(&item))
+                        };
                         Stack::new()
                             .children(palette_item(
                                 workspace,
@@ -3202,6 +3373,7 @@ fn palette_content(
                                 palette_item_height,
                                 config,
                                 keymap,
+                                is_enabled,
                             ))
                             .on_event_stop(listener::Click, move |_, _| {
                                 clicked_index.set(Some(i));
@@ -3210,6 +3382,9 @@ fn palette_content(
                                 node.set_role(Role::ListBoxOption);
                                 node.set_label(name.clone());
                                 node.set_selected(index.get() == i);
+                                if !is_enabled.get() {
+                                    node.set_disabled();
+                                }
                             })
                             .style(move |s| {
                                 s.width_full().cursor(CursorStyle::Pointer).hover(
@@ -3347,94 +3522,93 @@ fn palette(window_tab_data: Rc<WindowTabData>) -> impl View {
 }
 
 fn window_message_view(
-    messages: RwSignal<Vec<(String, ShowMessageParams)>>,
+    messages: RwSignal<Vec<WindowMessage>>,
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
-    let view_fn =
-        move |(i, (title, message)): (usize, (String, ShowMessageParams))| {
-            Stack::new()
-                .children((
-                    Svg::new(move || {
-                        if let MessageType::ERROR = message.typ {
-                            config.get().ui_svg(LapceIcons::ERROR)
-                        } else {
-                            config.get().ui_svg(LapceIcons::WARNING)
-                        }
-                    })
-                    .style(move |s| {
-                        let config = config.get();
-                        let size = config.ui.icon_size() as f32;
-                        let color = if let MessageType::ERROR = message.typ {
-                            config.color(LapceColor::LAPCE_ERROR)
-                        } else {
-                            config.color(LapceColor::LAPCE_WARN)
-                        };
-                        s.min_width(size)
-                            .size(size, size)
-                            .margin_right(10.0)
-                            .margin_top(4.0)
-                            .color(color)
-                    }),
-                    Stack::new()
-                        .children((
-                            Label::new(title.clone()).style(|s| {
-                                s.min_width(0.0)
-                                    .line_height(1.8)
-                                    .font_weight(FontWeight::BOLD)
-                            }),
-                            Label::new(message.message.clone()).style(|s| {
-                                s.min_width(0.0).line_height(1.8).margin_top(5.0)
-                            }),
-                        ))
-                        .style(move |s| {
-                            s.flex_col()
-                                .min_width(0.0)
-                                .flex_basis(0.0)
-                                .flex_grow(1.0f32)
-                        }),
-                    clickable_icon(
-                        || LapceIcons::CLOSE,
-                        move || {
-                            messages.update(|messages| {
-                                messages.remove(i);
-                            });
-                        },
-                        || false,
-                        || false,
-                        || "Close",
-                        config,
-                    )
-                    .style(|s| s.margin_left(6.0)),
-                ))
-                .on_event_stop(listener::DoubleClick, move |_, _| {
-                    messages.update(|messages| {
-                        messages.remove(i);
-                    });
-                })
-                .on_event_stop(listener::SecondaryClick, {
-                    let message = message.message.clone();
-                    move |_, _| {
-                        let mut clipboard = SystemClipboard::new();
-                        if !message.is_empty() {
-                            clipboard.put_string(&message);
-                        }
+    let close = move |id| {
+        messages.update(|messages| messages.retain(|message| message.id != id));
+    };
+    let view_fn = move |WindowMessage { id, title, message }: WindowMessage| {
+        Stack::new()
+            .children((
+                Svg::new(move || {
+                    if let MessageType::ERROR = message.typ {
+                        config.get().ui_svg(LapceIcons::ERROR)
+                    } else {
+                        config.get().ui_svg(LapceIcons::WARNING)
                     }
                 })
-                .on_event_stop(listener::PointerDown, |_, _| {})
                 .style(move |s| {
                     let config = config.get();
-                    s.width_full()
-                        .items_start()
-                        .padding(10.0)
-                        .border(1.0)
-                        .border_radius(6.0)
-                        .border_color(config.color(LapceColor::LAPCE_BORDER))
-                        .background(config.color(LapceColor::PANEL_BACKGROUND))
-                        .apply_if(i > 0, |s| s.margin_top(10.0))
-                })
-        };
+                    let size = config.ui.icon_size() as f32;
+                    let color = if let MessageType::ERROR = message.typ {
+                        config.color(LapceColor::LAPCE_ERROR)
+                    } else {
+                        config.color(LapceColor::LAPCE_WARN)
+                    };
+                    s.min_width(size)
+                        .size(size, size)
+                        .margin_right(10.0)
+                        .margin_top(4.0)
+                        .color(color)
+                }),
+                Stack::new()
+                    .children((
+                        Label::new(title.clone()).style(|s| {
+                            alert::wrapped(s)
+                                .min_width(0.0)
+                                .line_height(1.8)
+                                .font_weight(FontWeight::BOLD)
+                        }),
+                        Label::new(message.message.clone()).style(|s| {
+                            alert::wrapped(s)
+                                .min_width(0.0)
+                                .line_height(1.8)
+                                .margin_top(5.0)
+                        }),
+                    ))
+                    .style(move |s| {
+                        s.flex_col()
+                            .min_width(0.0)
+                            .flex_basis(0.0)
+                            .flex_grow(1.0f32)
+                    }),
+                clickable_icon(
+                    || LapceIcons::CLOSE,
+                    move || close(id),
+                    || false,
+                    || false,
+                    || "Close",
+                    config,
+                )
+                // A second quick click closes the message that has moved up. It is not a
+                // double click on that one's text.
+                .on_event_stop(listener::DoubleClick, |_, _| {})
+                .style(|s| s.margin_left(6.0)),
+            ))
+            .on_event_stop(listener::DoubleClick, move |_, _| close(id))
+            .on_event_stop(listener::SecondaryClick, {
+                let message = message.message.clone();
+                move |_, _| {
+                    let mut clipboard = SystemClipboard::new();
+                    if !message.is_empty() {
+                        clipboard.put_string(&message);
+                    }
+                }
+            })
+            .on_event_stop(listener::PointerDown, |_, _| {})
+            .style(move |s| {
+                let config = config.get();
+                s.width_full()
+                    .items_start()
+                    .padding(10.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .background(config.color(LapceColor::PANEL_BACKGROUND))
+            })
+    };
 
-    let id = AtomicU64::new(0);
     Stack::new()
         .children(
             Stack::new()
@@ -3443,16 +3617,11 @@ fn window_message_view(
                         .children(
                             Scroll::new(
                                 keyed_stack(
-                                    move || messages.get().into_iter().enumerate(),
-                                    move |_| {
-                                        id.fetch_add(
-                                            1,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                        )
-                                    },
+                                    move || messages.get(),
+                                    |message| message.id,
                                     view_fn,
                                 )
-                                .style(|s| s.flex_col().width_full()),
+                                .style(|s| s.flex_col().width_full().gap(10.0)),
                             )
                             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                             .style(|s| {
@@ -3468,7 +3637,7 @@ fn window_message_view(
                 )
                 .style(|s| {
                     s.width(360.0)
-                        .max_width_pct(80.0)
+                        .max_width(80.pct())
                         .padding(10.0)
                         .height_full()
                 }),
@@ -3546,7 +3715,7 @@ fn hover(window_tab_data: Rc<WindowTabData>) -> impl View {
         )
         .style(|s| s.flex_col().padding_horiz(10.0).padding_vert(5.0)),
     )
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         layout_rect.set(rect);
     })
@@ -3620,17 +3789,21 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                                     )
                             }),
                         focus_text(
-                            move || {
-                                if config.get().editor.completion_item_show_detail {
-                                    item.item
-                                        .detail
-                                        .clone()
-                                        .unwrap_or(item.item.label.clone())
-                                } else {
-                                    item.item.label.clone()
+                            {
+                                let item = item.clone();
+                                move || {
+                                    let config = config.get();
+                                    item.shown(
+                                        config.editor.completion_item_show_detail,
+                                    )
+                                    .0
                                 }
                             },
-                            move || item.indices.clone(),
+                            move || {
+                                let config = config.get();
+                                item.shown(config.editor.completion_item_show_detail)
+                                    .1
+                            },
                             move || config.get().color(LapceColor::EDITOR_FOCUS),
                         )
                         .on_event_stop(listener::Click, move |_, _| {
@@ -3682,7 +3855,7 @@ fn completion(window_tab_data: Rc<WindowTabData>) -> impl View {
                 active as f64 * config.editor.line_height() as f64,
             ))
     })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         completion_data.update(|c| {
             c.layout_rect = rect;
@@ -3780,7 +3953,7 @@ fn code_action(window_tab_data: Rc<WindowTabData>) -> impl View {
                 active as f64 * config.editor.line_height() as f64,
             ))
     })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         code_action.update(|c| {
             c.layout_rect = rect;
@@ -3831,7 +4004,7 @@ fn rename(window_tab_data: Rc<WindowTabData>) -> impl View {
                         .background(config.color(LapceColor::EDITOR_BACKGROUND))
                 }),
         )
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             layout_rect.set(rect);
         })
@@ -3859,6 +4032,8 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
     let window_tab_scope = window_tab_data.scope;
     let hover_active = window_tab_data.common.hover.active;
     let status_height = window_tab_data.status_height;
+    let caret_note_rect = window_tab_data.common.caret_note_rect;
+    let pressed_tab = window_tab_data.clone();
 
     let view = Stack::new()
         .children((
@@ -3874,11 +4049,11 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                         config,
                     ),
                 ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     layout_rect.set(rect);
                 })
-                .on_event_stop(VisualChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
                     let point = e.visual_window_origin();
                     window_origin.set(point);
                 })
@@ -3886,6 +4061,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .debug_name("Base Layer"),
             completion(window_tab_data.clone()),
             hover(window_tab_data.clone()),
+            CaretNoteView::new(window_tab_data.clone()),
             focus_target_view(
                 code_action(window_tab_data.clone()),
                 window_tab_data.common.focus_targets,
@@ -3911,6 +4087,19 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 hover_active.set(false);
             }
         })
+        .on_event_with_config(
+            listener::PointerDown,
+            EventCallbackConfig {
+                phases: Phases::CAPTURE,
+            },
+            move |_, event| {
+                let point = event.state.logical_point();
+                if !caret_note_rect.get_untracked().contains(point) {
+                    pressed_tab.leave_caret_note();
+                }
+                EventPropagation::Continue
+            },
+        )
         .style(move |s| {
             let config = config.get();
             s.size_full()
@@ -3920,7 +4109,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
                 .apply_if(!config.ui.font_family.is_empty(), |s| {
                     s.font_family(config.ui.font_family.clone())
                 })
-                .class(floem::views::scroll::Handle, |s| {
+                .class(floem::views::scroll::ScrollHandleClass, |s| {
                     scroll_handle_style(s, &config)
                 })
         })
@@ -3976,8 +4165,9 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
     });
 
     let local_window_data = window_data.clone();
-    let dragging_index: RwSignal<Option<RwSignal<usize>>> = RwSignal::new(None);
+    let dragging: RwSignal<Option<WindowTabId>> = RwSignal::new(None);
     let view_fn = move |(index, tab): (RwSignal<usize>, Rc<WindowTabData>)| {
+        let window_tab_id = tab.window_tab_id;
         let drag_over_left = RwSignal::new(None);
         let window_data = local_window_data.clone();
         Stack::new()
@@ -4025,10 +4215,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                     .on_event_stop(
                                         listener::DragTargetMove,
                                         move |_, event| {
-                                            if dragging_index
-                                                .get_untracked()
-                                                .is_some()
-                                            {
+                                            if dragging.get_untracked().is_some() {
                                                 {
                                                     let pointer_event = event;
                                                     let left = pointer_event
@@ -4050,9 +4237,8 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                     .on_event(
                                         listener::DragTargetDrop,
                                         move |_, event| {
-                                            if dragging_index
-                                                .get_untracked()
-                                                .is_some()
+                                            if let Some(tab) =
+                                                dragging.get_untracked()
                                             {
                                                 drag_over_left.set(None);
                                                 {
@@ -4070,17 +4256,9 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                                     } else {
                                                         index + 1
                                                     };
-                                                    if let Some(from_index) =
-                                                        dragging_index
-                                                            .get_untracked()
-                                                    {
-                                                        window_data.move_tab(
-                                                            from_index
-                                                                .get_untracked(),
-                                                            new_index,
-                                                        );
-                                                    }
-                                                    dragging_index.set(None);
+                                                    window_data
+                                                        .move_tab(tab, new_index);
+                                                    dragging.set(None);
                                                 }
                                                 EventPropagation::Stop
                                             } else {
@@ -4133,13 +4311,19 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     })
                     .draggable()
                     .on_event_stop(listener::DragStart, move |_, _| {
-                        dragging_index.set(Some(index));
+                        dragging.set(Some(window_tab_id));
+                    })
+                    .on_cleanup(move || {
+                        // A view that goes while dragged gets no DragEnd.
+                        if dragging.get_untracked() == Some(window_tab_id) {
+                            dragging.set(None);
+                        }
                     })
                     .on_event_stop(listener::DragEnd, move |_, _| {
-                        dragging_index.set(None);
+                        dragging.set(None);
                     })
                     .on_event_stop(listener::DragCancel, move |_, _| {
-                        dragging_index.set(None);
+                        dragging.set(None);
                     })
                     .dragging_style(move |s| {
                         let config = config.get();
@@ -4170,6 +4354,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                 + if index == 0 { 1.0 } else { 3.0 },
                         )
                         .height_full()
+                        .pointer_events_none()
                         .border_color(
                             config
                                 .get()
@@ -4228,7 +4413,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     || "New Workspace Tab",
                     config.read_only(),
                 ))
-                .on_event_stop(LayoutChangedListener, move |_, e| {
+                .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
                     let rect = e.new_box;
                     let current = add_icon_width.get_untracked();
                     if rect.width() != current {
@@ -4251,15 +4436,18 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                 window_maximized,
                 config.read_only(),
             )
-            .on_event_stop(LayoutChangedListener, move |_, e| {
-                let rect = e.new_box;
-                let width = rect.width();
-                if window_control_width.get_untracked() != width {
-                    window_control_width.set(width);
-                }
-            }),
+            .on_event_stop(
+                floem::event::listener::LayoutChanged,
+                move |_, e| {
+                    let rect = e.new_box;
+                    let width = rect.width();
+                    if window_control_width.get_untracked() != width {
+                        window_control_width.set(width);
+                    }
+                },
+            ),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let current = available_width.get_untracked();
             if rect.width() != current {
@@ -4336,7 +4524,14 @@ fn window(window_data: WindowData) -> impl View {
             window_tab.common.keypress.track();
             let workbench_command = window_tab.common.workbench_command;
             let lapce_command = window_tab.common.lapce_command;
-            window_menu(lapce_command, workbench_command)
+            let internal_command = window_tab.common.internal_command;
+            let edit = move |command| {
+                internal_command.send(InternalCommand::EditInFocus { command })
+            };
+            window_tab.common.keypress.with_untracked(|keys| {
+                let keys = cfg!(target_os = "macos").then_some(keys);
+                window_menu(lapce_command, workbench_command, edit, keys)
+            })
         } else {
             Menu::new()
         }
@@ -4405,6 +4600,91 @@ pub(crate) fn register_vendored_fonts() {
     }
 }
 
+/// What the console gets of the log in a Lapce that has no console.
+const LOG_WITHOUT_CONSOLE: &str = "lapce_app::app=error,off";
+
+/// Which process becomes the Lapce that was asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    /// This one, for whoever waits for its end.
+    Here,
+    /// This one, with its output in the logs folder. Nobody waits for it.
+    HereToLogs,
+    /// A child, and this one ends, so that a terminal has its prompt back.
+    Child,
+}
+
+impl Start {
+    fn new(waits: bool, by_launchd: bool) -> Start {
+        match (waits, by_launchd) {
+            (true, _) => Start::Here,
+            (false, true) => Start::HereToLogs,
+            (false, false) => Start::Child,
+        }
+    }
+}
+
+/// Whether launchd started this process, as it does for the Dock, Finder and `open`. The Dock binds
+/// its icon to that process, and can give a child of it a second one.
+fn is_started_by_launchd() -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `getppid` has no conditions and cannot fail.
+    return unsafe { libc::getppid() } == 1;
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// An empty file of the logs folder for the standard output or error.
+fn output_file(name: &str) -> Option<std::fs::File> {
+    let path = Directory::logs_directory()?.join(name);
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .read(true)
+        .open(path);
+    opened
+        .inspect_err(|err| trace!(TraceLevel::ERROR, "no {name}: {err}"))
+        .ok()
+}
+
+/// `path` with each name as the disk has it: macOS gives the accents of a name apart, and the same
+/// file would open a second time. Links stay, as a folder may be open by one.
+fn as_on_the_disk(path: &Path) -> PathBuf {
+    let mut on_disk = PathBuf::new();
+    for part in path.components() {
+        on_disk.push(part);
+        let link = on_disk.symlink_metadata().is_ok_and(|it| it.is_symlink());
+        if matches!(part, Component::Normal(_))
+            && !link
+            && let Ok(real) = on_disk.canonicalize()
+            && let Some(name) = real.file_name()
+        {
+            on_disk.set_file_name(name);
+        }
+    }
+    on_disk
+}
+
+/// Sends what this process writes to its standard output and error to the logs folder.
+#[cfg(target_os = "macos")]
+fn write_output_to_logs() {
+    use std::os::fd::AsRawFd;
+    let outputs = [
+        ("stdout.log", libc::STDOUT_FILENO),
+        ("stderr.log", libc::STDERR_FILENO),
+    ];
+    for (name, output) in outputs {
+        if let Some(file) = output_file(name)
+            // SAFETY: `file` is open, and no one else owns the standard descriptors.
+            && unsafe { libc::dup2(file.as_raw_fd(), output) } < 0
+        {
+            let err = std::io::Error::last_os_error();
+            trace!(TraceLevel::ERROR, "{name} gets nothing: {err}");
+        }
+    }
+}
+
 pub fn launch() {
     let cli = Cli::parse();
     if let Some(dir) = &cli.profile_dir {
@@ -4415,6 +4695,7 @@ pub fn launch() {
     #[cfg(not(feature = "automation"))]
     let notice = true;
     crash::install(Directory::logs_directory(), notice);
+    crate::update::Running::note(cli.offline, cli.disable_plugins, &cli.plugin_path);
     set_start_flags(cli.offline, cli.disable_plugins);
     // The detached relaunch writes standard output to a log file, and the token must not land
     // in a file.
@@ -4423,7 +4704,17 @@ pub fn launch() {
     #[cfg(not(feature = "automation"))]
     let (wait, new) = (cli.wait, cli.new);
 
+    let start = Start::new(wait, is_started_by_launchd());
+    if start == Start::HereToLogs {
+        // SAFETY: no other thread is there yet to read the environment.
+        unsafe { std::env::set_var("LAPCE_LOG", LOG_WITHOUT_CONSOLE) };
+    }
+
     let (reload_handle, _guard) = logging::logging();
+    #[cfg(target_os = "macos")]
+    if start == Start::HereToLogs {
+        write_output_to_logs();
+    }
     trace!(TraceLevel::INFO, "Starting up Lapce..");
 
     register_vendored_fonts();
@@ -4442,38 +4733,20 @@ pub fn launch() {
 
     // small hack to unblock terminal if launched from it
     // launch it as a separate process that waits
-    if !wait {
+    if start == Start::Child {
         let mut args = std::env::args().collect::<Vec<_>>();
         args.push("--wait".to_string());
         let mut cmd = std::process::Command::new(&args[0]);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW);
 
-        let logs = Directory::logs_directory();
-        let output = |name: &str| {
-            let opened = logs.as_deref().map(|logs| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .create(true)
-                    .read(true)
-                    .open(logs.join(name))
-            });
-            match opened {
-                Some(Ok(file)) => Stdio::from(file),
-                Some(Err(err)) => {
-                    trace!(TraceLevel::ERROR, "no {name}: {err}");
-                    Stdio::null()
-                }
-                None => Stdio::null(),
-            }
-        };
+        let output = |name| output_file(name).map_or_else(Stdio::null, Stdio::from);
 
         if let Err(why) = cmd
             .args(&args[1..])
             .stderr(output("stderr.log"))
             .stdout(output("stdout.log"))
-            .env("LAPCE_LOG", "lapce_app::app=error,off")
+            .env("LAPCE_LOG", LOG_WITHOUT_CONSOLE)
             .spawn()
         {
             eprintln!("Failed to launch lapce: {why}");
@@ -4481,6 +4754,8 @@ pub fn launch() {
         };
         return;
     }
+
+    crash::go_on_after_a_jobs_panic();
 
     #[cfg(any(feature = "test-support", feature = "automation"))]
     if crash::testing::panic_on_request() {
@@ -4502,9 +4777,6 @@ pub fn launch() {
             }
         }
     }
-
-    #[cfg(feature = "updater")]
-    crate::update::cleanup();
 
     if let Err(err) = lapce_proxy::register_lapce_path() {
         tracing::error!("{:?}", err);
@@ -4549,7 +4821,7 @@ pub fn launch() {
     #[cfg(feature = "automation")]
     let _automation = cli.automation.then(start_automation);
 
-    let config = floem::AppConfig::default();
+    let config = floem::AppConfig::default().app_id("dev.lapce.lapce");
     #[cfg(feature = "automation")]
     let config = config.activate(!cli.automation);
     let (app_data, app) = AppData::start(
@@ -4575,7 +4847,7 @@ pub fn launch() {
     {
         let cx = Scope::new();
         let app_data = app_data.clone();
-        let send = create_ext_action(cx, move |updated| {
+        let send = cx.create_sender(move |updated| {
             if updated {
                 trace!(
                     TraceLevel::INFO,
@@ -4588,7 +4860,7 @@ pub fn launch() {
                             doc.syntax.update(|syntax| {
                                 *syntax = Syntax::from_language(syntax.language);
                             });
-                            doc.trigger_syntax_change(None);
+                            doc.parse_anew();
                         }
                     }
                 }
@@ -4635,6 +4907,9 @@ pub fn launch() {
     }
 
     #[cfg(feature = "updater")]
+    clean_up_after_an_update(app_data.windows);
+
+    #[cfg(feature = "updater")]
     {
         let (tx, rx) = sync_channel(1);
         let notification = ChannelSignal::new(rx);
@@ -4665,11 +4940,7 @@ pub fn launch() {
         let app_data = app_data.clone();
         Effect::new(move |_| {
             if let Some(CoreNotification::OpenPaths { paths }) = notification.get() {
-                if let Some(window_tab) = app_data.active_window_tab() {
-                    window_tab.open_paths(&paths);
-                    // focus window after open doc
-                    floem::action::focus_window();
-                }
+                app_data.open_paths_of_another_start(paths);
             }
         });
         std::thread::Builder::new()
@@ -4683,6 +4954,24 @@ pub fn launch() {
     }
 
     app.run();
+}
+
+/// Deletes what updates have left once Lapce has a window, by which the new version works.
+#[cfg(feature = "updater")]
+fn clean_up_after_an_update(windows: RwSignal<im::HashMap<WindowId, WindowData>>) {
+    Effect::new(move |cleaned: Option<bool>| {
+        if cleaned == Some(true) {
+            return true;
+        }
+        let has_window = windows.with(|windows| !windows.is_empty());
+        if has_window {
+            let clean_up = std::thread::Builder::new().name("CleanUp".to_owned());
+            if let Err(err) = clean_up.spawn(crate::update::clean_up) {
+                tracing::error!("What updates left stays: {err}");
+            }
+        }
+        has_window
+    });
 }
 
 /// Uses a login shell to load the correct shell environment for the current user.
@@ -4820,9 +5109,37 @@ fn listen_local_socket(tx: SyncSender<CoreNotification>) -> Result<()> {
     Ok(())
 }
 
+/// The entries of the window menu's Edit menu that edit what has the focus.
+pub const EDIT_MENU: [(&str, EditCommand); 5] = [
+    ("Cut", EditCommand::ClipboardCut),
+    ("Copy", EditCommand::ClipboardCopy),
+    ("Paste", EditCommand::ClipboardPaste),
+    ("Undo", EditCommand::Undo),
+    ("Redo", EditCommand::Redo),
+];
+
+/// The entries of macOS that hide and show apps, with the system's own keys and words.
+pub(crate) fn hide_entries(
+    mut menu: Submenu,
+    keys: Option<&KeyPressData>,
+) -> Submenu {
+    // The bar takes their keys before the keymap sees them, and they can't be without.
+    let is_taken = |key| keys.is_some_and(|keys| keys.is_taken(key));
+    if !is_taken("Meta+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide(None));
+    }
+    if !is_taken("Meta+Alt+h") {
+        menu = menu.predefined(&PredefinedMenuItem::hide_others(None));
+    }
+    menu.predefined(&PredefinedMenuItem::show_all(None))
+}
+
+/// `keys` are for the menu bar of macOS alone, as other systems show no keys.
 pub fn window_menu(
     lapce_command: Listener<LapceCommand>,
     workbench_command: Listener<LapceWorkbenchCommand>,
+    edit: impl Fn(EditCommand) + Clone + 'static,
+    keys: Option<&KeyPressData>,
 ) -> Menu {
     Menu::new()
         .submenu("Lapce", |s| {
@@ -4847,20 +5164,19 @@ pub fn window_menu(
                         })
                     })
                 })
-                .separator()
-                .item("Quit Lapce", |i| {
-                    i.action(move || {
-                        workbench_command.send(LapceWorkbenchCommand::Quit);
-                    })
-                });
+                .separator();
             if cfg!(target_os = "macos") {
-                menu = menu
-                    .separator()
-                    .item("Hide Lapce", |i| i)
-                    .item("Hide Others", |i| i)
-                    .item("Show All", |i| i)
+                menu = hide_entries(menu, keys).separator();
             }
-            menu
+            menu.item("Quit Lapce", |i| {
+                let item = i.action(move || {
+                    workbench_command.send(LapceWorkbenchCommand::Quit);
+                });
+                match keys.and_then(|keys| keys.menu_key("quit")) {
+                    Some(key) => item.accelerator(key),
+                    None => item,
+                }
+            })
         })
         .separator()
         .submenu("File", |s| {
@@ -4907,56 +5223,26 @@ pub fn window_menu(
             })
         })
         .submenu("Edit", |s| {
-            s.item("Cut", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::ClipboardCut),
-                        data: None,
-                    });
+            EDIT_MENU
+                .into_iter()
+                .fold(s, |s, (name, command)| {
+                    let s = if command == EditCommand::Undo {
+                        s.separator()
+                    } else {
+                        s
+                    };
+                    let edit = edit.clone();
+                    s.item(name, |i| i.action(move || edit(command.clone())))
                 })
-            })
-            .item("Copy", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::ClipboardCopy),
-                        data: None,
-                    });
+                .separator()
+                .item("Find", |i| {
+                    i.action(move || {
+                        lapce_command.send(LapceCommand {
+                            kind: CommandKind::Focus(FocusCommand::Search),
+                            data: None,
+                        });
+                    })
                 })
-            })
-            .item("Paste", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::ClipboardPaste),
-                        data: None,
-                    });
-                })
-            })
-            .separator()
-            .item("Undo", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::Undo),
-                        data: None,
-                    });
-                })
-            })
-            .item("Redo", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Edit(EditCommand::Redo),
-                        data: None,
-                    });
-                })
-            })
-            .separator()
-            .item("Find", |i| {
-                i.action(move || {
-                    lapce_command.send(LapceCommand {
-                        kind: CommandKind::Focus(FocusCommand::Search),
-                        data: None,
-                    });
-                })
-            })
         })
 }
 fn tab_secondary_click(
@@ -5010,5 +5296,22 @@ fn tab_secondary_click(
                 });
             })
         });
-    show_context_menu(menu, None);
+    Window::current().show_context_menu(menu, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Start;
+
+    #[test]
+    fn launchd_and_who_waits_get_the_process_they_started() {
+        for (waits, by_launchd, expected) in [
+            (false, false, Start::Child),
+            (false, true, Start::HereToLogs),
+            (true, false, Start::Here),
+            (true, true, Start::Here),
+        ] {
+            assert_eq!(Start::new(waits, by_launchd), expected);
+        }
+    }
 }

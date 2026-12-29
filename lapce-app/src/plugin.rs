@@ -1,22 +1,23 @@
-use floem::context::LayoutChangedListener;
 use std::{collections::HashSet, rc::Rc, sync::atomic::AtomicU64};
 
 use anyhow::Result;
 use floem::{
     IntoView, ParentView, View,
-    action::show_context_menu,
     event::listener,
-    ext_event::create_ext_action,
     kurbo::Rect,
     menu::Menu,
     reactive::{Effect, Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     ui_events::keyboard::Modifiers,
     views::{Decorators, Empty, Img, Label, RichText, Scroll, Stack, Svg},
+    window::Window,
 };
 use indexmap::IndexMap;
-use lapce_core::{command::EditCommand, directory::Directory, mode::Mode};
-use lapce_proxy::plugin::{download_volt, volt_icon, wasi::find_all_volts};
+use lapce_core::{directory::Directory, mode::Mode};
+use lapce_proxy::plugin::{
+    install_theme, uninstall_theme, volt_icon,
+    wasi::{find_all_volts, reason},
+};
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     plugin::{VoltID, VoltInfo, VoltMetadata},
@@ -26,13 +27,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    command::{CommandExecuted, CommandKind},
+    command::CommandExecuted,
     config::{LapceConfig, color::LapceColor},
     db::LapceDb,
-    editor::EditorData,
     keyed_stack::keyed_stack,
     keypress::{KeyPressFocus, condition::Condition},
-    main_split::Editors,
     markdown::{MarkdownContent, parse_markdown},
     panel::plugin_view::VOLT_DEFAULT_PNG,
     web_link::web_link,
@@ -87,7 +86,8 @@ pub struct AvailableVoltData {
 pub struct AvailableVoltList {
     pub loading: RwSignal<bool>,
     pub query_id: RwSignal<usize>,
-    pub query_editor: EditorData,
+    /// The text of the field that searches the extensions.
+    pub query: RwSignal<String>,
     pub volts: RwSignal<IndexMap<VoltID, AvailableVoltData>>,
     pub total: RwSignal<usize>,
 }
@@ -108,50 +108,25 @@ impl KeyPressFocus for PluginData {
     }
 
     fn check_condition(&self, condition: Condition) -> bool {
-        matches!(condition, Condition::PanelFocus)
+        matches!(
+            condition,
+            Condition::PanelFocus | Condition::SearchPanelFocus
+        )
     }
 
     fn run_command(
         &self,
-        command: &crate::command::LapceCommand,
-        count: Option<usize>,
-        mods: Modifiers,
+        _command: &crate::command::LapceCommand,
+        _count: Option<usize>,
+        _mods: Modifiers,
     ) -> CommandExecuted {
-        match &command.kind {
-            CommandKind::Workbench(_) => {}
-            CommandKind::Scroll(_) => {}
-            CommandKind::Focus(_) => {}
-            CommandKind::Edit(_)
-            | CommandKind::Move(_)
-            | CommandKind::MultiSelection(_) => {
-                #[allow(clippy::single_match)]
-                match command.kind {
-                    CommandKind::Edit(EditCommand::InsertNewLine) => {
-                        return CommandExecuted::Yes;
-                    }
-                    _ => {}
-                }
-
-                return self
-                    .available
-                    .query_editor
-                    .run_command(command, count, mods);
-            }
-            CommandKind::MotionMode(_) => {}
-        }
         CommandExecuted::No
     }
 
-    fn receive_char(&self, c: &str) {
-        self.available.query_editor.receive_char(c);
-    }
+    fn receive_char(&self, _c: &str) {}
 
-    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
-        self.available.query_editor.ime_preedit(text, cursor);
-    }
-
-    fn ime_commit(&self, text: &str) {
-        self.available.query_editor.ime_commit(text);
+    fn takes_text(&self) -> bool {
+        false
     }
 }
 
@@ -160,7 +135,6 @@ impl PluginData {
         cx: Scope,
         disabled: HashSet<VoltID>,
         workspace_disabled: HashSet<VoltID>,
-        editors: Editors,
         common: Rc<CommonData>,
         core_rpc: CoreRpcHandler,
     ) -> Self {
@@ -170,7 +144,7 @@ impl PluginData {
             volts: cx.create_rw_signal(IndexMap::new()),
             total: cx.create_rw_signal(0),
             query_id: cx.create_rw_signal(0),
-            query_editor: editors.make_local(cx, common.clone()),
+            query: cx.create_rw_signal(String::new()),
         };
         let disabled = cx.create_rw_signal(disabled);
         let workspace_disabled = cx.create_rw_signal(workspace_disabled);
@@ -191,8 +165,7 @@ impl PluginData {
             let extra_plugin_paths =
                 plugin.common.window_common.extra_plugin_paths.clone();
 
-            let send = create_ext_action(
-                cx,
+            let send = cx.create_sender(
                 move |volts: Vec<(Option<Vec<u8>>, VoltMetadata)>| {
                     for (icon, meta) in volts {
                         plugin.volt_installed(&meta, &icon);
@@ -221,13 +194,7 @@ impl PluginData {
         {
             let plugin = plugin.clone();
             cx.create_effect(move |s| {
-                let query = plugin
-                    .available
-                    .query_editor
-                    .doc_signal()
-                    .get()
-                    .buffer
-                    .with(|buffer| buffer.to_string());
+                let query = plugin.available.query.get();
                 if s.as_ref() == Some(&query) {
                     return query;
                 }
@@ -244,6 +211,7 @@ impl PluginData {
 
     pub fn volt_installed(&self, volt: &VoltMetadata, icon: &Option<Vec<u8>>) {
         let volt_id = volt.id();
+        self.set_installing(&volt_id, false);
         let (existing, is_latest, volt_data) = self
             .installed
             .try_update(|installed| {
@@ -290,7 +258,7 @@ impl PluginData {
                 "https://plugins.lapce.dev/api/v1/plugins/{}/{}/latest",
                 volt.author, volt.name
             );
-            let send = create_ext_action(self.common.scope, move |info| {
+            let send = self.common.scope.create_sender(move |info| {
                 if let Some(info) = info {
                     latest.set(info);
                 }
@@ -306,6 +274,8 @@ impl PluginData {
 
     pub fn volt_removed(&self, volt: &VoltInfo) {
         let id = volt.id();
+        // An update that it was removed during tells of no end.
+        self.set_installing(&id, false);
         self.installed.update(|installed| {
             installed.swap_remove(&id);
         });
@@ -355,8 +325,10 @@ impl PluginData {
         let query_id = self.available.query_id;
         let current_query_id = self.available.query_id.get_untracked();
         let all = self.all;
-        let send =
-            create_ext_action(self.common.scope, move |new: Result<VoltsInfo>| {
+        let send = self
+            .common
+            .scope
+            .create_sender(move |new: Result<VoltsInfo>| {
                 loading.set(false);
                 if query_id.get_untracked() != current_query_id {
                     return;
@@ -367,7 +339,7 @@ impl PluginData {
                         volts.update(|volts| {
                             volts.extend(new.plugins.into_iter().map(|volt| {
                                 let icon = cx.create_rw_signal(None);
-                                let send = create_ext_action(cx, move |result| {
+                                let send = cx.create_sender(move |result| {
                                     if let Ok(i) = result {
                                         icon.set(Some(i));
                                     }
@@ -488,41 +460,57 @@ impl PluginData {
             return;
         }
 
-        let query = self
-            .available
-            .query_editor
-            .doc()
-            .buffer
-            .with_untracked(|buffer| buffer.to_string());
+        let query = self.available.query.get_untracked();
         let offset = self.available.volts.with_untracked(|v| v.len());
         self.load_available_volts(&query, offset, core_rpc);
     }
 
     pub fn install_volt(&self, info: VoltInfo) {
-        self.available.volts.with_untracked(|volts| {
-            if let Some(volt) = volts.get(&info.id()) {
-                volt.installing.set(true);
-            };
-        });
+        self.set_installing(&info.id(), true);
         if info.wasm {
             self.common.proxy.install_volt(info);
         } else {
             let plugin = self.clone();
-            let send = create_ext_action(self.common.scope, move |result| {
-                if let Ok((meta, icon)) = result {
-                    plugin.volt_installed(&meta, &icon);
-                }
+            let volt = info.clone();
+            let send = self.common.scope.create_sender(move |result| match result {
+                Ok(Some((meta, icon))) => plugin.volt_installed(&meta, &icon),
+                Ok(None) => {}
+                Err(err) => plugin.volt_not_installed(&volt, &reason(&err)),
             });
+            let install = install_theme(info);
             std::thread::spawn(move || {
-                let download = || -> Result<(VoltMetadata, Option<Vec<u8>>)> {
-                    let download_volt_result = download_volt(&info);
-                    let meta = download_volt_result?;
+                let with_icon = |meta: VoltMetadata| {
                     let icon = volt_icon(&meta);
-                    Ok((meta, icon))
+                    (meta, icon)
                 };
-                send(download());
+                send(install().map(|installed| installed.map(with_icon)));
             });
         }
+    }
+
+    /// Tells that `volt` could not be installed, and why.
+    pub fn volt_not_installed(&self, volt: &VoltInfo, why: &str) {
+        self.set_installing(&volt.id(), false);
+        self.tell_not_installed(volt, why);
+    }
+
+    fn tell_not_installed(&self, volt: &VoltInfo, why: &str) {
+        let id = volt.id();
+        let is_update = self.installed.with_untracked(|all| all.contains_key(&id));
+        let (title, what) = match is_update {
+            true => ("Upgrade Plugin", "update"),
+            false => ("Install Plugin", "install"),
+        };
+        let message = format!("Could not {what} {}: {why}", volt.display_name);
+        self.common.show_error(title, message);
+    }
+
+    fn set_installing(&self, id: &VoltID, installing: bool) {
+        self.all.with_untracked(|all| {
+            if let Some(volt) = all.get(id) {
+                volt.installing.set(installing);
+            }
+        });
     }
 
     pub fn plugin_disabled(&self, id: &VoltID) -> bool {
@@ -563,7 +551,10 @@ impl PluginData {
         let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
-            self.disabled.get_untracked().into_iter().collect(),
+            self.workspace_disabled
+                .get_untracked()
+                .into_iter()
+                .collect(),
         );
     }
 
@@ -576,7 +567,10 @@ impl PluginData {
         let db = LapceDb::global();
         db.save_workspace_disabled_volts(
             self.common.workspace.clone(),
-            self.disabled.get_untracked().into_iter().collect(),
+            self.workspace_disabled
+                .get_untracked()
+                .into_iter()
+                .collect(),
         );
     }
 
@@ -586,23 +580,35 @@ impl PluginData {
         } else {
             let plugin = self.clone();
             let info = volt.info();
-            let send =
-                create_ext_action(self.common.scope, move |result: Result<()>| {
-                    if let Ok(()) = result {
-                        plugin.volt_removed(&info);
-                    }
-                });
-            std::thread::spawn(move || {
-                let uninstall = || -> Result<()> {
-                    let path = volt
-                        .dir
-                        .as_ref()
-                        .ok_or_else(|| anyhow::anyhow!("don't have dir"))?;
-                    std::fs::remove_dir_all(path)?;
-                    Ok(())
-                };
-                send(uninstall());
+            let id = info.id();
+            // The uninstall drops an update, whatever becomes of itself.
+            let has_dropped = self.all.with_untracked(|all| {
+                all.get(&id)
+                    .is_some_and(|volt| volt.installing.get_untracked())
             });
+            self.set_installing(&id, false);
+            let send = self.common.scope.create_sender(move |result: Result<()>| {
+                match result {
+                    Ok(()) => plugin.volt_removed(&info),
+                    Err(err) => {
+                        plugin.common.show_error(
+                            "Uninstall Plugin",
+                            format!(
+                                "Could not uninstall {}: {err}",
+                                info.display_name
+                            ),
+                        );
+                        if has_dropped {
+                            plugin.tell_not_installed(
+                                &info,
+                                "it was being uninstalled",
+                            );
+                        }
+                    }
+                }
+            });
+            let uninstall = uninstall_theme(volt);
+            std::thread::spawn(move || send(uninstall()));
         }
     }
 
@@ -819,7 +825,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                 meta.to_owned(),
                                 latest.clone().unwrap_or_else(|| info.to_owned()),
                             );
-                            show_context_menu(menu, None);
+                            Window::current().show_context_menu(menu, None);
                         } else {
                             local_plugin.install_volt(info.to_owned());
                         }
@@ -830,7 +836,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
 
     Scroll::new(
         Stack::new()
-            .stateful_children(
+            .children_from(
                 move || plugin_info.get(),
                 move |plugin_info| {
                     Stack::new()
@@ -952,7 +958,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                 ))
                                 .style(|s| s.absolute())
                                 .on_event_stop(
-                                    LayoutChangedListener,
+                                    floem::event::listener::LayoutChanged,
                                     move |_, e| {
                                         let rect = e.new_box;
                                         if header_rect.get_untracked() != rect {
@@ -980,12 +986,11 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                     let info = info.clone();
                                     if let Some(info) = info {
                                         let cx = Scope::current();
-                                        let send =
-                                            create_ext_action(cx, move |result| {
-                                                if let Ok(md) = result {
-                                                    readme.set(Some(md));
-                                                }
-                                            });
+                                        let send = cx.create_sender(move |result| {
+                                            if let Ok(md) = result {
+                                                readme.set(Some(md));
+                                            }
+                                        });
                                         std::thread::spawn(move || {
                                             let result = PluginData::download_readme(
                                                 &info, &config,
@@ -1064,7 +1069,7 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
             )
             .style(|s| s.min_width_full().justify_center()),
     )
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         if scroll_width.get_untracked() != rect.width() {
             scroll_width.set(rect.width());

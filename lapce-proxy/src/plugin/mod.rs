@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod dap;
+mod given;
 pub mod lsp;
 pub mod psp;
 pub mod wasi;
@@ -10,9 +11,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    thread,
     time::Duration,
 };
 
@@ -20,17 +22,17 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
 use dyn_clone::DynClone;
 use flate2::read::GzDecoder;
+use floem_rope::{Rope, RopeDelta};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     RequestId, RpcError,
     core::CoreRpcHandler,
     dap_types::{self, DapId, RunDebugConfig, SourceBreakpoint, ThreadId},
-    plugin::{PluginId, VoltInfo, VoltMetadata},
+    plugin::{PluginId, VoltID, VoltInfo, VoltMetadata},
     proxy::ProxyRpcHandler,
     style::LineStyle,
     terminal::TermId,
 };
-use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
     CallHierarchyClientCapabilities, CallHierarchyIncomingCall,
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyPrepareParams,
@@ -77,13 +79,14 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use tar::Archive;
-use tracing::error;
+use tempfile::TempDir;
 
 use self::{
     catalog::PluginCatalog,
     dap::DapRpcHandler,
+    given::Given,
     psp::{CloneableCallback, PluginServerRpcHandler, RpcCallback},
-    wasi::{load_volt, start_volt},
+    wasi::load_volt,
 };
 use crate::buffer::language_id_from_path;
 
@@ -151,10 +154,6 @@ pub enum PluginCatalogRpc {
         text: Rope,
     },
     Handler(PluginCatalogNotification),
-    RemoveVolt {
-        volt: VoltInfo,
-        f: Box<dyn CloneableCallback<Value, RpcError>>,
-    },
     Shutdown,
 }
 
@@ -163,10 +162,19 @@ pub enum PluginCatalogNotification {
     UpdatePluginConfigs(HashMap<String, HashMap<String, serde_json::Value>>),
     UnactivatedVolts(Vec<VoltMetadata>),
     PluginServerLoaded(PluginServerRpcHandler),
+    /// The process of a language server has ended, by itself or as it was told to.
+    ServerStopped(PluginId),
     InstallVolt(VoltInfo),
+    /// What the install of this number has fetched, or why it has nothing.
+    VoltFetched(VoltInfo, u64, Result<FetchedVolt>),
+    /// The version that the install of this number has put in its place, or why it could not.
+    VoltInPlace(VoltInfo, u64, Result<VoltMetadata>),
+    /// An uninstall has dropped an install or update of the volt, and then failed itself.
+    InstallDropped(VoltInfo),
     StopVolt(VoltInfo),
     EnableVolt(VoltInfo),
     ReloadVolt(VoltMetadata),
+    RemoveVolt(VoltMetadata),
     DapLoaded(DapRpcHandler),
     DapDisconnected(DapId),
     DapStart {
@@ -227,6 +235,7 @@ pub struct PluginCatalogRpcHandler {
     proxy_rpc: ProxyRpcHandler,
     plugin_tx: Sender<PluginCatalogRpc>,
     plugin_rx: Arc<Mutex<Option<Receiver<PluginCatalogRpc>>>>,
+    given: Arc<Mutex<Given>>,
     #[allow(dead_code)]
     id: Arc<AtomicU64>,
     #[allow(dead_code, clippy::type_complexity)]
@@ -237,6 +246,7 @@ impl PluginCatalogRpcHandler {
     pub fn new(core_rpc: CoreRpcHandler, proxy_rpc: ProxyRpcHandler) -> Self {
         let (plugin_tx, plugin_rx) = crossbeam_channel::unbounded();
         Self {
+            given: Arc::new(Mutex::new(Given::new(core_rpc.clone()))),
             core_rpc,
             proxy_rpc,
             plugin_tx,
@@ -362,9 +372,6 @@ impl PluginCatalogRpcHandler {
                 PluginCatalogRpc::Shutdown => {
                     return;
                 }
-                PluginCatalogRpc::RemoveVolt { volt, f } => {
-                    plugin.shutdown_volt(volt, f);
-                }
             }
         }
     }
@@ -388,6 +395,13 @@ impl PluginCatalogRpcHandler {
             .send(PluginCatalogRpc::Handler(notification))
             .map_err(|e| anyhow!(e.to_string()))?;
         Ok(())
+    }
+
+    /// Tells the catalog, from a thread that has no one else to tell.
+    fn tell(&self, notification: PluginCatalogNotification) {
+        if let Err(err) = self.catalog_notification(notification) {
+            tracing::error!("{:?}", err);
+        }
     }
 
     fn send_request_to_all_plugins<P, Resp>(
@@ -1367,6 +1381,10 @@ impl PluginCatalogRpcHandler {
         ))
     }
 
+    pub fn server_stopped(&self, server: PluginId) -> Result<()> {
+        self.catalog_notification(PluginCatalogNotification::ServerStopped(server))
+    }
+
     pub fn update_plugin_configs(
         &self,
         configs: HashMap<String, HashMap<String, serde_json::Value>>,
@@ -1380,38 +1398,12 @@ impl PluginCatalogRpcHandler {
         self.catalog_notification(PluginCatalogNotification::InstallVolt(volt))
     }
 
-    pub fn stop_volt(&self, volt: VoltInfo) {
-        let rpc = PluginCatalogRpc::RemoveVolt {
-            volt,
-            f: Box::new(|_id: PluginId, rs: Result<Value, RpcError>| {
-                if let Err(e) = rs {
-                    // maybe should send notification
-                    error!("{:?}", e);
-                }
-            }),
-        };
-        if let Err(err) = self.plugin_tx.send(rpc) {
-            tracing::error!("{:?}", err);
-        }
+    pub fn stop_volt(&self, volt: VoltInfo) -> Result<()> {
+        self.catalog_notification(PluginCatalogNotification::StopVolt(volt))
     }
 
-    pub fn remove_volt(&self, volt: VoltMetadata) {
-        let catalog_rpc = self.clone();
-        let volt_clone = volt.clone();
-        let rpc = PluginCatalogRpc::RemoveVolt {
-            volt: volt.info(),
-            f: Box::new(|_id: PluginId, rs: Result<Value, RpcError>| {
-                if let Err(e) = rs {
-                    // maybe should send notification
-                    error!("{:?}", e);
-                } else if let Err(e) = remove_volt(catalog_rpc, volt_clone) {
-                    error!("{:?}", e);
-                }
-            }),
-        };
-        if let Err(err) = self.plugin_tx.send(rpc) {
-            tracing::error!("{:?}", err);
-        }
+    pub fn remove_volt(&self, volt: VoltMetadata) -> Result<()> {
+        self.catalog_notification(PluginCatalogNotification::RemoveVolt(volt))
     }
 
     pub fn reload_volt(&self, volt: VoltMetadata) -> Result<()> {
@@ -1602,115 +1594,252 @@ pub fn volt_icon(volt: &VoltMetadata) -> Option<Vec<u8>> {
     std::fs::read(icon).ok()
 }
 
-pub fn download_volt(volt: &VoltInfo) -> Result<VoltMetadata> {
-    let url = format!(
-        "https://plugins.lapce.dev/api/v1/plugins/{}/{}/{}/download",
-        volt.author, volt.name, volt.version
-    );
+/// The environment variable that names a test's own registry.
+#[cfg(test)]
+const TEST_REGISTRY: &str = "LAPCE_TEST_REGISTRY";
 
-    let resp = crate::get_url(url, None)?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("can't download plugin"));
+fn registry() -> String {
+    #[cfg(test)]
+    if let Ok(registry) = std::env::var(TEST_REGISTRY) {
+        return registry;
     }
-
-    // this is the s3 url
-    let url = resp.text()?;
-
-    let mut resp = crate::get_url(url, None)?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("can't download plugin"));
-    }
-
-    let is_zstd = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        == Some("application/zstd");
-
-    let id = volt.id();
-    let plugin_dir = Directory::plugins_directory()
-        .ok_or_else(|| anyhow!("can't get plugin directory"))?
-        .join(id.to_string());
-    if let Err(err) = fs::remove_dir_all(&plugin_dir) {
-        tracing::error!("{:?}", err);
-    }
-    fs::create_dir_all(&plugin_dir)?;
-
-    if is_zstd {
-        let tar = zstd::Decoder::new(&mut resp).unwrap();
-        let mut archive = Archive::new(tar);
-        archive.unpack(&plugin_dir)?;
-    } else {
-        let tar = GzDecoder::new(&mut resp);
-        let mut archive = Archive::new(tar);
-        archive.unpack(&plugin_dir)?;
-    }
-
-    let meta = load_volt(&plugin_dir)?;
-    Ok(meta)
+    "https://plugins.lapce.dev".to_string()
 }
 
-pub fn install_volt(
-    catalog_rpc: PluginCatalogRpcHandler,
-    workspace: Option<PathBuf>,
-    configurations: Option<HashMap<String, serde_json::Value>>,
+/// Gives what installs or updates the theme `volt`, for a thread of its own. That gives `None` if
+/// the theme was uninstalled since, or is being installed once more.
+pub fn install_theme(
     volt: VoltInfo,
-) -> Result<()> {
-    let download_volt_result = download_volt(&volt);
-    if download_volt_result.is_err() {
-        catalog_rpc
-            .core_rpc
-            .volt_installing(volt, "Could not download Plugin".to_string());
+) -> impl FnOnce() -> Result<Option<VoltMetadata>> + Send {
+    let id = volt.id();
+    let word = say_of_theme(&id);
+    move || {
+        let fetched = FetchedVolt::fetch(&volt);
+        let _alone = CHANGES_PLUGINS.lock();
+        if LAST_WORDS.lock().get(&id) != Some(&word) {
+            return Ok(None);
+        }
+        fetched?.put_in_place().map(Some)
     }
-    let meta = download_volt_result?;
-    let local_catalog_rpc = catalog_rpc.clone();
-    let local_meta = meta.clone();
+}
 
-    if let Err(err) =
-        start_volt(workspace, configurations, local_catalog_rpc, local_meta)
-    {
-        tracing::error!("{:?}", err);
+/// Gives what uninstalls the theme `volt`, for a thread of its own.
+pub fn uninstall_theme(volt: VoltMetadata) -> impl FnOnce() -> Result<()> + Send {
+    say_of_theme(&volt.id());
+    move || {
+        let _alone = CHANGES_PLUGINS.lock();
+        remove_volt_folder(&volt)
     }
-    let icon = volt_icon(&meta);
-    catalog_rpc.core_rpc.volt_installed(meta, icon);
+}
+
+/// The number of the last install or uninstall of each theme, which do not go through the catalog.
+static LAST_WORDS: LazyLock<Mutex<HashMap<VoltID, u64>>> =
+    LazyLock::new(Default::default);
+
+fn say_of_theme(id: &VoltID) -> u64 {
+    let mut words = LAST_WORDS.lock();
+    let word = words.entry(id.clone()).or_default();
+    *word += 1;
+    *word
+}
+
+/// A plugin from the registry that is whole, but not in its place yet. Dropped, it is gone.
+pub struct FetchedVolt {
+    id: VoltID,
+    /// In the folder of plugins, since a rename stays on one volume. Its name begins with a dot,
+    /// which no plugin's does.
+    folder: TempDir,
+}
+
+impl FetchedVolt {
+    fn fetch(volt: &VoltInfo) -> Result<Self> {
+        let url = format!(
+            "{}/api/v1/plugins/{}/{}/{}/download",
+            registry(),
+            volt.author,
+            volt.name,
+            volt.version
+        );
+
+        let resp = crate::get_url(url, None)?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("can't download plugin"));
+        }
+
+        // this is the s3 url
+        let url = resp.text()?;
+
+        let mut resp = crate::get_url(url, None)?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("can't download plugin"));
+        }
+
+        let is_zstd = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            == Some("application/zstd");
+
+        let plugins = Directory::plugins_directory()
+            .ok_or_else(|| anyhow!("can't get plugin directory"))?;
+        remove_left_installs(&plugins);
+        let fetched = Self {
+            id: volt.id(),
+            folder: tempfile::Builder::new()
+                .prefix(FETCHED)
+                .tempdir_in(plugins)?,
+        };
+        let new = fetched.new_folder();
+        fs::create_dir(&new)?;
+        if is_zstd {
+            Archive::new(zstd::Decoder::new(&mut resp)?).unpack(&new)?;
+        } else {
+            Archive::new(GzDecoder::new(&mut resp)).unpack(&new)?;
+        }
+        load_volt(&new)?;
+        Ok(fetched)
+    }
+
+    fn new_folder(&self) -> PathBuf {
+        self.folder.path().join("new")
+    }
+
+    /// Takes the place of the version that is there, which has been stopped. If it cannot, that
+    /// one stays as it is. The caller holds `CHANGES_PLUGINS`.
+    fn put_in_place(self) -> Result<VoltMetadata> {
+        let place = Directory::plugins_directory()
+            .ok_or_else(|| anyhow!("can't get plugin directory"))?
+            .join(self.id.to_string());
+        let old = self.folder.path().join("old");
+        // Of a link only the link is moved, and not the place where the plugin is developed.
+        let is_there = place.symlink_metadata().is_ok();
+        if is_there {
+            try_for_five_seconds(|| fs::rename(&place, &old))?;
+        }
+        // Windows refuses it too while a virus scanner reads what has just been written.
+        let new = self.new_folder();
+        if let Err(err) = try_for_five_seconds(|| fs::rename(&new, &place)) {
+            if is_there && try_for_five_seconds(|| fs::rename(&old, &place)).is_err()
+            {
+                let kept = self.folder.into_path().join("old");
+                return Err(not_put_back(&kept, &err));
+            }
+            return Err(err.into());
+        }
+        if let Err(err) = remove_installed(self.folder.path()) {
+            tracing::error!("the old version of {} is left: {err}", self.id);
+        }
+        load_volt(&place)
+    }
+}
+
+/// The place comes first, as the end of a long message is cut.
+fn not_put_back(kept: &Path, err: &std::io::Error) -> anyhow::Error {
+    let kept = kept.display();
+    anyhow!("the old version is in {kept}, and cannot be put back: {err}")
+}
+
+const FETCHED: &str = ".install-";
+
+/// Removes what installs have left that a closed Lapce has cut short. One that is younger than a
+/// day can still go on, in another window.
+fn remove_left_installs(plugins: &Path) {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    for entry in plugins.read_dir().into_iter().flatten().flatten() {
+        let is_old = || {
+            let changed = entry.metadata().ok()?.modified().ok()?;
+            Some(changed.elapsed().ok()? > DAY)
+        };
+        // The version from before, which could not be put back, is nowhere else.
+        let has_both = ["old", "new"]
+            .iter()
+            .all(|name| entry.path().join(name).symlink_metadata().is_ok());
+        if entry.file_name().to_string_lossy().starts_with(FETCHED)
+            && !has_both
+            && is_old() == Some(true)
+            && let Err(err) = fs::remove_dir_all(entry.path())
+        {
+            tracing::error!("{}: {err}", entry.path().display());
+        }
+    }
+}
+
+/// Held by who changes what is in the folder of plugins.
+static CHANGES_PLUGINS: Mutex<()> = Mutex::new(());
+
+/// Uninstalls `volt`, which has been stopped, from its `installed` folder, and tells how that went.
+fn remove_volt(
+    core_rpc: &CoreRpcHandler,
+    volt: &VoltMetadata,
+    installed: Option<PathBuf>,
+) -> bool {
+    let _alone = CHANGES_PLUGINS.lock();
+    let removed = installed.map_or(Ok(()), |installed| remove_installed(&installed));
+    match &removed {
+        Ok(()) => core_rpc.volt_removed(volt.info(), false),
+        Err(err) => tell_not_uninstalled(core_rpc, volt, err),
+    }
+    removed.is_ok()
+}
+
+fn tell_not_uninstalled(
+    core_rpc: &CoreRpcHandler,
+    volt: &VoltMetadata,
+    err: &impl std::fmt::Display,
+) {
+    core_rpc.show_error(
+        "Uninstall Plugin",
+        format!("Could not uninstall {}: {err}", volt.display_name),
+    );
+}
+
+/// Removes what Lapce has installed of `volt`, and nothing outside the folder of plugins.
+fn remove_volt_folder(volt: &VoltMetadata) -> Result<()> {
+    if let Some(installed) = installed_folder(volt)? {
+        remove_installed(&installed)?;
+    }
     Ok(())
 }
 
-pub fn remove_volt(
-    catalog_rpc: PluginCatalogRpcHandler,
-    volt: VoltMetadata,
-) -> Result<()> {
-    std::thread::spawn(move || -> Result<()> {
-        let path = volt.dir.as_ref().ok_or_else(|| {
-            catalog_rpc
-                .core_rpc
-                .volt_removing(volt.clone(), "Plugin Directory not set".to_string());
-            anyhow::anyhow!("don't have dir")
-        })?;
-        let mut rs = Ok(());
-        // Try to remove dir
-        // This is due to some operating systems not releasing immediately, such as Windows.
-        for _ in 0..2 {
-            rs = std::fs::remove_dir_all(path);
-            if rs.is_err() {
-                std::thread::sleep(Duration::from_millis(500));
-            } else {
-                break;
-            }
+/// The entry of the folder of plugins that `volt` is, `None` if its folder is gone already. An
+/// error for a plugin that Lapce did not install.
+fn installed_folder(volt: &VoltMetadata) -> Result<Option<PathBuf>> {
+    let folder = volt.dir.as_ref().ok_or(anyhow!("it has no folder"))?;
+    if !folder.exists() {
+        return Ok(None);
+    }
+    // `folder` is where links lead to, which can be the place where a plugin is developed.
+    Directory::plugins_directory()
+        .ok_or(anyhow!("there is no folder of plugins"))?
+        .read_dir()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.canonicalize().is_ok_and(|path| path == *folder))
+        .map(Some)
+        .ok_or_else(|| {
+            anyhow!("Lapce did not install it, it is in {}", folder.display())
+        })
+}
+
+/// Removes `installed` from the folder of plugins, if it is there. Of a link only the link goes.
+fn remove_installed(installed: &Path) -> std::io::Result<()> {
+    try_for_five_seconds(|| match fs::remove_dir_all(installed) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    })
+}
+
+/// Windows does not let go of the files of a server before its process has ended.
+fn try_for_five_seconds(
+    change: impl Fn() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    for _ in 0..10 {
+        if change().is_ok() {
+            return Ok(());
         }
-        if let Err(e) = rs {
-            error!("remove_dir_all {:?}", e);
-            eprintln!("Could not delete plugin folder: {e}");
-            catalog_rpc.core_rpc.volt_removing(
-                volt.clone(),
-                "Could not remove Plugin Directory".to_string(),
-            );
-        } else {
-            catalog_rpc.core_rpc.volt_removed(volt.info(), false);
-        }
-        Ok(())
-    });
-    Ok(())
+        thread::sleep(Duration::from_millis(500));
+    }
+    change()
 }
 
 fn client_capabilities() -> ClientCapabilities {

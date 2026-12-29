@@ -10,8 +10,7 @@ use std::{
 };
 
 use floem::{
-    reactive::Scope,
-    receiver_signal::ChannelSignal,
+    reactive::{ChannelSignal, Scope},
     settle::{PendingGuard, PendingWork},
 };
 use lapce_proxy::dispatch::Dispatcher;
@@ -121,6 +120,15 @@ pub fn new_proxy(
     // notification until it has been applied.
     let pending = pending_in(cx);
     proxy_rpc.set_pending_hook(pending.clone());
+    // Before this returns, or a request could come first, which then finds no workspace.
+    proxy_rpc.initialize(
+        workspace.path.clone(),
+        disabled_volts,
+        extra_plugin_paths,
+        plugin_configurations,
+        1,
+        1,
+    );
 
     {
         let core_rpc = core_rpc.clone();
@@ -131,15 +139,6 @@ pub fn new_proxy(
                 core_rpc.notification(CoreNotification::ProxyStatus {
                     status: ProxyStatus::Connecting,
                 });
-                proxy_rpc.initialize(
-                    workspace.path.clone(),
-                    disabled_volts,
-                    extra_plugin_paths,
-                    plugin_configurations,
-                    1,
-                    1,
-                );
-
                 match &workspace.kind {
                     LapceWorkspaceType::Local => {
                         let core_rpc = core_rpc.clone();

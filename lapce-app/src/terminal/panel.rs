@@ -1,8 +1,8 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use floem::{
-    ext_event::create_ext_action,
     reactive::{Memo, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    window::Window,
 };
 use lapce_core::mode::Mode;
 use lapce_rpc::{
@@ -21,7 +21,7 @@ use crate::{
     },
     id::TerminalTabId,
     keypress::{EventRef, KeyPressData, KeyPressFocus, KeyPressHandle},
-    main_split::MainSplitData,
+    main_split::{MainSplitData, dispose_after_update},
     panel::kind::PanelKind,
     window_tab::{CommonData, Focus},
     workspace::LapceWorkspace,
@@ -141,7 +141,7 @@ impl TerminalPanelData {
         keypress: &KeyPressData,
     ) -> Option<KeyPressHandle> {
         if self.tab_info.with_untracked(|info| info.tabs.is_empty()) {
-            self.new_tab(None);
+            self.new_tab(self.default_profile());
         }
 
         let tab = self.active_tab(false);
@@ -165,6 +165,11 @@ impl TerminalPanelData {
         } else {
             None
         }
+    }
+
+    pub fn default_profile(&self) -> Option<TerminalProfile> {
+        let config = self.common.config.get_untracked();
+        config.terminal.get_default_profile()
     }
 
     pub fn new_tab(&self, profile: Option<TerminalProfile>) {
@@ -224,39 +229,27 @@ impl TerminalPanelData {
     }
 
     pub fn close_tab(&self, terminal_tab_id: Option<TerminalTabId>) {
-        if let Some(close_tab) = self
+        let closed_tab = self
             .tab_info
             .try_update(|info| {
-                let mut close_tab = None;
-                if let Some(terminal_tab_id) = terminal_tab_id {
-                    if let Some(index) =
-                        info.tabs.iter().enumerate().find_map(|(index, (_, t))| {
-                            if t.terminal_tab_id == terminal_tab_id {
-                                Some(index)
-                            } else {
-                                None
-                            }
-                        })
-                    {
-                        close_tab = Some(
-                            info.tabs.remove(index).1.terminals.get_untracked(),
-                        );
-                    }
+                let closed_tab = if let Some(terminal_tab_id) = terminal_tab_id {
+                    info.tabs
+                        .iter()
+                        .position(|(_, t)| t.terminal_tab_id == terminal_tab_id)
+                        .map(|index| info.tabs.remove(index).1)
                 } else {
                     let active = info.active.min(info.tabs.len().saturating_sub(1));
-                    if !info.tabs.is_empty() {
-                        info.tabs.remove(active);
-                    }
-                }
-                let new_active = info.active.min(info.tabs.len().saturating_sub(1));
-                info.active = new_active;
-                close_tab
+                    (!info.tabs.is_empty()).then(|| info.tabs.remove(active).1)
+                };
+                info.active = info.active.min(info.tabs.len().saturating_sub(1));
+                closed_tab
             })
-            .flatten()
-        {
-            for (_, data) in close_tab {
+            .flatten();
+        if let Some(tab) = closed_tab {
+            for (_, data) in tab.terminals.get_untracked() {
                 data.stop();
             }
+            dispose_after_update(tab.scope);
         }
         self.update_debug_active_term();
     }
@@ -310,7 +303,7 @@ impl TerminalPanelData {
             let terminal_data = TerminalData::new(
                 tab.scope,
                 self.workspace.clone(),
-                None,
+                self.default_profile(),
                 self.common.clone(),
             );
             let i = terminal_data.scope.create_rw_signal(0);
@@ -354,7 +347,11 @@ impl TerminalPanelData {
     }
 
     pub fn close_terminal(&self, term_id: &TermId) {
-        if let Some((_, tab, index, _)) = self.get_terminal_in_tab(term_id) {
+        if let Some((_, tab, index, terminal)) = self.get_terminal_in_tab(term_id) {
+            if tab.terminals.with_untracked(|terminals| terminals.len()) == 1 {
+                self.close_tab(Some(tab.terminal_tab_id));
+                return;
+            }
             let active = tab.active.get_untracked();
             let len = tab
                 .terminals
@@ -363,15 +360,13 @@ impl TerminalPanelData {
                     terminals.len()
                 })
                 .unwrap();
-            if len == 0 {
-                self.close_tab(Some(tab.terminal_tab_id));
-            } else {
-                let new_active = active.min(len.saturating_sub(1));
-                if new_active != active {
-                    tab.active.set(new_active);
-                    self.update_debug_active_term();
-                }
+            terminal.stop();
+            dispose_after_update(terminal.scope);
+            let new_active = active.min(len.saturating_sub(1));
+            if new_active != active {
+                tab.active.set(new_active);
             }
+            self.update_debug_active_term();
         }
     }
 
@@ -519,6 +514,7 @@ impl TerminalPanelData {
             terminals[index] =
                 (new_terminal.scope.create_rw_signal(0), new_terminal);
         });
+        dispose_after_update(terminal.scope);
         self.debug.active_term.set(Some(new_term_id));
         self.focus_terminal(new_term_id);
         Some(())
@@ -679,7 +675,7 @@ impl TerminalPanelData {
         if let Some(dap) = dap {
             dap.stopped(self.cx, stopped, stack_frames, variables);
         }
-        floem::action::focus_window();
+        Window::current().focus();
     }
 
     pub fn dap_continue(&self, term_id: TermId) -> Option<()> {
@@ -785,7 +781,7 @@ impl TerminalPanelData {
     pub fn dap_frame_scopes(&self, dap_id: DapId, frame_id: usize) {
         if let Some(dap) = self.debug.daps.get_untracked().get(&dap_id) {
             let variables = dap.variables;
-            let send = create_ext_action(self.common.scope, move |result| {
+            let send = self.common.scope.create_sender(move |result| {
                 if let Ok(ProxyResponse::DapGetScopesResponse { scopes }) = result {
                     variables.update(|dap_var| {
                         dap_var.children = scopes

@@ -9,7 +9,7 @@ use std::{
 
 use crossbeam_channel::{Receiver, Sender};
 use lsp_types::{
-    CancelParams, CompletionResponse, LogMessageParams, ProgressParams,
+    CancelParams, CompletionResponse, LogMessageParams, MessageType, ProgressParams,
     PublishDiagnosticsParams, ShowMessageParams, SignatureHelp,
 };
 use parking_lot::Mutex;
@@ -24,7 +24,7 @@ use crate::{
     file::PathObject,
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
-    source_control::DiffInfo,
+    source_control::{DiffInfo, PieceOfWork, Review, ReviewBase, ReviewError},
     terminal::TermId,
 };
 
@@ -78,6 +78,9 @@ pub enum CoreNotification {
     ServerStatus {
         params: ServerStatusParams,
     },
+    /// A plugin or a language server has started or ended, so what is asked of them has other
+    /// answers now.
+    ServersChanged {},
     WorkDoneProgress {
         progress: ProgressParams,
     },
@@ -103,16 +106,27 @@ pub enum CoreNotification {
         volt: VoltInfo,
         error: String,
     },
-    VoltRemoving {
-        volt: VoltMetadata,
-        error: String,
-    },
     VoltRemoved {
         volt: VoltInfo,
         only_installing: bool,
     },
     DiffInfo {
         diff: DiffInfo,
+    },
+    /// The review against `base`, the one asked for last.
+    Review {
+        base: ReviewBase,
+        review: Result<Review, ReviewError>,
+        /// The files that have comments, as they were asked for, each with the id of its text on
+        /// disk if it has one.
+        texts: Vec<(String, Option<String>)>,
+    },
+    /// What the comments of the review belong to, told before anything is compared.
+    PieceOfWork {
+        /// None where there is no repository.
+        work: Option<PieceOfWork>,
+        /// The clock of the repository's machine, in seconds since 1970.
+        now: i64,
     },
     UpdateTerminal {
         term_id: TermId,
@@ -313,10 +327,6 @@ impl CoreRpcHandler {
         self.notification(CoreNotification::VoltInstalling { volt, error });
     }
 
-    pub fn volt_removing(&self, volt: VoltMetadata, error: String) {
-        self.notification(CoreNotification::VoltRemoving { volt, error });
-    }
-
     pub fn volt_removed(&self, volt: VoltInfo, only_installing: bool) {
         self.notification(CoreNotification::VoltRemoved {
             volt,
@@ -344,12 +354,21 @@ impl CoreRpcHandler {
         self.notification(CoreNotification::ServerStatus { params });
     }
 
+    pub fn servers_changed(&self) {
+        self.notification(CoreNotification::ServersChanged {});
+    }
+
     pub fn work_done_progress(&self, progress: ProgressParams) {
         self.notification(CoreNotification::WorkDoneProgress { progress });
     }
 
     pub fn show_message(&self, title: String, message: ShowMessageParams) {
         self.notification(CoreNotification::ShowMessage { title, message });
+    }
+
+    pub fn show_error(&self, title: &str, message: String) {
+        let typ = MessageType::ERROR;
+        self.show_message(title.to_string(), ShowMessageParams { typ, message });
     }
 
     pub fn log_message(&self, message: LogMessageParams, target: String) {

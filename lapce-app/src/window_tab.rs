@@ -1,6 +1,6 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashSet},
-    env,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -12,29 +12,31 @@ use std::{
 
 use alacritty_terminal::vte::ansi::Handler;
 use floem::{
-    ViewId,
-    action::{TimerToken, open_file, remove_overlay},
+    Timer, ViewId,
     event::ImeEvent,
-    ext_event::create_ext_action,
-    file::FileDialogOptions,
+    file::FileDialog,
     kurbo::Size,
     peniko::kurbo::{Point, Rect, Vec2},
     prelude::SignalTrack,
+    reactive::ChannelSignal,
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
-        WriteSignal,
+        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith, WriteSignal,
     },
-    receiver_signal::ChannelSignal,
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
-    views::editor::core::buffer::rope_text::RopeText,
+    views::editor::{core::buffer::rope_text::RopeText, text::SystemClipboard},
+    window::Window,
 };
 use im::HashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use lapce_core::{
-    command::FocusCommand, cursor::CursorAffinity, directory::Directory, meta,
-    mode::Mode, register::Register,
+    command::{EditCommand, FocusCommand},
+    cursor::CursorAffinity,
+    directory::Directory,
+    mode::{Mode, Modes},
+    register::{Clipboard, Register},
 };
 use lapce_rpc::{
     RpcError,
@@ -44,12 +46,11 @@ use lapce_rpc::{
     file::{Naming, PathObject},
     plugin::PluginId,
     proxy::{ProxyResponse, ProxyRpcHandler, ProxyStatus},
-    source_control::FileDiff,
+    source_control::{FileDiff, HEAD, INDEX, ReviewBase},
     terminal::TermId,
 };
 use lsp_types::{
-    CodeActionOrCommand, CodeLens, Diagnostic, ProgressParams, ProgressToken,
-    ShowMessageParams,
+    CodeActionOrCommand, CodeLens, ProgressParams, ProgressToken, ShowMessageParams,
 };
 use serde_json::Value;
 use tracing::{Level, debug, error, event};
@@ -57,27 +58,31 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
+    caret_note::{CaretNote, ReadOnly, Why},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
         CommandExecuted, CommandKind, InternalCommand, LapceCommand,
-        LapceWorkbenchCommand, WindowCommand,
+        LapceWorkbenchCommand, OnText, WindowCommand,
     },
     completion::{CompletionData, CompletionStatus},
     config::LapceConfig,
     db::LapceDb,
     debug::{DapData, LapceBreakpoint, RunDebugMode, RunDebugProcess},
-    doc::{DocContent, LeftOut, SaveBy},
+    diagnostics::EditorDiagnostic,
+    doc::{DocContent, DocHistory, LeftOut, SaveBy},
     editor::{
-        InlineFindDirection,
+        EditorData, InlineFindDirection,
         location::{EditorLocation, EditorPosition},
+        reading::mode_to_read,
+        unified::DiffView,
     },
     editor_tab::EditorTabChild,
     file_explorer::data::FileExplorerData,
     find::Find,
-    focus_target::{FocusTarget, FocusTargets},
+    focus_target::{FocusTarget, FocusTargets, FocusedField},
     global_search::GlobalSearchData,
     hover::HoverData,
-    id::WindowTabId,
+    id::{WindowMessageId, WindowTabId},
     inline_completion::InlineCompletionData,
     keypress::{EventRef, KeyPressData, KeyPressFocus, condition::Condition},
     listener::Listener,
@@ -93,12 +98,19 @@ use crate::{
     plugin::PluginData,
     proxy::{ProxyData, new_proxy},
     rename::RenameData,
+    review::{
+        ReviewData, Reviewing, Step,
+        comment_box::OpenBoxKeys,
+        commented::CommentedWork,
+        turn::{Compared, DiffOrigin},
+    },
     source_control::SourceControlData,
     terminal::{
         event::{TermEvent, TermNotification, terminal_update_process},
         panel::TerminalPanelData,
     },
     tracing::*,
+    unsaved_tabs,
     window::WindowCommonData,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
@@ -157,15 +169,35 @@ pub struct CommonData {
     pub dragging: RwSignal<Option<DragContent>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
     pub proxy_status: RwSignal<Option<ProxyStatus>>,
-    pub mouse_hover_timer: RwSignal<TimerToken>,
+    pub mouse_hover_timer: RwSignal<Option<Timer>>,
     pub breakpoints: RwSignal<BTreeMap<PathBuf, BTreeMap<usize, LapceBreakpoint>>>,
     // the current focused view which will receive keyboard events
-    pub keyboard_focus: RwSignal<Option<ViewId>>,
+    pub keyboard_focus: RwSignal<Option<FocusedField>>,
     pub focus_targets: FocusTargets,
     pub window_common: Rc<WindowCommonData>,
+    /// There while review is on.
+    pub reviewing: RwSignal<Option<Reviewing>>,
+    /// How each difference of the window tab is shown.
+    pub diff_view: RwSignal<DiffView>,
+    pub caret_note: RwSignal<Option<CaretNote>>,
+    /// The comments of the work that is reviewed.
+    pub commented: CommentedWork,
+    /// The note's place in the window.
+    pub caret_note_rect: RwSignal<Rect>,
+    /// The key pressed last found the note that there is no change further on.
+    no_change_told: Rc<Cell<Option<Step>>>,
 }
 
 impl CommonData {
+    /// Whether review is on: no command changes a file then.
+    pub fn is_reviewing(&self) -> bool {
+        self.reviewing.with(Option::is_some)
+    }
+
+    pub fn is_reviewing_untracked(&self) -> bool {
+        self.reviewing.with_untracked(Option::is_some)
+    }
+
     pub fn show_error(&self, title: &str, message: String) {
         self.internal_command.send(InternalCommand::ShowError {
             title: title.to_string(),
@@ -175,11 +207,18 @@ impl CommonData {
 
     /// Moves a file or a folder to the trash, and closes the tabs that have no unsaved text of it.
     pub fn trash(&self, path: PathBuf) {
+        self.trash_then(path, || {});
+    }
+
+    /// [`trash`](Self::trash), and then runs `then` if the file or folder went there.
+    pub fn trash_then(&self, path: PathBuf, then: impl FnOnce() + 'static) {
         let internal_command = self.internal_command;
         let trashed = path.clone();
-        let send = create_ext_action(self.scope, move |result| match result {
+        let send = self.scope.create_sender(move |result| match result {
             Ok(_) => {
-                internal_command.send(InternalCommand::PathDeleted { path: trashed })
+                internal_command
+                    .send(InternalCommand::PathDeleted { path: trashed });
+                then();
             }
             Err(RpcError { message, .. }) => {
                 internal_command.send(InternalCommand::ShowError {
@@ -204,6 +243,14 @@ impl std::fmt::Debug for CommonData {
     }
 }
 
+/// A message shown over the window until it is closed.
+#[derive(Clone)]
+pub struct WindowMessage {
+    pub id: WindowMessageId,
+    pub title: String,
+    pub message: ShowMessageParams,
+}
+
 #[derive(Clone)]
 pub struct WindowTabData {
     pub scope: Scope,
@@ -218,6 +265,7 @@ pub struct WindowTabData {
     pub code_action: RwSignal<CodeActionData>,
     pub code_lens: RwSignal<Option<ViewId>>,
     pub source_control: SourceControlData,
+    pub review: ReviewData,
     pub rename: RenameData,
     pub global_search: GlobalSearchData,
     pub call_hierarchy_data: CallHierarchyData,
@@ -228,9 +276,8 @@ pub struct WindowTabData {
     pub status_height: RwSignal<f64>,
     pub proxy: ProxyData,
     pub set_config: WriteSignal<Arc<LapceConfig>>,
-    pub update_in_progress: RwSignal<bool>,
     pub progresses: RwSignal<IndexMap<ProgressToken, WorkProgress>>,
-    pub messages: RwSignal<Vec<(String, ShowMessageParams)>>,
+    pub messages: RwSignal<Vec<WindowMessage>>,
     pub common: Rc<CommonData>,
 }
 
@@ -247,6 +294,14 @@ impl KeyPressFocus for WindowTabData {
         Mode::Normal
     }
 
+    /// Without modal editing the keys bound for inserting are for a tab without an editor too.
+    fn is_in_modes(&self, modes: Modes) -> bool {
+        let is_modal = self.common.config.get_untracked().core.modal;
+        let is_workbench = self.common.focus.get_untracked() == Focus::Workbench;
+        modes.contains(Modes::NORMAL)
+            || (is_workbench && !is_modal && modes.contains(Modes::INSERT))
+    }
+
     fn check_condition(&self, condition: Condition) -> bool {
         match condition {
             Condition::PanelFocus => {
@@ -255,6 +310,9 @@ impl KeyPressFocus for WindowTabData {
             Condition::SourceControlFocus => {
                 self.common.focus.get_untracked()
                     == Focus::Panel(PanelKind::SourceControl)
+            }
+            Condition::ReviewFocus => {
+                self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review)
             }
             Condition::FileExplorerFocus => {
                 self.common.focus.get_untracked()
@@ -267,12 +325,22 @@ impl KeyPressFocus for WindowTabData {
     fn run_command(
         &self,
         command: &LapceCommand,
-        _count: Option<usize>,
-        _mods: Modifiers,
+        count: Option<usize>,
+        mods: Modifiers,
     ) -> CommandExecuted {
         match &command.kind {
             CommandKind::Workbench(cmd) => {
                 self.run_workbench_command(cmd.clone(), None);
+            }
+            CommandKind::Focus(FocusCommand::Search)
+                if self.is_in_a_panel_of_lapces_own() =>
+            {
+                let active_editor = self.main_split.active_editor.get_untracked();
+                let Some(editor) = active_editor else {
+                    return CommandExecuted::No;
+                };
+                self.common.focus.set(Focus::Workbench);
+                return editor.run_command(command, count, mods);
             }
             CommandKind::Focus(cmd) => {
                 if self.common.focus.get_untracked() == Focus::Workbench {
@@ -320,6 +388,10 @@ impl KeyPressFocus for WindowTabData {
     }
 
     fn receive_char(&self, _c: &str) {}
+
+    fn takes_text(&self) -> bool {
+        false
+    }
 }
 
 impl WindowTabData {
@@ -348,15 +420,7 @@ impl WindowTabData {
         let mut all_disabled_volts = disabled_volts.clone();
         all_disabled_volts.extend(workspace_disabled_volts.clone());
 
-        let workspace_info = if workspace.path.is_some() {
-            db.get_workspace_info(&workspace).ok()
-        } else {
-            let mut info = db.get_workspace_info(&workspace).ok();
-            if let Some(info) = info.as_mut() {
-                info.split.children.clear();
-            }
-            info
-        };
+        let workspace_info = db.get_workspace_info(&workspace).ok();
 
         let config = LapceConfig::load(
             &workspace,
@@ -437,23 +501,56 @@ impl WindowTabData {
             workbench_size: cx.create_rw_signal(Size::ZERO),
             config,
             proxy_status,
-            mouse_hover_timer: cx.create_rw_signal(TimerToken::INVALID),
+            mouse_hover_timer: cx.create_rw_signal(None),
             window_origin: cx.create_rw_signal(Point::ZERO),
             breakpoints: cx.create_rw_signal(BTreeMap::new()),
             keyboard_focus: cx.create_rw_signal(None),
             focus_targets: FocusTargets::new(cx),
             window_common: window_common.clone(),
+            reviewing: cx.create_rw_signal(
+                workspace_info.as_ref().and_then(|info| info.reviewing),
+            ),
+            diff_view: cx.create_rw_signal(
+                workspace_info
+                    .as_ref()
+                    .and_then(|info| info.diff_view)
+                    .unwrap_or_else(|| LapceDb::global().get_diff_view()),
+            ),
+            caret_note: cx.create_rw_signal(None),
+            commented: CommentedWork::new(cx),
+            caret_note_rect: cx.create_rw_signal(Rect::ZERO),
+            no_change_told: Rc::default(),
         });
 
         let main_split = MainSplitData::new(cx, common.clone());
+        {
+            let main_split = main_split.clone();
+            let hover = common.hover.clone();
+            cx.create_effect(move |_| {
+                let is_there = || {
+                    let editor_id = hover.editor_id.get();
+                    let editor = main_split.editors.editor(editor_id);
+                    let shown = editor.map(|e| e.doc_signal().get().buffer_id);
+                    shown == hover.buffer_id.get()
+                        && main_split.is_in_front(editor_id)
+                };
+                if hover.active.get() && !is_there() {
+                    hover.active.set(false);
+                }
+            });
+        }
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
-        let source_control =
-            SourceControlData::new(cx, main_split.editors, common.clone());
+        let source_control = SourceControlData::new(cx, common.clone());
+        if let Some(info) = workspace_info.as_ref() {
+            source_control.message.set(info.commit_message.clone());
+        }
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
-        if let Some(info) = workspace_info.as_ref() {
+        if workspace.path.is_none() {
+            unsaved_tabs::open(db.take_unsaved_tabs(&workspace.kind), &main_split);
+        } else if let Some(info) = workspace_info.as_ref() {
             let root_split = main_split.root_split;
             info.split.to_data(main_split.clone(), None, root_split);
         } else {
@@ -476,12 +573,20 @@ impl WindowTabData {
             });
         }
 
+        let review_base =
+            workspace_info.as_ref().map(|info| info.review_base.clone());
+        let review = ReviewData::new(
+            cx,
+            review_base.unwrap_or(ReviewBase::Automatic),
+            main_split.clone(),
+        );
         let palette = PaletteData::new(
             cx,
             workspace.clone(),
             main_split.clone(),
             keypress.read_only(),
             source_control.clone(),
+            review.clone(),
             common.clone(),
         );
 
@@ -511,8 +616,8 @@ impl WindowTabData {
                     .get_panel_orders()
                     .unwrap_or_else(|_| default_panel_order());
                 PanelData {
+                    styles: cx.create_rw_signal(i.panel.styles_in(&panel_order)),
                     panels: cx.create_rw_signal(panel_order),
-                    styles: cx.create_rw_signal(i.panel.styles.clone()),
                     size: cx.create_rw_signal(i.panel.size.clone()),
                     available_size: panel_available_size,
                     sections: cx.create_rw_signal(
@@ -571,7 +676,6 @@ impl WindowTabData {
             cx,
             HashSet::from_iter(disabled_volts),
             HashSet::from_iter(workspace_disabled_volts),
-            main_split.editors,
             common.clone(),
             proxy.core_rpc.clone(),
         );
@@ -611,6 +715,7 @@ impl WindowTabData {
             code_action,
             code_lens: cx.create_rw_signal(None),
             source_control,
+            review,
             plugin,
             rename,
             global_search,
@@ -626,11 +731,11 @@ impl WindowTabData {
             status_height,
             proxy,
             set_config,
-            update_in_progress: cx.create_rw_signal(false),
             progresses: cx.create_rw_signal(IndexMap::new()),
             messages: cx.create_rw_signal(Vec::new()),
             common,
         };
+        window_tab_data.follow_comments(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -647,6 +752,42 @@ impl WindowTabData {
                 }
             });
         }
+
+        {
+            let editors = window_tab_data.main_split.editors;
+            let common = window_tab_data.common.clone();
+            cx.create_effect(move |before: Option<(bool, bool)>| {
+                let is_modal = common.config.with(|config| config.core.modal);
+                let now = (is_modal, common.is_reviewing());
+                let has_review = |(_, is_reviewing): (bool, bool)| is_reviewing;
+                if before.is_some_and(|before| {
+                    before != now && (has_review(before) || has_review(now))
+                }) {
+                    let editors = editors.0.get_untracked();
+                    editors.values().for_each(EditorData::take_the_mode_left);
+                }
+                now
+            });
+        }
+
+        {
+            let panel = window_tab_data.panel.clone();
+            let review = window_tab_data.review.clone();
+            let common = window_tab_data.common.clone();
+            let shown = cx.create_memo(move |_| {
+                panel.is_panel_shown(&PanelKind::Review, true)
+            });
+            cx.create_effect(move |_| {
+                let is_asked = shown.get() || common.is_reviewing();
+                let base = is_asked.then(|| review.choice());
+                Effect::untrack(|| review.set_base(base));
+            });
+            window_tab_data
+                .review
+                .list_comments(cx, move || shown.get());
+        }
+
+        window_tab_data.main_split.turn_what_is_in_sight();
 
         {
             let window_tab_data = window_tab_data.clone();
@@ -776,6 +917,10 @@ impl WindowTabData {
         data: Option<Value>,
     ) {
         use LapceWorkbenchCommand::*;
+        if cmd.on_text() == OnText::Edits && self.common.is_reviewing_untracked() {
+            self.refuse_edit();
+            return;
+        }
         match cmd {
             // ==== Modal ====
             EnableModal => {
@@ -791,17 +936,17 @@ impl WindowTabData {
             OpenFolder => {
                 if !self.workspace.kind.is_remote() {
                     let window_command = self.common.window_common.window_command;
-                    let mut options = FileDialogOptions::new().title("Choose a folder").select_directories();
+                    let mut options = FileDialog::new().title("Choose a folder").select_directories();
                     options = if let Some(parent) = self.workspace.path.as_ref().and_then(|x| x.parent()) {
                         options.force_starting_directory(parent)
                     } else {
                         options
                     };
-                    open_file(options, move |file| {
-                        if let Some(mut file) = file {
+                    options.open(move |file| {
+                        if let Some(file) = file {
                             let workspace = LapceWorkspace {
                                 kind: LapceWorkspaceType::Local,
-                                path: Some(if let Some(path) = file.path.pop() {
+                                path: Some(if let Some(path) = file.paths().last().cloned() {
                                     path
                                 } else {
                                     tracing::error!("No path");
@@ -834,11 +979,11 @@ impl WindowTabData {
             OpenFile => {
                 if !self.workspace.kind.is_remote() {
                     let internal_command = self.common.internal_command;
-                    let options = FileDialogOptions::new().title("Choose a file");
-                    open_file(options, move |file| {
-                        if let Some(mut file) = file {
+                    let options = FileDialog::new().title("Choose a file");
+                    options.open(move |file| {
+                        if let Some(file) = file {
                             internal_command.send(InternalCommand::OpenFile {
-                                path: if let Some(path) = file.path.pop() {
+                                path: if let Some(path) = file.paths().last().cloned() {
                                     path
                                 } else {
                                     tracing::error!("No path");
@@ -856,7 +1001,7 @@ impl WindowTabData {
             }
             RevealActiveFileInFileExplorer => {
                 if let Some(editor_data) = self.main_split.active_editor.get() {
-                    let doc = editor_data.doc();
+                    let doc = editor_data.file_doc();
                     let path = if let DocContent::File { path, .. } =
                         doc.content.get_untracked()
                     {
@@ -994,11 +1139,20 @@ impl WindowTabData {
                 }
             }
 
-            InstallTheme => {}
             ExportCurrentThemeSettings => {
                 self.main_split.export_theme();
             }
-            ToggleInlayHints => {}
+            ToggleInlayHints => {
+                let shown = self
+                    .common
+                    .config
+                    .with_untracked(|config| config.editor.enable_inlay_hints);
+                LapceConfig::update_file(
+                    "editor",
+                    "enable-inlay-hints",
+                    toml_edit::Value::from(!shown),
+                );
+            }
 
             // ==== Window ====
             ReloadWindow => {
@@ -1118,13 +1272,7 @@ impl WindowTabData {
 
             // ==== Terminal ====
             NewTerminalTab => {
-                self.terminal.new_tab(
-                    self.common
-                        .config
-                        .get_untracked()
-                        .terminal
-                        .get_default_profile(),
-                );
+                self.terminal.new_tab(self.terminal.default_profile());
                 if !self.panel.is_panel_visible(&PanelKind::Terminal) {
                     self.panel.show_panel(&PanelKind::Terminal);
                 }
@@ -1195,7 +1343,9 @@ impl WindowTabData {
             PaletteSymbol => {
                 self.palette.run(PaletteKind::DocumentSymbol);
             }
-            PaletteWorkspaceSymbol => {}
+            PaletteWorkspaceSymbol => {
+                self.palette.run(PaletteKind::WorkspaceSymbol);
+            }
             PaletteCommand => {
                 self.palette.run(PaletteKind::Command);
             }
@@ -1218,6 +1368,13 @@ impl WindowTabData {
                 self.palette.run(PaletteKind::Language);
             }
             ChangeFileLineEnding => {
+                let editor = self.main_split.active_editor.get_untracked();
+                if let Some(editor) = editor.filter(|on| on.doc().is_of_both())
+                    && let Some(why) = editor.read_only()
+                {
+                    editor.show_note(Why::ReadOnly(why));
+                    return;
+                }
                 self.palette.run(PaletteKind::LineEnding);
             }
             DiffFiles => self.palette.run(PaletteKind::DiffFiles),
@@ -1336,6 +1493,9 @@ impl WindowTabData {
             ToggleSourceControlFocus => {
                 self.toggle_panel_focus(PanelKind::SourceControl);
             }
+            ToggleReviewFocus => {
+                self.toggle_panel_focus(PanelKind::Review);
+            }
             TogglePluginFocus => {
                 self.toggle_panel_focus(PanelKind::Plugin);
             }
@@ -1345,6 +1505,16 @@ impl WindowTabData {
             ToggleProblemFocus => {
                 self.toggle_panel_focus(PanelKind::Problem);
             }
+            ReplaceNext => {
+                let main_split = &self.main_split;
+                let editor = main_split.active_editor.get_untracked();
+                if let Some(editor) = editor
+                    && self.common.find.visual.get_untracked()
+                {
+                    let text = main_split.replace_editor.text().to_string();
+                    editor.replace_next(&text);
+                }
+            }
             ToggleSearchFocus => {
                 self.toggle_panel_focus(PanelKind::Search);
             }
@@ -1353,6 +1523,9 @@ impl WindowTabData {
             }
             ToggleSourceControlVisual => {
                 self.toggle_panel_visual(PanelKind::SourceControl);
+            }
+            ToggleReviewVisual => {
+                self.toggle_panel_visual(PanelKind::Review);
             }
             TogglePluginVisual => {
                 self.toggle_panel_visual(PanelKind::Plugin);
@@ -1397,29 +1570,44 @@ impl WindowTabData {
             SourceControlCommit => {
                 self.source_control.commit();
             }
-            SourceControlCopyActiveFileRemoteUrl => {}
-            SourceControlDiscardActiveFileChanges => {}
+            SourceControlCopyActiveFileRemoteUrl => {
+                self.with_active_file_remote_url(|url| {
+                    SystemClipboard::new().put_string(url);
+                });
+            }
+            SourceControlDiscardActiveFileChanges => {
+                self.discard_active_file_changes();
+            }
             SourceControlDiscardTargetFileChanges => {
                 if let Some(diff) = data
                     .and_then(|data| serde_json::from_value::<FileDiff>(data).ok())
                 {
-                    match diff {
-                        FileDiff::Added(path) => {
-                            self.common.trash(path);
-                        }
-                        FileDiff::Modified(path) | FileDiff::Deleted(path) => {
-                            self.common.proxy.git_discard_files_changes(vec![path]);
-                        }
-                        FileDiff::Renamed(old_path, new_path) => {
-                            self.common
-                                .proxy
-                                .git_discard_files_changes(vec![old_path]);
-                            self.common.trash(new_path);
-                        }
-                    }
+                    self.discard_changes(diff);
                 }
             }
-            SourceControlDiscardWorkspaceChanges => {}
+
+            // ==== Review ====
+            ToggleReview => self.toggle_review(),
+            ReviewChooseBase => {
+                self.palette.run(PaletteKind::ReviewBase);
+            }
+            ReviewNextFile => self.review_step(Step::Next),
+            ReviewPreviousFile => self.review_step(Step::Previous),
+            DiffSideBySide => self.show_diffs_as(|_| DiffView::SideBySide),
+            DiffUnified => self.show_diffs_as(|_| DiffView::Unified),
+            DiffFullFile => self.show_diffs_as(|_| DiffView::FullFile),
+            NextDiffView => self.show_diffs_as(DiffView::next),
+            Comment => self.comment(),
+            UndoDeleteComment => self.bring_back_comment(),
+            NextComment => self.review.go_to_next_comment(),
+            CopyComments => self.review.copy_comments(false),
+            CopyAllComments => self.review.copy_comments(true),
+            OtherSideOfDiff => {
+                if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
+                {
+                    diff.go_to_other_side();
+                }
+            }
 
             // ==== UI ====
             ShowAbout => {
@@ -1428,46 +1616,8 @@ impl WindowTabData {
 
             // ==== Updating ====
             RestartToUpdate => {
-                if let Some(release) = self
-                    .common
-                    .window_common
-                    .latest_release
-                    .get_untracked()
-                    .as_ref()
-                {
-                    let release = release.clone();
-                    let update_in_progress = self.update_in_progress;
-                    if release.version != *meta::VERSION {
-                        if let Ok(process_path) = env::current_exe() {
-                            update_in_progress.set(true);
-                            let send = create_ext_action(
-                                self.common.scope,
-                                move |_started| {
-                                    update_in_progress.set(false);
-                                },
-                            );
-                            std::thread::Builder::new().name("RestartToUpdate".to_owned()).spawn(move || {
-                                let do_update = || -> anyhow::Result<()> {
-                                    let src =
-                                        crate::update::download_release(&release)?;
-
-                                    let path =
-                                        crate::update::extract(&src, &process_path)?;
-
-                                    crate::update::restart(&path)?;
-
-                                    Ok(())
-                                };
-
-                                if let Err(err) = do_update() {
-                                    error!("Failed to update: {err}");
-                                }
-
-                                send(false);
-                            }).unwrap();
-                        }
-                    }
-                }
+                let window_command = self.common.window_common.window_command;
+                window_command.send(WindowCommand::RestartToUpdate);
             }
 
             // ==== Movement ====
@@ -1504,9 +1654,14 @@ impl WindowTabData {
             NextError => {
                 self.main_split.next_error();
             }
-            PreviousError => {}
+            PreviousError => {
+                self.main_split.previous_error();
+            }
             Quit => {
-                floem::quit_app();
+                self.common
+                    .window_common
+                    .window_command
+                    .send(WindowCommand::Quit);
             }
             RevealInPanel => {
                 if let Some(editor_data) =
@@ -1517,42 +1672,23 @@ impl WindowTabData {
                         .section_open(PanelSection::FileExplorer).update(|x| {
                         *x = true;
                     });
-                    if let DocContent::File {path, ..} = editor_data.doc().content.get_untracked() {
+                    if let DocContent::File {path, ..} = editor_data.file_doc().content.get_untracked() {
                         self.file_explorer.reveal_in_file_tree(path);
                     }
                 }
             }
             SourceControlOpenActiveFileRemoteUrl => {
-                if let Some(editor_data) =
-                    self.main_split.active_editor.get_untracked()
-                {
-                    if let DocContent::File {path, ..} = editor_data.doc().content.get_untracked() {
-                        let offset = editor_data.cursor().with_untracked(|c| c.offset());
-                        let line = editor_data.doc()
-                            .buffer
-                            .with_untracked(|buffer| buffer.line_of_offset(offset));
-                        self.common.proxy.git_get_remote_file_url(
-                            path,
-                            create_ext_action(self.scope, move |result| {
-                                if let Ok(ProxyResponse::GitGetRemoteFileUrl {
-                                              file_url
-                                          }) = result
-                                {
-                                    if let Err(err) = open::that(format!("{}#L{}", file_url, line)) {
-                                        error!("Failed to open file in github: {}",  err);
-                                    }
-                                }
-                            }),
-                        );
-
+                self.with_active_file_remote_url(|url| {
+                    if let Err(err) = open::that(url) {
+                        error!("Failed to open file in github: {}", err);
                     }
-                }
+                });
             }
             RevealInFileExplorer => {
                 if let Some(editor_data) =
                     self.main_split.active_editor.get_untracked()
                 {
-                    if let DocContent::File {path, ..} = editor_data.doc().content.get_untracked() {
+                    if let DocContent::File {path, ..} = editor_data.file_doc().content.get_untracked() {
                         let path = path.parent().unwrap_or(&path);
                         if !path.exists() {
                             return;
@@ -1625,16 +1761,9 @@ impl WindowTabData {
                 if let Some(editor_data) =
                     self.main_split.active_editor.get_untracked()
                 {
-                    let doc = editor_data.doc();
-                    let path = match if doc.loaded() {
-                        doc.content.with_untracked(|c| c.path().cloned())
-                    } else {
-                        None
-                    } {
-                        Some(path) => path,
-                        None => return,
+                    let Some((path, offset)) = editor_data.place_in_file() else {
+                        return;
                     };
-                    let offset = editor_data.cursor().with_untracked(|c| c.offset());
                     let internal_command = self.common.internal_command;
 
                     internal_command.send(InternalCommand::MakeConfirmed);
@@ -1677,6 +1806,9 @@ impl WindowTabData {
         match cmd {
             InternalCommand::ReloadConfig => {
                 self.reload_config();
+            }
+            InternalCommand::EditInFocus { command } => {
+                self.edit_in_focus(command);
             }
             InternalCommand::UpdateLogLevel { level } => {
                 // TODO: implement logging panel, runtime log level change
@@ -1726,8 +1858,23 @@ impl WindowTabData {
                     None,
                 );
             }
-            InternalCommand::OpenFileChanges { path } => {
-                self.main_split.open_file_changes(path);
+            InternalCommand::OpenFileChanges {
+                old,
+                version,
+                path,
+                is_left_out,
+            } => {
+                let old = DocHistory { path: old, version };
+                let since = Compared { old, is_left_out };
+                self.main_split
+                    .open_changes(&path, since, DiffOrigin::Elsewhere);
+            }
+            InternalCommand::SetReviewBase { base } => {
+                self.review.choose(base);
+                self.panel.show_panel(&PanelKind::Review);
+            }
+            InternalCommand::LeaveLastChange { step } => {
+                self.leave_last_change(step);
             }
             InternalCommand::ReloadFileExplorer => {
                 self.file_explorer.reload();
@@ -1735,8 +1882,7 @@ impl WindowTabData {
             InternalCommand::TestPathCreation { new_path } => {
                 let naming = self.file_explorer.naming;
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<ProxyResponse, RpcError>| match response {
                         Ok(_) => {
                             naming.update(Naming::set_ok);
@@ -1762,8 +1908,7 @@ impl WindowTabData {
                 let file_explorer = self.file_explorer.clone();
                 let main_split = self.main_split.clone();
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<ProxyResponse, RpcError>| match response {
                         Ok(ProxyResponse::CreatePathResponse { path }) => {
                             main_split.path_renamed(&from, &path);
@@ -1786,8 +1931,7 @@ impl WindowTabData {
                 let file_explorer = self.file_explorer.clone();
                 let internal_command = self.common.internal_command;
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<ProxyResponse, RpcError>| {
                         match response {
                             Ok(response) => {
@@ -1824,8 +1968,7 @@ impl WindowTabData {
             InternalCommand::FinishDuplicate { source, path } => {
                 let file_explorer = self.file_explorer.clone();
 
-                let send = create_ext_action(
-                    self.scope,
+                let send = self.scope.create_sender(
                     move |response: Result<_, RpcError>| {
                         if let Err(err) = response {
                             file_explorer
@@ -1874,7 +2017,7 @@ impl WindowTabData {
                 child,
             } => {
                 self.main_split
-                    .editor_tab_child_close(editor_tab_id, child, false);
+                    .editor_tab_child_close(editor_tab_id, child, &[]);
             }
             InternalCommand::EditorTabCloseByKind {
                 editor_tab_id,
@@ -1900,16 +2043,24 @@ impl WindowTabData {
             InternalCommand::RunCodeAction { plugin_id, action } => {
                 self.main_split.run_code_action(plugin_id, action);
             }
+            InternalCommand::RefuseEdit => self.refuse_edit(),
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
+            }
+            InternalCommand::ToggleBreakpoint { path, line, offset } => {
+                let debug = &self.terminal.debug;
+                debug.toggle_breakpoint(path, line, offset, &self.common.proxy);
             }
             InternalCommand::SaveJumpLocation {
                 path,
                 offset,
                 scroll_offset,
             } => {
-                self.main_split
-                    .save_jump_location(path, offset, scroll_offset);
+                self.main_split.save_jump_location(
+                    path,
+                    offset,
+                    Some(scroll_offset),
+                );
             }
             InternalCommand::NewTerminal { profile } => {
                 self.terminal.new_tab(profile);
@@ -1934,9 +2085,10 @@ impl WindowTabData {
                 placeholder,
                 position,
                 start,
-            } => {
+            } if !self.common.is_reviewing_untracked() => {
                 self.rename.start(path, placeholder, start, position);
             }
+            InternalCommand::StartRename { .. } => {}
             InternalCommand::Search { pattern } => {
                 self.main_split.set_find_pattern(pattern);
             }
@@ -2159,6 +2311,24 @@ impl WindowTabData {
                 for (_, doc) in docs {
                     doc.retrieve_head();
                 }
+                self.main_split.follow_head(|path| {
+                    self.source_control.file_diffs.with_untracked(
+                        |diffs| match diffs.get(path) {
+                            Some((FileDiff::Renamed { old, .. }, _)) => old.clone(),
+                            _ => path.to_path_buf(),
+                        },
+                    )
+                });
+            }
+            CoreNotification::PieceOfWork { work, now } => {
+                self.review.receive_work(work, *now);
+            }
+            CoreNotification::Review {
+                base,
+                review,
+                texts,
+            } => {
+                self.review.receive(base, review, texts);
             }
             CoreNotification::CompletionResponse {
                 request_id,
@@ -2183,26 +2353,29 @@ impl WindowTabData {
             }
             CoreNotification::PublishDiagnostics { diagnostics } => {
                 let path = path_from_url(&diagnostics.uri);
-                let diagnostics: im::Vector<Diagnostic> = diagnostics
+                let diagnostics: im::Vector<EditorDiagnostic> = diagnostics
                     .diagnostics
                     .clone()
                     .into_iter()
                     .sorted_by_key(|d| d.range.start)
+                    .map(EditorDiagnostic::from)
                     .collect();
 
-                self.main_split
-                    .get_diagnostic_data(&path)
-                    .diagnostics
-                    .set(diagnostics);
+                Effect::batch(|| {
+                    self.main_split
+                        .get_diagnostic_data(&path)
+                        .diagnostics
+                        .set(diagnostics.into());
 
-                // inform the document about the diagnostics
-                if let Some(doc) = self
-                    .main_split
-                    .docs
-                    .with_untracked(|docs| docs.get(&path).cloned())
-                {
-                    doc.init_diagnostics();
-                }
+                    // inform the document about the diagnostics
+                    if let Some(doc) = self
+                        .main_split
+                        .docs
+                        .with_untracked(|docs| docs.get(&path).cloned())
+                    {
+                        doc.init_diagnostics();
+                    }
+                });
             }
             CoreNotification::ServerStatus { params } => {
                 if params.is_ok() {
@@ -2216,6 +2389,15 @@ impl WindowTabData {
                             doc.get_inlay_hints();
                         }
                     });
+                }
+            }
+            CoreNotification::ServersChanged {} => {
+                let docs = self.main_split.docs.get_untracked();
+                for doc in docs.values() {
+                    doc.renew_what_servers_gave();
+                }
+                if let Some(editor) = self.main_split.active_editor.get_untracked() {
+                    editor.ask_again_for_completions();
                 }
             }
             CoreNotification::TerminalProcessStopped { term_id, exit_code } => {
@@ -2316,6 +2498,9 @@ impl WindowTabData {
             CoreNotification::VoltInstalled { volt, icon } => {
                 self.plugin.volt_installed(volt, icon);
             }
+            CoreNotification::VoltInstalling { volt, error } => {
+                self.plugin.volt_not_installed(volt, error);
+            }
             CoreNotification::VoltRemoved { volt, .. } => {
                 self.plugin.volt_removed(volt);
             }
@@ -2415,6 +2600,14 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Plugin) => send(&self.plugin),
             Focus::Panel(PanelKind::SourceControl) => send(&self.source_control),
             Focus::Panel(PanelKind::FileExplorer) => send(&self.file_explorer),
+            Focus::Panel(PanelKind::Terminal) => {
+                let tab = self.terminal.active_tab(false);
+                if let Some(terminal) =
+                    tab.and_then(|tab| tab.active_terminal(false))
+                {
+                    send(&terminal);
+                }
+            }
             _ => {}
         }
     }
@@ -2445,12 +2638,8 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Search) => {
                 FocusTarget::Editor(self.global_search.editor.id())
             }
-            Focus::Panel(PanelKind::Plugin) => {
-                FocusTarget::Editor(self.plugin.available.query_editor.id())
-            }
-            Focus::Panel(PanelKind::SourceControl) => {
-                FocusTarget::Editor(self.source_control.editor.id())
-            }
+            Focus::Panel(PanelKind::Plugin) => FocusTarget::ExtensionSearch,
+            Focus::Panel(PanelKind::SourceControl) => FocusTarget::CommitMessage,
             Focus::Panel(kind) => FocusTarget::Panel(kind),
         })
     }
@@ -2458,6 +2647,9 @@ impl WindowTabData {
     /// Sets Lapce's focus to `target`, which floem's focus has moved into, untracked. The alert
     /// and the panels Lapce sends no keys to leave it as it is.
     pub fn follow_floem_focus(&self, target: &FocusTarget) {
+        if !matches!(target, FocusTarget::Comment(_)) {
+            self.common.commented.close();
+        }
         let focus = match target {
             FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
                 Focus::Palette
@@ -2468,15 +2660,7 @@ impl WindowTabData {
             FocusTarget::Editor(id) if *id == self.global_search.editor.id() => {
                 Focus::Panel(PanelKind::Search)
             }
-            FocusTarget::Editor(id)
-                if *id == self.plugin.available.query_editor.id() =>
-            {
-                Focus::Panel(PanelKind::Plugin)
-            }
-            FocusTarget::Editor(id) if *id == self.source_control.editor.id() => {
-                Focus::Panel(PanelKind::SourceControl)
-            }
-            FocusTarget::Editor(id) => {
+            FocusTarget::Editor(id) | FocusTarget::Comment(id) => {
                 if !self.main_split.focus_editor(*id, None) {
                     return;
                 }
@@ -2495,6 +2679,8 @@ impl WindowTabData {
                 }
                 Focus::Workbench
             }
+            FocusTarget::CommitMessage => Focus::Panel(PanelKind::SourceControl),
+            FocusTarget::ExtensionSearch => Focus::Panel(PanelKind::Plugin),
             FocusTarget::CodeAction => Focus::CodeAction,
             FocusTarget::About => Focus::AboutPopup,
             FocusTarget::Alert => return,
@@ -2503,6 +2689,7 @@ impl WindowTabData {
                 | PanelKind::Search
                 | PanelKind::Plugin
                 | PanelKind::SourceControl
+                | PanelKind::Review
                 | PanelKind::Terminal),
             ) => Focus::Panel(*kind),
             FocusTarget::Panel(_) => return,
@@ -2524,7 +2711,6 @@ impl WindowTabData {
                 self.palette.input_editor.id(),
                 self.rename.editor.id(),
                 self.global_search.editor.id(),
-                self.plugin.available.query_editor.id(),
             ]
             .contains(id),
             FocusTarget::Terminal(_) => true,
@@ -2557,34 +2743,93 @@ impl WindowTabData {
         self.common.focus_targets.view(&target)
     }
 
+    /// Takes a key of a shortcut that a field that edits its text itself would take for its text.
+    pub fn key_down_before_field<'a>(
+        &self,
+        event: impl Into<EventRef<'a>> + Copy,
+    ) -> bool {
+        let keypress = self.common.keypress.get_untracked();
+        let comes_first = match self.common.focus.get_untracked() {
+            Focus::Workbench => keypress.comes_before_a_field(event, &OpenBoxKeys),
+            Focus::Panel(PanelKind::SourceControl) => {
+                keypress.comes_before_a_field(event, &self.source_control)
+            }
+            Focus::Panel(PanelKind::Plugin) => {
+                keypress.comes_before_a_field(event, &self.plugin)
+            }
+            _ => false,
+        };
+        comes_first && self.key_down(event)
+    }
+
+    /// Runs `run` with what Lapce sends keys to for its focus, untracked.
+    fn with_key_focus<R>(
+        &self,
+        run: impl FnOnce(&dyn KeyPressFocus) -> R,
+    ) -> Option<R> {
+        Some(match self.common.focus.get_untracked() {
+            Focus::Workbench => {
+                let editor = self.main_split.key_editor()?;
+                match self.main_split.is_box_open_in(&editor) {
+                    true => run(&OpenBoxKeys),
+                    false => run(&editor),
+                }
+            }
+            Focus::Palette => run(&self.palette),
+            Focus::CodeAction => run(&self.code_action.get_untracked()),
+            Focus::Rename => run(&self.rename),
+            Focus::AboutPopup => run(&self.about_data),
+            Focus::Panel(PanelKind::Terminal) => {
+                run(&self.terminal.active_tab(false)?.active_terminal(false)?)
+            }
+            Focus::Panel(PanelKind::Search) => run(&self.global_search),
+            Focus::Panel(PanelKind::Plugin) => run(&self.plugin),
+            Focus::Panel(PanelKind::SourceControl) => run(&self.source_control),
+            Focus::Panel(_) => return None,
+        })
+    }
+
+    /// Edits what has the focus as the command's key would, and nothing if that has no text.
+    pub fn edit_in_focus(&self, command: EditCommand) {
+        if self.alert_data.active.get_untracked() {
+            return;
+        }
+        if let Some(field) = self.common.keyboard_focus.get_untracked() {
+            field.edit(command);
+            return;
+        }
+        let command = LapceCommand {
+            kind: CommandKind::Edit(command),
+            data: None,
+        };
+        self.with_key_focus(|focus| {
+            focus.run_command(&command, None, Modifiers::empty())
+        });
+    }
+
     pub fn key_down<'a>(&self, event: impl Into<EventRef<'a>> + Copy) -> bool {
         if self.alert_data.active.get_untracked() {
             return false;
         }
-        let focus = self.common.focus.get_untracked();
         let keypress = self.common.keypress.get_untracked();
+        // Shift is held for the key that comes.
+        if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
+            let note = self.common.caret_note.get_untracked();
+            let told = &self.common.no_change_told;
+            match note.map(|note| note.why) {
+                Some(Why::NoChange { step, .. }) => told.set(Some(step)),
+                _ if !keypress.is_in_a_sequence() => told.set(None),
+                _ => {}
+            }
+            self.leave_caret_note();
+        }
+        let focus = self.common.focus.get_untracked();
         let handle = match focus {
             Focus::Workbench => self.main_split.key_down(event, &keypress),
-            Focus::Palette => Some(keypress.key_down(event, &self.palette)),
-            Focus::CodeAction => {
-                let code_action = self.code_action.get_untracked();
-                Some(keypress.key_down(event, &code_action))
-            }
-            Focus::Rename => Some(keypress.key_down(event, &self.rename)),
-            Focus::AboutPopup => Some(keypress.key_down(event, &self.about_data)),
             Focus::Panel(PanelKind::Terminal) => {
                 self.terminal.key_down(event, &keypress)
             }
-            Focus::Panel(PanelKind::Search) => {
-                Some(keypress.key_down(event, &self.global_search))
-            }
-            Focus::Panel(PanelKind::Plugin) => {
-                Some(keypress.key_down(event, &self.plugin))
-            }
-            Focus::Panel(PanelKind::SourceControl) => {
-                Some(keypress.key_down(event, &self.source_control))
-            }
-            _ => None,
+            _ => self.with_key_focus(|focus| keypress.key_down(event, focus)),
         };
 
         if let Some(handle) = &handle {
@@ -2625,6 +2870,10 @@ impl WindowTabData {
                     (path, breakpoints.into_values().collect::<Vec<_>>())
                 })
                 .collect(),
+            review_base: self.review.choice_untracked(),
+            commit_message: self.source_control.message.get_untracked(),
+            reviewing: self.common.reviewing.get_untracked(),
+            diff_view: Some(self.common.diff_view.get_untracked()),
         }
     }
 
@@ -2831,12 +3080,15 @@ impl WindowTabData {
 
     /// Get the mode for the current editor or terminal
     pub fn mode(&self) -> Mode {
-        if self.common.config.get().core.modal {
+        let is_reviewing = self.common.is_reviewing();
+        if self.common.config.get().core.modal || is_reviewing {
             let mode = if self.common.focus.get() == Focus::Workbench {
-                self.main_split
-                    .active_editor
-                    .get()
-                    .map(|editor| editor.cursor().with(|c| c.get_mode()))
+                self.main_split.active_editor.get().map(|editor| {
+                    editor.cursor().with(|c| match is_reviewing {
+                        true => mode_to_read(c),
+                        false => c.get_mode(),
+                    })
+                })
             } else {
                 None
             };
@@ -2845,6 +3097,242 @@ impl WindowTabData {
         } else {
             Mode::Insert
         }
+    }
+
+    /// By the command or its key. Out of an editor it leaves the panels as they are.
+    fn toggle_review(&self) {
+        if self.common.is_reviewing_untracked() {
+            let is_in_an_editor = self.common.focus.get_untracked()
+                == Focus::Workbench
+                && self.main_split.active_editor.get_untracked().is_some();
+            self.turn_review_off(!is_in_an_editor);
+        } else {
+            self.turn_review_on();
+        }
+    }
+
+    /// By the button.
+    pub fn press_review(&self) {
+        if self.common.is_reviewing_untracked() {
+            self.turn_review_off(true);
+        } else {
+            self.turn_review_on();
+        }
+    }
+
+    /// Whether there is a repository to review.
+    pub fn can_review(&self) -> bool {
+        self.source_control.branch.with(|branch| !branch.is_empty())
+    }
+
+    /// Shows the Review panel, and leaves the focus where it is.
+    fn turn_review_on(&self) {
+        if !Effect::untrack(|| self.can_review()) {
+            let message = ShowMessageParams {
+                typ: lsp_types::MessageType::INFO,
+                message: "There is no Git repository to review.".to_string(),
+            };
+            self.show_message("Review Changes", &message);
+            return;
+        }
+        let review = PanelKind::Review;
+        let position = self.panel.panel_position(&review);
+        let panel_before = position
+            .and_then(|(_, at)| self.panel.active_panel_at_position(&at, false))
+            .and_then(|(kind, is_shown)| is_shown.then_some(kind));
+        self.file_explorer.cancel_naming();
+        self.rename.active.set(false);
+        if let Some(editor) = self.main_split.active_editor.get_untracked() {
+            editor.cancel_completion();
+            editor.cancel_inline_completion();
+        }
+        self.common.reviewing.set(Some(Reviewing { panel_before }));
+        self.panel.show_panel(&review);
+    }
+
+    /// `restores_panel`: the panel that Review took the place of is back, if Review is still in
+    /// front.
+    pub fn turn_review_off(&self, restores_panel: bool) {
+        let Some(Reviewing { panel_before }) = self.common.reviewing.get_untracked()
+        else {
+            return;
+        };
+        self.common.reviewing.set(None);
+        self.common.caret_note.set(None);
+        if restores_panel {
+            self.restore_panel(panel_before);
+        }
+        let list_is_in_front = self.panel.is_panel_visible(&PanelKind::Review);
+        self.main_split.turn_back(list_is_in_front);
+    }
+
+    fn restore_panel(&self, panel_before: Option<PanelKind>) {
+        let review = PanelKind::Review;
+        if !self.panel.is_panel_visible(&review) {
+            return;
+        }
+        let had_focus = self.is_panel_focused(review);
+        match panel_before {
+            Some(kind) => self.panel.show_panel(&kind),
+            None => self.panel.hide_panel(&review),
+        }
+        if had_focus && !self.panel.is_panel_visible(&review) {
+            self.common.focus.set(Focus::Workbench);
+        }
+    }
+
+    /// Says that nothing is edited: under the caret, or in a message if no editor has the focus.
+    fn refuse_edit(&self) {
+        let editor = self.main_split.active_editor.get_untracked();
+        let editor =
+            editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
+        if let Some(editor) = editor {
+            editor.show_note(Why::ReadOnly(ReadOnly::InReview));
+            return;
+        }
+        let message = ShowMessageParams {
+            typ: lsp_types::MessageType::INFO,
+            message: ReadOnly::InReview.words().to_string(),
+        };
+        self.show_message("Review Changes", &message);
+    }
+
+    /// Chooses the view of the differences, unless the active one has one alone.
+    fn show_diffs_as(&self, view: impl FnOnce(DiffView) -> DiffView) {
+        let diff = Effect::untrack(|| self.main_split.active_diff());
+        if let Some(diff) = diff
+            && let Some(only) = diff.only_view.get_untracked()
+        {
+            let editor = Effect::untrack(|| diff.editor_in_front().clone());
+            editor.show_note(Why::OnlyView(only));
+            return;
+        }
+        let before = self.common.diff_view.get_untracked();
+        let view = view(before);
+        if view != before {
+            self.common.diff_view.set(view);
+        }
+        LapceDb::global().save_diff_view(view);
+    }
+
+    /// Opens a comment where the caret is.
+    pub fn comment(&self) {
+        let Some(editor) = self.main_split.key_editor() else {
+            return;
+        };
+        editor.comment(|comments| comments.comment(&editor));
+    }
+
+    fn bring_back_comment(&self) {
+        // With its last row the list of the comments is gone, which has this key.
+        if self.common.focus.get_untracked() == Focus::Panel(PanelKind::Review) {
+            return self.review.bring_back_last();
+        }
+        let editor = self.main_split.key_editor();
+        let comments = editor.and_then(|editor| editor.comments.get_untracked());
+        if let Some(id) = comments.and_then(|comments| comments.last_deleted()) {
+            let commented = self.common.commented;
+            commented.change(&id, |comment| comment.bring_back());
+        }
+    }
+
+    /// The open comment closes as another editor comes to the front, unless that has taken the place
+    /// of its own, and as it is shown in no text any more. With another file the deleted ones of the
+    /// one before cannot be brought back.
+    fn follow_comments(&self, cx: Scope) {
+        let commented = self.common.commented;
+        commented.follow_open(cx);
+        let main_split = self.main_split.clone();
+        cx.create_effect(move |before: Option<Option<PathBuf>>| {
+            let editor = main_split.active_editor.get();
+            let path = editor.as_ref().and_then(|editor| {
+                let doc = editor
+                    .sides
+                    .get()
+                    .map_or_else(|| editor.doc_signal().get(), |[_, new]| new.get());
+                let content = doc.content;
+                content.with(|content| content.path_now().cloned())
+            });
+            Effect::untrack(|| {
+                if let Some(open) = commented.open()
+                    && editor.as_ref().is_none_or(|of| of.id() != open.editor)
+                {
+                    let diff = main_split.active_diff();
+                    let diff = diff.filter(|diff| !diff.shows(open.editor));
+                    let goes_on = diff.is_some_and(|diff| diff.go_on_with(&open));
+                    if !goes_on {
+                        commented.close();
+                    }
+                }
+                if let Some(Some(before)) = &before
+                    && path.as_ref() != Some(before)
+                {
+                    commented.end_ways_back(before);
+                }
+            });
+            path
+        });
+        let main_split = self.main_split.clone();
+        cx.create_effect(move |_| {
+            let comments = main_split.active_editor.get();
+            let comments = comments.and_then(|editor| editor.comments.get());
+            if comments.is_some_and(|comments| comments.is_open_nowhere()) {
+                commented.close();
+            }
+        });
+        let reviewing = self.common.reviewing;
+        cx.create_effect(move |_| {
+            if reviewing.with(Option::is_none) {
+                commented.close();
+            }
+        });
+    }
+
+    /// A key or a press of the pointer takes the note under the caret away.
+    pub fn leave_caret_note(&self) {
+        if self.common.caret_note.with_untracked(Option::is_some) {
+            self.common.caret_note.set(None);
+        }
+    }
+
+    /// From the last change of a file, or the first: tells so, and the next time goes on.
+    fn leave_last_change(&self, step: Step) {
+        let diff = Effect::untrack(|| self.main_split.active_diff());
+        if diff.as_ref().is_some_and(|diff| diff.is_to_be_compared()) {
+            return;
+        }
+        if diff.is_some() && self.common.no_change_told.take() != Some(step) {
+            if let Some(editor) = self.main_split.key_editor() {
+                let file = self.review.beside_active(step);
+                editor.show_note(Why::NoChange {
+                    step,
+                    file: file.map(|file| file.diff.path().clone()),
+                });
+            }
+            return;
+        }
+        self.go_to_change_beside(step);
+    }
+
+    /// Goes to the next change in another file. One that is in the list and open as itself shows
+    /// its own changes first.
+    pub fn go_to_change_beside(&self, step: Step) {
+        let is_diff = Effect::untrack(|| self.main_split.active_diff()).is_some();
+        let itself = (!is_diff).then(|| self.review.active_in_list()).flatten();
+        let Some(file) = itself.or_else(|| self.review.beside_active(step)) else {
+            return;
+        };
+        if let Some(diff) = self.review.open(&file) {
+            diff.start_at(step);
+        }
+    }
+
+    /// Shows the panel too, as there is a list only with it, and leaves the focus where it is.
+    fn review_step(&self, step: Step) {
+        if !self.panel.is_panel_visible(&PanelKind::Review) {
+            self.panel.show_panel(&PanelKind::Review);
+        }
+        self.review.step(step);
     }
 
     pub fn toggle_panel_visual(&self, kind: PanelKind) {
@@ -2871,6 +3359,7 @@ impl WindowTabData {
             }
             PanelKind::Terminal
             | PanelKind::SourceControl
+            | PanelKind::Review
             | PanelKind::Search
             | PanelKind::FileExplorer => self.is_panel_focused(kind),
         };
@@ -2918,6 +3407,14 @@ impl WindowTabData {
         }
     }
 
+    /// Whether the keys go to a panel other than the terminal, which has them for its program.
+    fn is_in_a_panel_of_lapces_own(&self) -> bool {
+        match self.common.focus.get_untracked() {
+            Focus::Panel(kind) => kind != PanelKind::Terminal,
+            _ => false,
+        }
+    }
+
     fn is_panel_focused(&self, kind: PanelKind) -> bool {
         // Moving between e.g. Search and Problems doesn't affect focus, so we need to also check
         // visibility.
@@ -2937,24 +3434,19 @@ impl WindowTabData {
                 .tab_info
                 .with_untracked(|info| info.tabs.is_empty())
         {
-            self.terminal.new_tab(
-                self.common
-                    .config
-                    .get_untracked()
-                    .terminal
-                    .get_default_profile(),
-            );
+            self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
-        if kind == PanelKind::Search
-            && self.common.focus.get_untracked() == Focus::Workbench
-        {
-            let active_editor = self.main_split.active_editor.get_untracked();
-            let word = active_editor.map(|editor| editor.word_at_cursor());
-            if let Some(word) = word {
-                if !word.is_empty() {
-                    self.global_search.set_pattern(word);
-                }
+        if kind == PanelKind::Search {
+            let is_in_an_editor =
+                self.common.focus.get_untracked() == Focus::Workbench;
+            let word = is_in_an_editor
+                .then(|| self.main_split.active_editor.get_untracked())
+                .flatten()
+                .map(|editor| editor.word_at_cursor());
+            match word.filter(|word| !word.is_empty() && !word.contains('\n')) {
+                Some(word) => self.global_search.set_pattern(word),
+                None => self.global_search.select_pattern(),
             }
         }
         self.common.focus.set(Focus::Panel(kind));
@@ -3082,6 +3574,9 @@ impl WindowTabData {
         self.alert_data.title.set(title);
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
+        self.alert_data.enter_answers.set(false);
+        self.alert_data.is_leaving.set(false);
+        self.alert_data.on_cancel.set(None);
         self.alert_data.active.set(true);
     }
 
@@ -3117,9 +3612,129 @@ impl WindowTabData {
         }
     }
 
-    fn show_message(&self, title: &str, message: &ShowMessageParams) {
+    fn discard_changes(&self, diff: FileDiff) {
+        match diff {
+            FileDiff::Added(path) => {
+                self.common.trash(path);
+            }
+            FileDiff::Modified(path) | FileDiff::Deleted(path) => {
+                self.common.proxy.git_discard_files_changes(vec![path]);
+            }
+            FileDiff::Renamed { old, new, .. } => {
+                let proxy = self.common.proxy.clone();
+                self.common.trash_then(new.clone(), move || {
+                    proxy.git_discard_rename(old, new);
+                });
+            }
+        }
+    }
+
+    /// Calls `f` with the link of the active file to its line, or to the lines selected in it.
+    fn with_active_file_remote_url(&self, f: impl Fn(String) + 'static) {
+        let Some(editor) = self.main_split.active_editor.get_untracked() else {
+            return;
+        };
+        let doc = editor.file_doc();
+        // The old text of a diff is a commit's, as the link is, by the name it has there.
+        let DocHistory { path, version } = match doc.content.get_untracked() {
+            DocContent::File { path, .. } => DocHistory {
+                path,
+                version: HEAD.to_string(),
+            },
+            DocContent::History(mut history) => {
+                // A link leads to a commit.
+                if history.version == INDEX {
+                    history.version = HEAD.to_string();
+                }
+                history
+            }
+            DocContent::Local
+            | DocContent::Scratch { .. }
+            | DocContent::Both { .. } => return,
+        };
+        let (start, end, ends_before) = editor.cursor().with_untracked(|cursor| {
+            let caret = cursor.offset();
+            let (start, end, _) = cursor
+                .regions_iter()
+                .find(|(_, end, _)| *end == caret)
+                .unwrap_or((caret, caret, cursor.affinity()));
+            (start.min(end), start.max(end), cursor.is_insert())
+        });
+        let [start, end] = [start, end].map(|offset| editor.offset_in_file(offset));
+        let (first, last) = doc.buffer.with_untracked(|buffer| {
+            let (first, last) =
+                (buffer.line_of_offset(start), buffer.line_of_offset(end));
+            // One that ends where a line starts has nothing of that line.
+            let is_before =
+                ends_before && last > first && buffer.offset_of_line(last) == end;
+            (first + 1, last + 1 - usize::from(is_before))
+        });
+        let lines = if first == last {
+            format!("L{first}")
+        } else {
+            format!("L{first}-L{last}")
+        };
+        let send = self.scope.create_sender(move |result| {
+            if let Ok(ProxyResponse::GitGetRemoteFileUrl { file_url }) = result {
+                f(format!("{file_url}#{lines}"));
+            }
+        });
+        self.common
+            .proxy
+            .git_get_remote_file_url(path, version, send);
+    }
+
+    fn discard_active_file_changes(&self) {
+        let Some(doc) = self.main_split.active_doc() else {
+            return;
+        };
+        let Some(path) = doc.file_path() else {
+            return;
+        };
+        let diff = self
+            .source_control
+            .file_diffs
+            .with_untracked(|diffs| diffs.get(&path).map(|(diff, _)| diff.clone()));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // A tab with unsaved text outlives its file's way to the trash.
+        let goes_to_the_trash =
+            matches!(diff, Some(FileDiff::Added(_) | FileDiff::Renamed { .. }));
+        if goes_to_the_trash || doc.is_pristine() {
+            match diff {
+                Some(diff) => self.discard_changes(diff),
+                None => {
+                    let message = format!("{name} has no changes to discard");
+                    self.common.show_error("Discard Changes", message);
+                }
+            }
+            return;
+        }
+        let tab = self.clone();
+        let discard = move || {
+            tab.common.internal_command.send(InternalCommand::HideAlert);
+            if let Some(diff) = diff.clone() {
+                tab.discard_changes(diff);
+            }
+            // The proxy reads the file after it has restored it.
+            doc.use_disk_text(Box::new(|| {}));
+        };
+        self.show_alert(
+            format!("Discard the changes of {name}?"),
+            "Its unsaved text goes too. One undo brings the text back.".to_string(),
+            vec![AlertButton {
+                text: "Discard Changes".to_string(),
+                action: Rc::new(discard),
+            }],
+        );
+    }
+
+    pub fn show_message(&self, title: &str, message: &ShowMessageParams) {
         self.messages.update(|messages| {
-            messages.push((title.to_string(), message.clone()));
+            messages.push(WindowMessage {
+                id: WindowMessageId::next(),
+                title: title.to_string(),
+                message: message.clone(),
+            });
         });
     }
 
@@ -3131,7 +3746,7 @@ impl WindowTabData {
             }
             old
         }) {
-            remove_overlay(old_id);
+            Window::current().remove_overlay(old_id);
         }
     }
 
@@ -3167,42 +3782,40 @@ impl WindowTabData {
         let root_item = item;
         let path: PathBuf = item.get_untracked().item.uri.to_file_path().unwrap();
         let scope = self.scope;
-        let send =
-            create_ext_action(scope, move |_rs: Result<ProxyResponse, RpcError>| {
-                match _rs {
-                    Ok(ProxyResponse::CallHierarchyIncomingResponse { items }) => {
-                        if let Some(items) = items {
-                            let mut item_children = Vec::new();
-                            for x in items {
-                                let item = Rc::new(x.from);
-                                for range in x.from_ranges {
-                                    item_children.push(scope.create_rw_signal(
-                                        CallHierarchyItemData {
-                                            view_id: floem::ViewId::new(),
-                                            item: item.clone(),
-                                            from_range: range,
-                                            init: false,
-                                            open: scope.create_rw_signal(false),
-                                            children:
-                                                scope.create_rw_signal(Vec::new()),
-                                        },
-                                    ))
-                                }
+        let send = scope.create_sender(
+            move |_rs: Result<ProxyResponse, RpcError>| match _rs {
+                Ok(ProxyResponse::CallHierarchyIncomingResponse { items }) => {
+                    if let Some(items) = items {
+                        let mut item_children = Vec::new();
+                        for x in items {
+                            let item = Rc::new(x.from);
+                            for range in x.from_ranges {
+                                item_children.push(scope.create_rw_signal(
+                                    CallHierarchyItemData {
+                                        view_id: floem::ViewId::new(),
+                                        item: item.clone(),
+                                        from_range: range,
+                                        init: false,
+                                        open: scope.create_rw_signal(false),
+                                        children: scope.create_rw_signal(Vec::new()),
+                                    },
+                                ))
                             }
-                            root_item.update(|x| {
-                                x.init = true;
-                                x.children.update(|children| {
-                                    *children = item_children;
-                                })
-                            });
                         }
+                        root_item.update(|x| {
+                            x.init = true;
+                            x.children.update(|children| {
+                                *children = item_children;
+                            })
+                        });
                     }
-                    Err(err) => {
-                        tracing::error!("{:?}", err);
-                    }
-                    Ok(_) => {}
                 }
-            });
+                Err(err) => {
+                    tracing::error!("{:?}", err);
+                }
+                Ok(_) => {}
+            },
+        );
         self.common.proxy.call_hierarchy_incoming(
             path,
             item.get_untracked().item.as_ref().clone(),

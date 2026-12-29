@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use floem::ui_events::pointer::PointerButton;
 use std::{path::Path, rc::Rc, sync::Arc};
 
@@ -13,12 +12,12 @@ use floem::{
     text::FontStyle,
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack},
 };
+use floem_rope::Rope;
 use lapce_core::selection::Selection;
 use lapce_rpc::{
     file::{FileNodeViewData, FileNodeViewKind, Naming},
     source_control::FileDiffKind,
 };
-use lapce_xi_rope::Rope;
 
 use super::{data::FileExplorerData, node::FileNodeVirtualList};
 use crate::{
@@ -557,7 +556,7 @@ fn file_explorer_view(
             }
         }
     })
-    .on_event_stop(LayoutChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
         scroll_rect.set(rect);
     })
@@ -657,7 +656,7 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
             .style(move |s| {
                 let config = config.get();
                 s.items_center()
-                    .width_pct(100.0)
+                    .width_full()
                     .cursor(CursorStyle::Pointer)
                     .apply_if(
                         active_editor_tab.get() == Some(editor_tab_id)
@@ -710,12 +709,12 @@ fn open_editors_view(window_tab_data: Rc<WindowTabData>) -> impl View {
                                 )
                             },
                         )
-                        .style(|s| s.flex_col().width_pct(100.0)),
+                        .style(|s| s.flex_col().width_full()),
                     ))
                     .style(|s| s.flex_col())
             },
         )
-        .style(|s| s.flex_col().width_pct(100.0)),
+        .style(|s| s.flex_col().width_full()),
     )
     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
     .style(|s| s.absolute().size_full().line_height(1.8))

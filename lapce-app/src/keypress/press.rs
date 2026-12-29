@@ -1,4 +1,5 @@
 use floem::ui_events::keyboard::{Code, Key, Modifiers, NamedKey};
+use unicode_width::UnicodeWidthChar;
 
 use super::{
     key::KeyInput,
@@ -16,10 +17,14 @@ impl KeyPress {
     /// unidentified key) or a repeated modifier. By position, a US character key's press is
     /// written as on a US layout.
     pub fn typed_form(&self, by_position: bool) -> Option<KeyMapPress> {
+        self.typed_form_on(Os::CURRENT, by_position)
+    }
+
+    fn typed_form_on(&self, os: Os, by_position: bool) -> Option<KeyMapPress> {
         by_position
             .then(|| self.position_typed())
             .flatten()
-            .or_else(|| self.typed_and_base(Os::CURRENT).0)
+            .or_else(|| self.typed_and_base(os).0)
     }
 
     /// The press the shortcut recorder writes: the typed form when it loads back as itself, or a
@@ -40,14 +45,16 @@ impl KeyPress {
             .then(|| self.position_typed())
             .flatten()
             .or_else(|| self.us_letter())
+            .or_else(|| self.us_sign().map(|[typed, _]| typed))
             .or_else(|| self.typed_and_base(os).0.filter(|_| !self.is_dead()))
             .or_else(|| self.physical())
             .filter(|press| press.reads_back() || press.is_modifiers())
     }
 
     /// Every press a binding can match this one by, in order: the typed form, the base form when
-    /// it differs, a non-Latin letter key's US letter unless the focus takes the text a plain or
-    /// Shift-only press types, then the key's physical code.
+    /// it differs, a non-Latin letter key's US letter and the US press of a key with an input
+    /// method's sign unless the focus takes the text a plain or Shift-only press types, then the
+    /// key's physical code.
     ///
     /// By position, a press on a US character key has its US typed form and its physical code,
     /// except a plain or Shift-only press where the focus takes text, so typing never runs a
@@ -113,6 +120,13 @@ impl KeyPress {
         {
             forms.push(letter);
         }
+        if command || !takes_text {
+            for sign in self.us_sign().into_iter().flatten() {
+                if !forms.contains(&sign) {
+                    forms.push(sign);
+                }
+            }
+        }
         if let Some(physical) = self.physical()
             && !forms.contains(&physical)
         {
@@ -146,6 +160,27 @@ impl KeyPress {
             .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
     }
 
+    /// Whether the press types a character, with AltGr or Option too. By position a US character
+    /// key does not with Option, which is a modifier there.
+    pub fn types_a_character(&self, by_position: bool) -> bool {
+        self.types_a_character_on(Os::CURRENT, by_position)
+    }
+
+    fn types_a_character_on(&self, os: Os, by_position: bool) -> bool {
+        let is_character = matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Character(_) | Key::Named(NamedKey::Dead),
+                ..
+            }
+        );
+        let command = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
+        is_character
+            && self
+                .typed_form_on(os, by_position)
+                .is_none_or(|press| !press.mods.intersects(command))
+    }
+
     /// The key's code with the modifiers as reported, or `None` for a pointer button, a key the
     /// platform did not identify, or a repeated modifier.
     fn physical(&self) -> Option<KeyMapPress> {
@@ -160,6 +195,23 @@ impl KeyPress {
             }
             _ => None,
         }
+    }
+
+    /// Whether the key is one that is held for another, as Shift is.
+    pub fn is_modifier(&self) -> bool {
+        matches!(
+            &self.key,
+            KeyInput::Keyboard {
+                logical: Key::Named(
+                    NamedKey::Meta
+                        | NamedKey::Shift
+                        | NamedKey::Alt
+                        | NamedKey::AltGraph
+                        | NamedKey::Control
+                ),
+                ..
+            }
+        )
     }
 
     fn repeated_modifier(&self) -> bool {
@@ -202,6 +254,39 @@ impl KeyPress {
             key: character(letter.to_string()),
             mods: self.mods,
         })
+    }
+
+    /// The press on a US layout of a key with a sign of an input method's: `、` is on the
+    /// backslash's key under macOS' Pinyin, whatever is held, and `（` on the 9's with Shift. Then
+    /// the same key by its character without Shift, with every modifier.
+    fn us_sign(&self) -> Option<[KeyMapPress; 2]> {
+        let KeyInput::Keyboard {
+            physical,
+            logical: Key::Character(typed),
+            key_without_modifiers: Key::Character(own),
+            ..
+        } = &self.key
+        else {
+            return None;
+        };
+        // An accented letter is narrow, and is what a binding names.
+        let is_wide = |c: char| c.width() == Some(2);
+        let own = own.chars().next()?;
+        let typed = typed.chars().next()?;
+        // Option types some of these signs on a US layout, and Shift the dot on a Spanish one.
+        let is_sign = is_wide(own)
+            || "·₩¥ˇˋˊ˙".contains(own)
+            || !self.mods.contains(Modifiers::ALT)
+                && (is_wide(typed) || "¥…—".contains(typed));
+        if !is_sign {
+            return None;
+        }
+        let (_, alone, _) = US_KEYS.iter().find(|(code, ..)| code == physical)?;
+        let base = KeyMapPress {
+            key: character(alone.to_string()),
+            mods: self.mods,
+        };
+        Some([self.position_typed()?, base])
     }
 
     pub(super) fn forms_on(&self, os: Os) -> Vec<KeyMapPress> {
@@ -394,6 +479,101 @@ mod tests {
 
     fn chr(c: &str) -> Key {
         Key::Character(c.into())
+    }
+
+    #[test]
+    fn a_press_types_a_character_unless_a_modifier_makes_it_a_shortcut() {
+        const ALTGR: Modifiers = Modifiers::ALT_GRAPH;
+        let ctrl_alt = Modifiers::CONTROL | Modifiers::ALT;
+        let bracket = |code, own, mods| press(code, chr("]"), chr(own), mods);
+        for (press, os, by_position, types) in [
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::empty()),
+                Os::Linux,
+                false,
+                true,
+            ),
+            (
+                press(Code::KeyJ, chr("J"), chr("j"), Modifiers::SHIFT),
+                Os::Linux,
+                false,
+                true,
+            ),
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::CONTROL),
+                Os::Linux,
+                false,
+                false,
+            ),
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::META),
+                Os::MacOs,
+                false,
+                false,
+            ),
+            (
+                press(Code::KeyJ, chr("j"), chr("j"), Modifiers::ALT),
+                Os::Linux,
+                false,
+                false,
+            ),
+            (
+                press(
+                    Code::Enter,
+                    Key::Named(NamedKey::Enter),
+                    Key::Named(NamedKey::Enter),
+                    Modifiers::empty(),
+                ),
+                Os::Linux,
+                false,
+                false,
+            ),
+            // German: AltGr+9, which Windows can tell as Ctrl+Alt, and Option+6.
+            (bracket(Code::Digit9, "9", ALTGR), Os::Linux, false, true),
+            (
+                bracket(Code::Digit9, "9", Modifiers::empty()),
+                Os::Linux,
+                false,
+                true,
+            ),
+            (
+                bracket(Code::Digit9, "9", ctrl_alt),
+                Os::Windows,
+                false,
+                true,
+            ),
+            (
+                bracket(Code::Digit9, "9", ctrl_alt),
+                Os::Linux,
+                false,
+                false,
+            ),
+            (
+                bracket(Code::Digit6, "6", Modifiers::ALT),
+                Os::MacOs,
+                false,
+                true,
+            ),
+            (
+                bracket(Code::Digit6, "6", Modifiers::ALT | Modifiers::META),
+                Os::MacOs,
+                false,
+                false,
+            ),
+            // By position Option is a modifier of the US character.
+            (
+                bracket(Code::Digit6, "6", Modifiers::ALT),
+                Os::MacOs,
+                true,
+                false,
+            ),
+        ] {
+            let told = press.types_a_character_on(os, by_position);
+            assert_eq!(
+                told, types,
+                "{press:?} on {os:?}, by position: {by_position}"
+            );
+        }
     }
 
     /// Each binding's press.
@@ -996,7 +1176,8 @@ mod tests {
             && matches!(own, Key::Character(own) if !own.is_ascii())
         {
             // VS Code names a non-letter key whose own character is not Latin by its US key;
-            // Lapce by the character it types.
+            // Lapce by the character it types, and by its US press when that is an input
+            // method's sign.
             "non-latin-symbol"
         } else if os == Os::MacOs
             && mods.contains(Modifiers::ALT | Modifiers::SHIFT)
@@ -1514,6 +1695,111 @@ mod tests {
             turkish_i.forms_in(Os::Linux, false),
             bindings(&["ı", "i", "[KeyI]"])
         );
+    }
+
+    /// The layout under macOS' Pinyin gives a sign key its Chinese sign, with Cmd and Ctrl too.
+    #[test]
+    fn a_sign_key_of_an_input_methods_layout_is_its_us_key_in_a_shortcut() {
+        let cases = [
+            (Code::Backslash, "、", "、", Modifiers::META, "Meta+\\"),
+            (Code::Backquote, "·", "·", Modifiers::CONTROL, "Ctrl+`"),
+            (Code::Comma, "，", "，", Modifiers::META, "Meta+,"),
+            (Code::BracketLeft, "【", "【", Modifiers::META, "Meta+["),
+            (
+                Code::Semicolon,
+                "；",
+                "；",
+                Modifiers::META | Modifiers::ALT,
+                "Meta+Alt+;",
+            ),
+        ];
+        for (code, logical, own, mods, us) in cases {
+            let press = press(code, chr(logical), chr(own), mods);
+            let us = KeyMapPress::parse(us).unwrap().remove(0);
+            for takes_text in [true, false] {
+                let forms = press.forms_by(Os::MacOs, takes_text, false);
+                assert!(forms.contains(&us), "{own}: {forms:?}");
+            }
+            let recorded = press.recorded_on(Os::MacOs, false);
+            assert_eq!(recorded, Some(us), "{own}");
+        }
+        // A binding names a key with Shift by either of its characters.
+        let mods = Modifiers::META | Modifiers::SHIFT;
+        let press = press(Code::BracketLeft, chr("「"), chr("【"), mods);
+        let forms = press.forms_by(Os::MacOs, true, false);
+        for us in ["Meta+Shift+[", "Meta+{"] {
+            let us = KeyMapPress::parse(us).unwrap().remove(0);
+            assert!(forms.contains(&us), "{us:?}: {forms:?}");
+        }
+    }
+
+    /// The layout under macOS' Pinyin types some signs with Shift alone.
+    #[test]
+    fn a_sign_that_shift_types_on_an_input_methods_layout_is_its_us_sign() {
+        let shift = Modifiers::SHIFT;
+        let cases = [
+            (Code::Digit4, "¥", "4", shift, "$"),
+            (Code::Digit6, "……", "6", shift, "^"),
+            (Code::Digit9, "（", "9", shift, "("),
+            (Code::Minus, "——", "-", shift | Modifiers::CONTROL, "Ctrl+_"),
+            // Zhuyin's tones, and the key of the backquote in Korean.
+            (Code::Digit3, "ˇ", "ˇ", Modifiers::META, "Meta+3"),
+            (Code::Backquote, "₩", "₩", Modifiers::CONTROL, "Ctrl+`"),
+        ];
+        for (code, logical, own, mods, us) in cases {
+            let press = press(code, chr(logical), chr(own), mods);
+            let us = KeyMapPress::parse(us).unwrap().remove(0);
+            let forms = press.forms_by(Os::MacOs, false, false);
+            assert!(forms.contains(&us), "{logical}: {forms:?}");
+            assert_eq!(press.recorded_on(Os::MacOs, false), Some(us));
+        }
+    }
+
+    /// A US layout types `¥` with Option, and a Spanish one `·` with Shift.
+    #[test]
+    fn a_sign_of_a_western_layout_is_itself() {
+        let cases = [
+            (Code::KeyY, "¥", "y", Modifiers::ALT),
+            (Code::Semicolon, "…", ";", Modifiers::ALT),
+            (Code::Digit3, "·", "3", Modifiers::SHIFT),
+        ];
+        for (code, logical, own, mods) in cases {
+            let press = press(code, chr(logical), chr(own), mods);
+            let by_itself = KeyMapPress::parse(logical).unwrap().remove(0);
+            assert_eq!(press.recorded_on(Os::MacOs, false), Some(by_itself));
+            let number = KeyMapPress::parse("#").unwrap().remove(0);
+            assert!(!press.forms_by(Os::MacOs, false, false).contains(&number));
+        }
+    }
+
+    #[test]
+    fn typing_a_sign_of_an_input_methods_layout_is_no_shortcut() {
+        let semicolon = KeyMapPress::parse(";").unwrap().remove(0);
+        let press = press(Code::Semicolon, chr("；"), chr("；"), Modifiers::empty());
+        let forms = press.forms_by(Os::MacOs, true, false);
+        assert!(!forms.contains(&semicolon), "{forms:?}");
+        let forms = press.forms_by(Os::MacOs, false, false);
+        assert!(
+            forms.contains(&semicolon),
+            "where nothing takes text: {forms:?}"
+        );
+    }
+
+    /// A letter with an accent has a key of its own, which a binding can name.
+    #[test]
+    fn a_key_with_an_accented_letter_is_not_its_us_sign() {
+        for (code, own) in [(Code::Semicolon, "ö"), (Code::Digit2, "é")] {
+            let press = press(code, chr(own), chr(own), Modifiers::META);
+            let forms = press.forms_by(Os::MacOs, true, false);
+            let us = |us: &str| KeyMapPress::parse(us).unwrap().remove(0);
+            assert!(
+                !forms.contains(&us("Meta+;")) && !forms.contains(&us("Meta+2"))
+            );
+            assert_eq!(
+                press.recorded_on(Os::MacOs, false),
+                Some(us(&format!("Meta+{own}")))
+            );
+        }
     }
 
     #[test]

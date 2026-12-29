@@ -17,7 +17,7 @@ tracing      = { workspace = true }
 regex        = { workspace = true }
 
 lsp-types         = { workspace = true }
-lapce-xi-rope     = { workspace = true }
+floem_rope        = { workspace = true }
 lapce-rpc         = { workspace = true }
 floem-editor-core = { workspace = true }
 
@@ -31,7 +31,14 @@ hashbrown   = { workspace = true, features = ["raw"] }
 
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tempfile         = { workspace = true }
+tree-sitter-json = "0.21.0"
+tree-sitter-cpp = "=0.22.3"
+tree-sitter-go = "=0.21.2"
+tree-sitter-python = "=0.21.0"
+tree-sitter-ruby = "=0.21.0"
+tree-sitter-rust = "=0.21.2"
+tree-sitter-typescript = "=0.21.2"
 
 [features]
 default      = []

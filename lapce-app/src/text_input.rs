@@ -2,8 +2,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use floem::{
     Renderer, View, ViewId,
-    action::{set_ime_allowed, set_ime_cursor_area},
-    context::{EventCx, VisualChangedListener},
+    context::EventCx,
     event::{Event, EventPropagation, ImeEvent, listener},
     kurbo::Stroke,
     peniko::{
@@ -24,19 +23,22 @@ use floem::{
     ui_events::keyboard::{Key, KeyboardEvent, Modifiers, NamedKey},
     ui_events::pointer::{PointerButton, PointerEvent},
     views::Decorators,
+    window::Window,
 };
+use floem_rope::Rope;
 use lapce_core::{
     buffer::rope_text::RopeText,
+    command::EditCommand,
     cursor::{Cursor, CursorAffinity, CursorMode},
     selection::Selection,
 };
-use lapce_xi_rope::Rope;
 
 use crate::{
+    command::{CommandKind, LapceCommand},
     config::{LapceConfig, color::LapceColor},
     doc::Doc,
     editor::{DocSignal, EditorData, view::editor_style},
-    focus_target::{FocusTarget, navigable},
+    focus_target::{FocusTarget, FocusedField, navigable},
     keypress::KeyPressFocus,
     main_split::Editors,
     measure::set_measure,
@@ -59,7 +61,7 @@ prop_extractor! {
 pub struct TextInputBuilder {
     is_focused: Option<Memo<bool>>,
     // TODO: it'd be nice to not need to box this
-    key_focus: Option<Box<dyn KeyPressFocus>>,
+    key_focus: Option<Rc<dyn KeyPressFocus>>,
     value: Option<Rope>,
     keyboard_focus: RwSignal<bool>,
     routed: Option<Option<FocusTarget>>,
@@ -101,7 +103,7 @@ impl TextInputBuilder {
         self
     }
 
-    /// Tab and Shift+Tab go to Lapce's keymaps, rather than move focus.
+    /// Tab and Shift+Tab go to Lapce's keymaps, and move focus where those have nothing for them.
     pub fn tab_by_keymap(mut self) -> Self {
         self.tab = TabKey::Keymap;
         self
@@ -137,7 +139,7 @@ impl TextInputBuilder {
     }
 
     pub fn key_focus(mut self, key_focus: impl KeyPressFocus + 'static) -> Self {
-        self.key_focus = Some(Box::new(key_focus));
+        self.key_focus = Some(Rc::new(key_focus));
         self
     }
 
@@ -185,9 +187,9 @@ impl TextInputBuilder {
 /// `supplied_editor`
 /// `key_focus` is what receives the keydown events, leave as `None` to default to editor.  
 /// `is_focused` is a function that returns if the input is focused, used for certain events.
-fn text_input_full<T: KeyPressFocus + 'static>(
+fn text_input_full(
     e_data: EditorData,
-    key_focus: Option<T>,
+    key_focus: Option<Rc<dyn KeyPressFocus>>,
     is_focused: Memo<bool>,
     keyboard_focus: RwSignal<bool>,
     routed: Option<Option<FocusTarget>>,
@@ -247,18 +249,16 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             if focus {
                 if !ime_allowed.get_untracked() {
                     ime_allowed.set(true);
-                    set_ime_allowed(true);
+                    Window::current().set_ime_allowed(true);
                 }
                 let cursor_line = cursor_line.get();
 
                 let window_origin = window_origin.get();
                 let viewport = editor.viewport.get();
-                let origin = window_origin
-                    + Vec2::new(
-                        cursor_line.p1.x - viewport.x0,
-                        cursor_line.p1.y - viewport.y0,
-                    );
-                set_ime_cursor_area(origin, Size::new(800.0, 600.0));
+                let area = Rect::from_points(cursor_line.p0, cursor_line.p1)
+                    - viewport.origin().to_vec2()
+                    + window_origin.to_vec2();
+                Window::current().set_ime_cursor_area(area.origin(), area.size());
             }
         });
     }
@@ -295,7 +295,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
         text_height,
         laid_out,
         applied_layout: (Size::ZERO, Rect::ZERO),
-        dragging: false,
+        drag: None,
         text_layout: RwSignal::new(None),
         text_rect: Rect::ZERO,
         text_viewport: Rect::ZERO,
@@ -314,7 +314,7 @@ fn text_input_full<T: KeyPressFocus + 'static>(
             .padding_horiz(10.0)
             .padding_vert(6.0)
     })
-    .on_event_stop(VisualChangedListener, move |_, e| {
+    .on_event_stop(floem::event::listener::VisualChanged, move |_, e| {
         let pos = e.visual_window_origin();
         window_origin.set(pos);
     });
@@ -327,33 +327,44 @@ fn text_input_full<T: KeyPressFocus + 'static>(
                 tab_key(tab, cx, key_event).unwrap_or(EventPropagation::Continue)
             })
             .on_cleanup(move || focus_targets.unregister(&target, id))
-            .style(|s| s.focusable());
+            .style(move |s| match tab {
+                TabKey::Keymap => s.keyboard_navigable(),
+                TabKey::Navigates | TabKey::Ignored => s.focusable(),
+            });
     }
 
     focus_targets.register_input(id);
+    let key_focus = key_focus.unwrap_or_else(|| Rc::new(e_data));
+    let edit: Rc<dyn Fn(EditCommand)> = {
+        let key_focus = key_focus.clone();
+        Rc::new(move |command| {
+            let command = LapceCommand {
+                kind: CommandKind::Edit(command),
+                data: None,
+            };
+            key_focus.run_command(&command, None, Modifiers::empty());
+        })
+    };
     input
-        .on_cleanup(move || focus_targets.unregister_input(id))
+        .on_cleanup(move || {
+            focus_targets.unregister_input(id);
+            FocusedField::leave(common_keyboard_focus, id);
+        })
         .style(move |s| navigable(s, &config.get()))
         .on_event_stop(listener::FocusGained, move |_, _| {
             keyboard_focus.set(true);
-            common_keyboard_focus.set(Some(id));
+            common_keyboard_focus.set(Some(FocusedField::new(id, edit.clone())));
         })
         .on_event_stop(listener::FocusLost, move |_, _| {
             keyboard_focus.set(false);
-            if common_keyboard_focus.get_untracked() == Some(id) {
-                common_keyboard_focus.set(None);
-            }
+            FocusedField::leave(common_keyboard_focus, id);
         })
         .on_event(listener::KeyDown, move |cx, key_event| {
             if let Some(propagation) = tab_key(tab, cx, key_event) {
                 return propagation;
             }
             let keypress = keypress.get_untracked();
-            let key_focus = key_focus
-                .as_ref()
-                .map(|k| k as &dyn KeyPressFocus)
-                .unwrap_or(&e_data);
-            if keypress.key_down(key_event, key_focus).handled {
+            if keypress.key_down(key_event, &*key_focus).handled {
                 cx.prevent_default();
                 EventPropagation::Stop
             } else {
@@ -420,6 +431,14 @@ enum TextInputState {
     Placeholder(String),
 }
 
+/// What the press of a drag selected, which a move does not make smaller.
+#[derive(Clone, Copy)]
+struct Drag {
+    start: usize,
+    end: usize,
+    by_words: bool,
+}
+
 pub struct TextInput {
     id: ViewId,
     content: String,
@@ -434,7 +453,7 @@ pub struct TextInput {
     /// The layout `sync_layout` last applied.
     applied_layout: (Size, Rect),
     /// Whether a primary press that started here is still down.
-    dragging: bool,
+    drag: Option<Drag>,
     text_layout: RwSignal<Option<TextLayout>>,
     text_rect: Rect,
     text_viewport: Rect,
@@ -528,6 +547,24 @@ impl TextInput {
         );
         self.placeholder_text_layout =
             Some(Self::shaped(&self.placeholder, attrs, center_edge));
+    }
+
+    fn word_at(&self, offset: usize) -> (usize, usize) {
+        self.doc()
+            .buffer
+            .with_untracked(|buffer| buffer.select_word(offset))
+    }
+
+    /// Selects from `from` to `to`, where the caret is.
+    fn select(&self, from: usize, to: usize) {
+        self.cursor().update(|cursor| {
+            let affinity = if from == to {
+                cursor.affinity()
+            } else {
+                CursorAffinity::Backward
+            };
+            cursor.set_insert(Selection::region(from, to, affinity));
+        });
     }
 
     fn hit_index(&self, point: Point) -> usize {
@@ -742,7 +779,7 @@ impl View for TextInput {
         }
     }
 
-    fn event_capture(&mut self, cx: &mut EventCx) -> EventPropagation {
+    fn event(&mut self, cx: &mut EventCx) -> EventPropagation {
         self.sync_layout();
         let text_offset = self.text_viewport.origin().to_vec2();
         let event = cx.event.clone();
@@ -750,52 +787,64 @@ impl View for TextInput {
             Event::Pointer(PointerEvent::Down(pointer)) => {
                 let pos = pointer.state.logical_point() + text_offset;
                 let offset = self.hit_index(pos);
-                self.cursor().update(|cursor| {
-                    let affinity = cursor.affinity();
-                    cursor.set_insert(Selection::caret(offset, affinity));
-                });
                 let primary = pointer.button == Some(PointerButton::Primary);
-                if primary && pointer.state.count == 2 {
-                    let (start, end) = self
-                        .doc()
-                        .buffer
-                        .with_untracked(|buffer| buffer.select_word(offset));
-                    self.cursor().update(|cursor| {
-                        cursor.set_insert(Selection::region(
+                let drag = match pointer.state.count {
+                    2 if primary => {
+                        let (start, end) = self.word_at(offset);
+                        Drag {
                             start,
                             end,
-                            CursorAffinity::Backward,
-                        ));
-                    });
-                } else if primary && pointer.state.count == 3 {
-                    self.cursor().update(|cursor| {
-                        cursor.set_insert(Selection::region(
-                            0,
-                            self.content.len(),
-                            CursorAffinity::Backward,
-                        ));
-                    });
-                }
-                self.dragging = true;
+                            by_words: true,
+                        }
+                    }
+                    3 if primary => Drag {
+                        start: 0,
+                        end: self.content.len(),
+                        by_words: false,
+                    },
+                    _ => Drag {
+                        start: offset,
+                        end: offset,
+                        by_words: false,
+                    },
+                };
+                self.drag = Some(drag);
+                self.select(drag.start, drag.end);
                 if let Some(pointer_id) = pointer.pointer.pointer_id {
                     cx.request_pointer_capture(pointer_id);
                 }
             }
             Event::Pointer(PointerEvent::Move(pointer)) => {
-                if self.dragging {
+                if let Some(drag) = self.drag {
                     let pos = pointer.current.logical_point() + text_offset;
                     let offset = self.hit_index(pos);
-                    self.cursor().update(|cursor| {
-                        let affinity = cursor.affinity();
-                        cursor.set_offset(offset, affinity, true, false);
-                    });
+                    if offset < drag.start {
+                        let to = if drag.by_words {
+                            self.word_at(offset).0
+                        } else {
+                            offset
+                        };
+                        self.select(drag.end, to);
+                    } else if offset > drag.end {
+                        let to = if drag.by_words {
+                            let last = self.doc().buffer.with_untracked(|buffer| {
+                                buffer.prev_grapheme_offset(offset, 1, drag.end)
+                            });
+                            self.word_at(last).1
+                        } else {
+                            offset
+                        };
+                        self.select(drag.start, to);
+                    } else {
+                        self.select(drag.start, drag.end);
+                    }
                 }
             }
             Event::Pointer(PointerEvent::Up(_) | PointerEvent::Cancel(_)) => {
-                self.dragging = false;
+                self.drag = None;
             }
-            Event::Pointer(PointerEvent::Scroll(pointer_event)) => {
-                let delta = crate::pointer::wheel_delta(pointer_event);
+            Event::PointerWheel(event) => {
+                let delta = event.scroll_delta(None, None);
                 let delta = if delta.x == 0.0 && delta.y != 0.0 {
                     Vec2::new(delta.y, delta.x)
                 } else {

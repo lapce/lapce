@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use floem::{
     ParentView, View,
     peniko::kurbo::Rect,
@@ -98,11 +97,14 @@ pub fn text_area(
                 Stack::new()
                     .children((
                         RichText::new(move || text_and_attrs.get())
-                            .on_event_stop(LayoutChangedListener, move |_, e| {
-                                let rect = e.new_box;
-                                text_area_rect.set(rect);
-                            })
-                            .style(|s| s.width_pct(100.0)),
+                            .on_event_stop(
+                                floem::event::listener::LayoutChanged,
+                                move |_, e| {
+                                    let rect = e.new_box;
+                                    text_area_rect.set(rect);
+                                },
+                            )
+                            .style(|s| s.width_full()),
                         Label::new(|| " ".to_string()).style(move |s| {
                             let cursor_pos = cursor_pos();
                             s.absolute()
@@ -116,10 +118,10 @@ pub fn text_area(
                                 .apply_if(!is_active(), |s| s.hide())
                         }),
                     ))
-                    .style(|s| s.width_pct(100.0).padding(6.0)),
+                    .style(|s| s.width_full().padding(6.0)),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
+            .style(|s| s.absolute().size_full()),
         )
         .style(move |s| {
             let config = config.get();

@@ -1,4 +1,3 @@
-use floem::context::LayoutChangedListener;
 use std::{
     rc::Rc,
     sync::{Arc, atomic::AtomicU64},
@@ -13,6 +12,7 @@ use floem::{
     views::{Decorators, Label, Stack, Svg},
 };
 use indexmap::IndexMap;
+use lapce_core::buffer::rope_text::RopeText;
 use lapce_core::mode::{Mode, VisualMode};
 use lsp_types::{DiagnosticSeverity, ProgressToken};
 
@@ -20,7 +20,7 @@ use crate::{
     app::clickable_icon_with_state,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    editor::EditorData,
+    editor::{EditorData, diff_rows::Side},
     keyed_stack::keyed_stack,
     listener::Listener,
     palette::kind::PaletteKind,
@@ -46,7 +46,7 @@ pub fn status(
         let mut warnings = 0;
         for (_, diagnostics) in diagnostics.get().iter() {
             for diagnostic in diagnostics.diagnostics.get().iter() {
-                if let Some(severity) = diagnostic.severity {
+                if let Some(severity) = diagnostic.diagnostic.severity {
                     match severity {
                         DiagnosticSeverity::ERROR => errors += 1,
                         DiagnosticSeverity::WARNING => warnings += 1,
@@ -72,13 +72,18 @@ pub fn status(
     };
 
     let progresses = window_tab_data.progresses;
+    let common = window_tab_data.common.clone();
     let mode = Memo::new(move |_| window_tab_data.mode());
+    let is_reviewing = move || common.reviewing.with(Option::is_some);
 
     Stack::new()
         .children((
             Stack::new()
                 .children((
                     Label::new(move || match mode.get() {
+                        Mode::Normal if !config.with(|c| c.core.modal) => {
+                            "Review".to_string()
+                        }
                         Mode::Normal => "Normal".to_string(),
                         Mode::Insert => "Insert".to_string(),
                         Mode::Visual(mode) => match mode {
@@ -90,7 +95,7 @@ pub fn status(
                     })
                     .style(move |s| {
                         let config = config.get();
-                        let display = if config.core.modal {
+                        let display = if config.core.modal || is_reviewing() {
                             Display::Flex
                         } else {
                             Display::None
@@ -122,7 +127,7 @@ pub fn status(
                             .padding_horiz(10.0)
                             .color(fg)
                             .background(bg)
-                            .height_pct(100.0)
+                            .height_full()
                             .align_items(AlignItems::CENTER)
                             .selectable(false)
                     }),
@@ -152,7 +157,7 @@ pub fn status(
                             } else {
                                 Display::Flex
                             })
-                            .height_pct(100.0)
+                            .height_full()
                             .padding_horiz(10.0)
                             .align_items(AlignItems::CENTER)
                             .hover(|s| {
@@ -241,7 +246,7 @@ pub fn status(
                                 panel.show_panel(&PanelKind::Problem);
                             })
                             .style(move |s| {
-                                s.height_pct(100.0)
+                                s.height_full()
                                     .padding_horiz(10.0)
                                     .items_center()
                                     .hover(|s| {
@@ -256,7 +261,7 @@ pub fn status(
                     progress_view(config, progresses),
                 ))
                 .style(|s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .min_width(0.0)
                         .flex_basis(0.0)
                         .flex_grow(1.0f32)
@@ -389,7 +394,7 @@ pub fn status(
                     },
                 ))
                 .style(move |s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .items_center()
                         .color(config.get().color(LapceColor::STATUS_FOREGROUND))
                 }),
@@ -406,8 +411,26 @@ pub fn status(
                                 .buffer
                                 .with(|buffer| cursor.get_line_col_char(buffer))
                             {
+                                let doc = editor.doc_signal().get();
+                                let place = doc
+                                    .both()
+                                    .and_then(|both| both.table.place(line));
+                                let character = match (doc.both(), place) {
+                                    (Some(both), Some((side, line))) => {
+                                        let buffer = both.doc(side).buffer;
+                                        buffer.with(|buffer| {
+                                            buffer.offset_of_line_col(line, column)
+                                        })
+                                    }
+                                    _ => character,
+                                };
+                                let (line, removed) = match place {
+                                    Some((Side::Left, line)) => (line, " (removed)"),
+                                    Some((Side::Right, line)) => (line, ""),
+                                    None => (line, ""),
+                                };
                                 status = format!(
-                                    "Ln {}, Col {}, Char {}",
+                                    "Ln {}{removed}, Col {}, Char {}",
                                     line + 1,
                                     column + 1,
                                     character,
@@ -438,10 +461,10 @@ pub fn status(
                             palette_clone.run(PaletteKind::Line);
                         },
                     );
-                    let palette_clone = palette.clone();
                     let line_ending_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
-                            let doc = editor.doc_signal().get();
+                            editor.doc_signal().track();
+                            let doc = editor.file_doc();
                             doc.buffer.with(|b| b.line_ending()).as_str()
                         } else {
                             ""
@@ -450,13 +473,16 @@ pub fn status(
                     .on_event_stop(
                         listener::Click,
                         move |_, _| {
-                            palette_clone.run(PaletteKind::LineEnding);
+                            let command =
+                                LapceWorkbenchCommand::ChangeFileLineEnding;
+                            workbench_command.send(command);
                         },
                     );
                     let palette_clone = palette.clone();
                     let language_info = status_text(config, editor, move || {
                         if let Some(editor) = editor.get() {
-                            let doc = editor.doc_signal().get();
+                            editor.doc_signal().track();
+                            let doc = editor.file_doc();
                             doc.syntax().with(|s| s.language.name())
                         } else {
                             "unknown"
@@ -471,13 +497,13 @@ pub fn status(
                     (cursor_info, line_ending_info, language_info)
                 })
                 .style(|s| {
-                    s.height_pct(100.0)
+                    s.height_full()
                         .flex_basis(0.0)
                         .flex_grow(1.0f32)
                         .justify_end()
                 }),
         ))
-        .on_event_stop(LayoutChangedListener, move |_, e| {
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
             let rect = e.new_box;
             let height = rect.height();
             if height != status_height.get_untracked() {
@@ -513,7 +539,7 @@ fn progress_view(
                 _ => p.title,
             };
             Label::new(move || progress.clone()).style(move |s| {
-                s.height_pct(100.0)
+                s.height_full()
                     .min_width(0.0)
                     .margin_left(10.0)
                     .text_ellipsis()
@@ -523,7 +549,7 @@ fn progress_view(
             })
         },
     )
-    .style(move |s| s.flex_row().height_pct(100.0).min_width(0.0))
+    .style(move |s| s.flex_row().height_full().min_width(0.0))
 }
 
 fn status_text<S: std::fmt::Display + 'static>(
@@ -538,7 +564,12 @@ fn status_text<S: std::fmt::Display + 'static>(
             .map(|editor| {
                 editor.doc_signal().get().content.with(|c| {
                     use crate::doc::DocContent;
-                    matches!(c, DocContent::File { .. } | DocContent::Scratch { .. })
+                    matches!(
+                        c,
+                        DocContent::File { .. }
+                            | DocContent::Scratch { .. }
+                            | DocContent::Both { .. }
+                    )
                 })
             })
             .unwrap_or(false)

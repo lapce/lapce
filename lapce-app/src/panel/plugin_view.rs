@@ -1,17 +1,15 @@
 use crate::viewport::OnViewport;
-use floem::context::LayoutChangedListener;
-use floem::style::CustomStylable;
 use std::{ops::Range, rc::Rc};
 
 use floem::{
     IntoView, ParentView, View,
     event::listener,
-    peniko::kurbo::{Point, Rect, Size},
+    peniko::kurbo::Rect,
     reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::CursorStyle,
     views::{
-        Decorators, Img, Label, Stack, Svg, VirtualStack, VirtualVector,
-        scroll::Scroll,
+        Decorators, Img, Label, PlaceholderTextClass, Stack, Svg, VirtualStack,
+        VirtualVector, scroll::Scroll,
     },
 };
 use indexmap::IndexMap;
@@ -20,16 +18,15 @@ use lapce_rpc::{
     plugin::{VoltID, VoltInfo},
 };
 
-use super::{
-    data::PanelSection, kind::PanelKind, position::PanelPosition, view::PanelBuilder,
-};
+use super::{data::PanelSection, position::PanelPosition, view::PanelBuilder};
 use crate::{
     app::not_clickable_icon,
     command::InternalCommand,
     config::{color::LapceColor, icon::LapceIcons},
+    focus_target::FocusTarget,
     plugin::{AvailableVoltData, InstalledVoltData, PluginData, VoltIcon},
-    text_input::TextInputBuilder,
-    window_tab::{Focus, WindowTabData},
+    text_field::TextField,
+    window_tab::WindowTabData,
 };
 
 pub const VOLT_DEFAULT_PNG: &[u8] = include_bytes!("../../../extra/images/volt.png");
@@ -105,7 +102,7 @@ fn installed_view(plugin: PluginData) -> impl View {
         Stack::new()
             .children((
                 Stack::new()
-                    .stateful_children(
+                    .children_from(
                         move || icon.get(),
                         move |icon| match icon {
                             None => Img::new(move || VOLT_DEFAULT_PNG.to_vec())
@@ -148,7 +145,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                                         Label::new(move || meta.author.clone())
                                             .style(|s| {
                                                 s.text_ellipsis()
-                                                    .max_width_pct(100.0)
+                                                    .max_width_full()
                                                     .selectable(false)
                                             }),
                                         Label::new(move || {
@@ -198,7 +195,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                                     },
                                 ),
                             ))
-                            .style(|s| s.width_pct(100.0).items_center()),
+                            .style(|s| s.width_full().items_center()),
                     ))
                     .style(|s| {
                         s.flex_col()
@@ -213,7 +210,7 @@ fn installed_view(plugin: PluginData) -> impl View {
                 });
             })
             .style(move |s| {
-                s.width_pct(100.0)
+                s.width_full()
                     .padding_horiz(10.0)
                     .padding_vert(5.0)
                     .cursor(CursorStyle::Pointer)
@@ -234,13 +231,13 @@ fn installed_view(plugin: PluginData) -> impl View {
                     move |(_, _, volt)| view_fn(volt, plugin.clone()),
                 )
                 .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
-                .style(|s| s.flex_col().width_pct(100.0)),
+                .style(|s| s.flex_col().width_full()),
             )
             .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
-            .style(|s| s.absolute().size_pct(100.0, 100.0)),
+            .style(|s| s.absolute().size_full()),
         )
         .style(|s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .line_height(1.6)
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)
@@ -308,7 +305,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
         Stack::new()
             .children((
                 Stack::new()
-                    .stateful_children(
+                    .children_from(
                         move || icon.get(),
                         move |icon| match icon {
                             None => Img::new(move || VOLT_DEFAULT_PNG.to_vec())
@@ -355,7 +352,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                                 }),
                                 install_button(id, volt.info, volt.installing),
                             ))
-                            .style(|s| s.width_pct(100.0).items_center()),
+                            .style(|s| s.width_full().items_center()),
                     ))
                     .style(|s| {
                         s.flex_col()
@@ -370,7 +367,7 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                 });
             })
             .style(move |s| {
-                s.width_pct(100.0)
+                s.width_full()
                     .padding_horiz(10.0)
                     .padding_vert(5.0)
                     .cursor(CursorStyle::Pointer)
@@ -384,53 +381,11 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
 
     let content_rect = RwSignal::new(Rect::ZERO);
 
-    let editor = plugin.available.query_editor.clone();
-    let focus = plugin.common.focus;
-    let is_focused = move || focus.get() == Focus::Panel(PanelKind::Plugin);
-    let cursor_x = RwSignal::new(0.0);
-
     Stack::new()
         .children((
             Stack::new()
-                .children({
-                    Scroll::new(
-                        TextInputBuilder::new()
-                            .routed()
-                            .tab_does_nothing()
-                            .is_focused(is_focused)
-                            .build_editor(editor.clone())
-                            .placeholder(|| "Search extensions".to_string())
-                            .on_cursor_pos(move |point| {
-                                cursor_x.set(point.x);
-                            })
-                            .style(|s| {
-                                s.padding_vert(4.0)
-                                    .padding_horiz(10.0)
-                                    .min_width_pct(100.0)
-                            }),
-                    )
-                    .ensure_visible(move || {
-                        Size::new(20.0, 0.0)
-                            .to_rect()
-                            .with_origin(Point::new(cursor_x.get(), 0.0))
-                    })
-                    .on_event_cont(listener::PointerDown, move |_, _| {
-                        focus.set(Focus::Panel(PanelKind::Plugin));
-                    })
-                    .custom_style(|s| s.hide_bars(true))
-                    .style(move |s| {
-                        let config = config.get();
-                        s.width_pct(100.0)
-                            .scrollbar_width(0.0)
-                            .cursor(CursorStyle::Text)
-                            .items_center()
-                            .background(config.color(LapceColor::EDITOR_BACKGROUND))
-                            .border(1.0)
-                            .border_radius(6.0)
-                            .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    })
-                })
-                .style(|s| s.padding(10.0).width_pct(100.0)),
+                .children(search_field(&plugin))
+                .style(|s| s.padding(10.0).width_full()),
             Stack::new()
                 .children({
                     Scroll::new({
@@ -440,11 +395,14 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                             view_fn,
                         )
                         .item_size_fixed(move || ui_line_height.get() * 3.0 + 10.0)
-                        .on_event_stop(LayoutChangedListener, move |_, e| {
-                            let rect = e.new_box;
-                            content_rect.set(rect);
-                        })
-                        .style(|s| s.flex_col().width_pct(100.0))
+                        .on_event_stop(
+                            floem::event::listener::LayoutChanged,
+                            move |_, e| {
+                                let rect = e.new_box;
+                                content_rect.set(rect);
+                            },
+                        )
+                        .style(|s| s.flex_col().width_full())
                     })
                     .style(|s| s.overflow_x(floem::taffy::Overflow::Hidden))
                     .on_viewport(move |rect| {
@@ -452,15 +410,34 @@ fn available_view(plugin: PluginData, core_rpc: CoreRpcHandler) -> impl View {
                             plugin.load_more_available(core_rpc.clone());
                         }
                     })
-                    .style(|s| s.absolute().size_pct(100.0, 100.0))
+                    .style(|s| s.absolute().size_full())
                 })
-                .style(|s| s.size_pct(100.0, 100.0)),
+                .style(|s| s.size_full()),
         ))
         .style(|s| {
-            s.width_pct(100.0)
+            s.width_full()
                 .line_height(1.6)
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)
                 .flex_col()
         })
+}
+
+fn search_field(plugin: &PluginData) -> impl View + use<> {
+    let config = plugin.common.config;
+    TextField::new(
+        plugin.available.query,
+        "Search extensions",
+        FocusTarget::ExtensionSearch,
+        plugin.common.clone(),
+    )
+    .style(move |s| {
+        let foreground = config.get().color(LapceColor::EDITOR_FOREGROUND);
+        s.width_full()
+            .padding_horiz(9.0)
+            .padding_vert(4.0)
+            .line_height(1.6)
+            .color(foreground)
+            .class(PlaceholderTextClass, move |s| s.color(foreground))
+    })
 }

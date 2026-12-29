@@ -13,6 +13,7 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
 use dyn_clone::DynClone;
 use floem_editor_core::buffer::rope_text::{RopeText, RopeTextRef};
+use floem_rope::{Rope, RopeDelta};
 use jsonrpc_lite::{Id, JsonRpc, Params};
 use lapce_core::{encoding::offset_utf16_to_utf8, rope_text_pos::RopeTextPosition};
 use lapce_rpc::{
@@ -21,7 +22,6 @@ use lapce_rpc::{
     plugin::{PluginId, VoltID},
     style::{LineStyle, Style},
 };
-use lapce_xi_rope::{Rope, RopeDelta};
 use lsp_types::{
     CancelParams, CodeActionProviderCapability, DidChangeTextDocumentParams,
     DidSaveTextDocumentParams, DocumentSelector, FoldingRangeProviderCapability,
@@ -63,6 +63,7 @@ use serde_json::Value;
 use super::{
     PluginCatalogRpcHandler,
     lsp::{DocumentFilter, LspClient},
+    wasi::reason,
 };
 
 pub enum ResponseHandler<Resp, Error> {
@@ -105,6 +106,12 @@ impl<Resp, Error, F: Send + FnOnce(Result<Resp, Error>)> RpcCallback<Resp, Error
     }
 }
 
+/// The error of a request that nobody is there to answer any more.
+pub const HAS_STOPPED: &str = "the plugin or language server has stopped";
+
+/// Why a server that has started did not get to its answer to `initialize`.
+pub const STOPPED_EARLY: &str = "it stopped before it was ready";
+
 #[allow(clippy::large_enum_variant)]
 pub enum PluginHandlerNotification {
     Initialize,
@@ -112,6 +119,7 @@ pub enum PluginHandlerNotification {
     Shutdown,
 
     SpawnedPluginLoaded { plugin_id: PluginId },
+    SpawnedPluginFailed { plugin_id: PluginId, why: String },
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -179,6 +187,8 @@ pub struct PluginServerRpcHandler {
     /// Set once the main loop has ended.
     ended: Arc<AtomicBool>,
     io_tx: Sender<JsonRpc>,
+    /// Set once nothing takes what `io_tx` is given.
+    io_ended: Arc<AtomicBool>,
     id: Arc<AtomicU64>,
     server_pending: Arc<Mutex<HashMap<Id, ResponseHandler<Value, RpcError>>>>,
 }
@@ -288,6 +298,7 @@ impl PluginServerRpcHandler {
             rpc_rx,
             ended: Arc::new(AtomicBool::new(false)),
             io_tx,
+            io_ended: Arc::new(AtomicBool::new(false)),
             id: Arc::new(AtomicU64::new(0)),
             server_pending: Arc::new(Mutex::new(HashMap::new())),
         };
@@ -315,6 +326,27 @@ impl PluginServerRpcHandler {
         }
         let msg = JsonRpc::request_with_params(id, method, params);
         self.send_server_rpc(msg);
+        // The end can have come before the request was pending.
+        if self.io_ended.load(Ordering::SeqCst) {
+            self.end_pending();
+        }
+    }
+
+    /// Tells that the plugin takes no more messages. Whoever waits for its answer to a request,
+    /// or sends one from now on, is given an error.
+    pub fn end_io(&self) {
+        self.io_ended.store(true, Ordering::SeqCst);
+        self.end_pending();
+    }
+
+    fn end_pending(&self) {
+        let pending = std::mem::take(&mut *self.server_pending.lock());
+        for handler in pending.into_values() {
+            handler.invoke(Err(RpcError {
+                code: 0,
+                message: HAS_STOPPED.to_string(),
+            }));
+        }
     }
 
     fn send_server_notification(&self, method: &str, params: Params) {
@@ -323,6 +355,9 @@ impl PluginServerRpcHandler {
     }
 
     fn send_server_rpc(&self, msg: JsonRpc) {
+        if self.io_ended.load(Ordering::SeqCst) {
+            return;
+        }
         if let Err(err) = self.io_tx.send(msg) {
             tracing::error!("{:?}", err);
         }
@@ -335,6 +370,12 @@ impl PluginServerRpcHandler {
         if self.ended.load(Ordering::SeqCst) {
             self.drop_queued();
         }
+    }
+
+    /// What waits for a main loop.
+    #[cfg(test)]
+    pub fn queued(&self) -> Vec<PluginServerRpc> {
+        self.rpc_rx.try_iter().collect()
     }
 
     /// Drops what no main loop will take any more. What waits for an answer to it then ends.
@@ -622,7 +663,8 @@ pub fn handle_plugin_server_message(
 
 struct SaveRegistration {
     include_text: bool,
-    filters: Vec<DocumentFilter>,
+    /// `None` for the files that the server serves.
+    filters: Option<Vec<DocumentFilter>>,
 }
 
 #[derive(Default)]
@@ -645,6 +687,9 @@ pub struct PluginHostHandler {
     /// Language servers that this plugin has spawned.  
     /// Note that these plugin ids could be 'dead' if the LSP died/exited.  
     spawned_lsp: HashMap<PluginId, SpawnedLspInfo>,
+    /// Nothing is sent. The receiver's end tells the servers on their way to start that this
+    /// handler is gone.
+    ended: (Sender<()>, Receiver<()>),
 }
 
 impl PluginHostHandler {
@@ -675,6 +720,7 @@ impl PluginHostHandler {
             server_capabilities: ServerCapabilities::default(),
             server_registrations: ServerRegistrations::default(),
             spawned_lsp: HashMap::new(),
+            ended: crossbeam_channel::bounded(0),
         }
     }
 
@@ -877,7 +923,8 @@ impl PluginHostHandler {
     }
 
     fn check_save_capability(&self, language_id: &str, path: &Path) -> (bool, bool) {
-        if self.document_supported(Some(language_id), Some(path)) {
+        let is_served = self.document_supported(Some(language_id), Some(path));
+        if is_served {
             let (should_send, include_text) = self
                 .server_capabilities
                 .text_document_sync
@@ -896,11 +943,16 @@ impl PluginHostHandler {
                     }
                 })
                 .unwrap_or((false, false));
-            return (should_send, include_text);
+            if should_send {
+                return (true, include_text);
+            }
         }
 
         if let Some(options) = self.server_registrations.save.as_ref() {
-            for filter in options.filters.iter() {
+            let Some(filters) = &options.filters else {
+                return (is_served, options.include_text && is_served);
+            };
+            for filter in filters {
                 if (filter.language_id.is_none()
                     || filter.language_id.as_deref() == Some(language_id))
                     && (filter.pattern.is_none()
@@ -939,8 +991,7 @@ impl PluginHostHandler {
                             s.iter()
                                 .map(DocumentFilter::from_lsp_filter_loose)
                                 .collect()
-                        })
-                        .unwrap_or_default(),
+                        }),
                 });
             }
             _ => {
@@ -1007,33 +1058,7 @@ impl PluginHostHandler {
             StartLspServer::METHOD => {
                 let params: StartLspServerParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                let workspace = self.workspace.clone();
-                let pwd = self.pwd.clone();
-                let catalog_rpc = self.catalog_rpc.clone();
-                let volt_id = self.volt_id.clone();
-                let volt_display_name = self.volt_display_name.clone();
-
-                let spawned_by = self.server_rpc.plugin_id;
-                let plugin_id = PluginId::next();
-                self.spawned_lsp
-                    .insert(plugin_id, SpawnedLspInfo { resp: Some(resp) });
-                thread::spawn(move || {
-                    if let Err(err) = LspClient::start(
-                        catalog_rpc,
-                        params.document_selector,
-                        workspace,
-                        volt_id,
-                        volt_display_name,
-                        Some(spawned_by),
-                        Some(plugin_id),
-                        pwd,
-                        params.server_uri,
-                        params.server_args,
-                        params.options,
-                    ) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
+                self.start_server(params, Some(resp));
             }
             SendLspNotification::METHOD => {
                 let params: SendLspNotificationParams =
@@ -1121,38 +1146,22 @@ impl PluginHostHandler {
 
                 let params: StartLspServerParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                let workspace = self.workspace.clone();
-                let pwd = self.pwd.clone();
-                let catalog_rpc = self.catalog_rpc.clone();
-                let volt_id = self.volt_id.clone();
-                let volt_display_name = self.volt_display_name.clone();
-                thread::spawn(move || {
-                    if let Err(err) = LspClient::start(
-                        catalog_rpc,
-                        params.document_selector,
-                        workspace,
-                        volt_id,
-                        volt_display_name,
-                        None,
-                        None,
-                        pwd,
-                        params.server_uri,
-                        params.server_args,
-                        params.options,
-                    ) {
-                        tracing::error!("{:?}", err);
-                    }
-                });
+                self.start_server(params, None);
             }
             PublishDiagnostics::METHOD => {
                 let diagnostics: PublishDiagnosticsParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                self.catalog_rpc.core_rpc.publish_diagnostics(diagnostics);
+                let plugin_id = self.server_rpc.plugin_id;
+                self.catalog_rpc
+                    .given
+                    .lock()
+                    .publish(plugin_id, diagnostics);
             }
             Progress::METHOD => {
                 let progress: ProgressParams =
                     serde_json::from_value(serde_json::to_value(params)?)?;
-                self.catalog_rpc.core_rpc.work_done_progress(progress);
+                let plugin_id = self.server_rpc.plugin_id;
+                self.catalog_rpc.given.lock().progress(plugin_id, progress);
             }
             ShowMessage::METHOD => {
                 let message: ShowMessageParams =
@@ -1327,28 +1336,79 @@ impl PluginHostHandler {
         f.call(result);
     }
 
-    pub fn handle_spawned_plugin_loaded(&mut self, plugin_id: PluginId) {
-        if let Some(info) = self.spawned_lsp.get_mut(&plugin_id) {
-            let Some(resp) = info.resp.take() else {
-                self.core_rpc.log(
-                    lapce_rpc::core::LogLevel::Warn,
-                    "Spawned lsp initialized twice?".to_string(),
-                    Some(format!(
-                        "{}::{}::handle_spawned_plugin_loaded",
-                        self.volt_id.author, self.volt_id.name
-                    )),
-                );
-                return;
-            };
+    /// Starts a server for the plugin, and answers `resp` once it has started or could not.
+    fn start_server(
+        &mut self,
+        params: StartLspServerParams,
+        resp: Option<ResponseSender>,
+    ) {
+        let uri = &params.server_uri;
+        let program = match uri.scheme() {
+            "file" => uri.to_file_path().ok().map(|p| p.display().to_string()),
+            "urn" => Some(uri.path().to_string()),
+            _ => None,
+        };
+        let program = program.unwrap_or_else(|| uri.to_string());
+        let plugin_id = PluginId::next();
+        self.spawned_lsp
+            .insert(plugin_id, SpawnedLspInfo { program, resp });
+        let workspace = self.workspace.clone();
+        let pwd = self.pwd.clone();
+        let catalog_rpc = self.catalog_rpc.clone();
+        let volt_id = self.volt_id.clone();
+        let volt_display_name = self.volt_display_name.clone();
+        let spawner = self.server_rpc.clone();
+        let spawner_ended = self.ended.1.clone();
+        thread::spawn(move || {
+            if let Err(err) = LspClient::start(
+                catalog_rpc,
+                params.document_selector,
+                workspace,
+                volt_id,
+                volt_display_name,
+                Some(spawner.plugin_id),
+                Some(plugin_id),
+                pwd,
+                params.server_uri,
+                params.server_args,
+                params.options,
+                spawner_ended,
+            ) {
+                tracing::error!("{:?}", err);
+                spawner.handle_rpc(PluginServerRpc::Handler(
+                    PluginHandlerNotification::SpawnedPluginFailed {
+                        plugin_id,
+                        why: reason(&err),
+                    },
+                ));
+            }
+        });
+    }
 
+    pub fn handle_spawned_plugin_loaded(&mut self, plugin_id: PluginId) {
+        let info = self.spawned_lsp.get_mut(&plugin_id);
+        if let Some(resp) = info.and_then(|info| info.resp.take()) {
             resp.send(StartLspServerResult { id: plugin_id.0 });
+        }
+    }
+
+    pub fn handle_spawned_plugin_failed(&mut self, plugin_id: PluginId, why: &str) {
+        let Some(info) = self.spawned_lsp.remove(&plugin_id) else {
+            return;
+        };
+        let message = format!("{} could not be started: {why}", info.program);
+        let title = format!("Plugin: {}", self.volt_display_name);
+        self.core_rpc.show_error(&title, message.clone());
+        if let Some(resp) = info.resp {
+            resp.send_err(0, message);
         }
     }
 }
 
 /// Information that a plugin associates with a spawned language server.
 struct SpawnedLspInfo {
-    /// The response sender to use when the lsp is initialized.
+    program: String,
+    /// The response sender to use when the lsp is initialized, if the plugin waits for it.
     resp: Option<ResponseSender>,
 }
 
@@ -1460,20 +1520,25 @@ fn semantic_tokens_legend(
 mod tests {
     use std::{path::Path, sync::Arc, thread, time::Duration};
 
+    use floem_rope::{Rope, RopeDelta};
     use jsonrpc_lite::{Id, JsonRpc, Params};
-    use lapce_rpc::{plugin::VoltID, style::LineStyle};
-    use lapce_xi_rope::{Rope, RopeDelta};
+    use lapce_rpc::{
+        core::CoreRpcHandler, plugin::VoltID, proxy::ProxyRpcHandler,
+        style::LineStyle,
+    };
     use lsp_types::{
         SemanticTokens, TextDocumentContentChangeEvent, TextDocumentIdentifier,
         VersionedTextDocumentIdentifier,
     };
     use parking_lot::Mutex;
+    use serde_json::{Value, json};
 
     use super::{
-        PathBuf, PluginHandlerNotification, PluginServerHandler,
+        PathBuf, PluginHandlerNotification, PluginHostHandler, PluginServerHandler,
         PluginServerRpcHandler, ResponseSender, RpcCallback, RpcError,
         handle_plugin_server_message,
     };
+    use crate::plugin::PluginCatalogRpcHandler;
 
     /// Keeps each request's answer to itself, as a plugin host does while a language server
     /// starts, and tells `asked` of it.
@@ -1631,5 +1696,49 @@ mod tests {
         host.mainloop(&mut handler);
         let answer = answer.recv_timeout(BOUND).expect("the request ends");
         assert!(matches!(answer, Ok(None)), "{answer:?}");
+    }
+
+    /// The files are the server's own by the protocol, when it names none.
+    #[test]
+    fn a_server_that_names_no_files_for_its_saves_is_told_of_its_own() {
+        let volt = || VoltID {
+            author: "test".to_string(),
+            name: "volt".to_string(),
+        };
+        let (core_rpc, proxy_rpc) = (CoreRpcHandler::new(), ProxyRpcHandler::new());
+        let (io_tx, _) = crossbeam_channel::unbounded();
+        let mut host = PluginHostHandler::new(
+            None,
+            None,
+            volt(),
+            "Volt".to_string(),
+            vec![lsp_types::DocumentFilter {
+                language: None,
+                scheme: None,
+                pattern: Some("**/*.txt".to_string()),
+            }],
+            core_rpc.clone(),
+            PluginServerRpcHandler::new(volt(), None, None, io_tx),
+            PluginCatalogRpcHandler::new(core_rpc, proxy_rpc),
+        );
+        let register = |host: &mut PluginHostHandler, selector: Value| {
+            let options =
+                json!({ "includeText": true, "documentSelector": selector });
+            host.register_capability(lsp_types::Registration {
+                id: "saves".to_string(),
+                method: "textDocument/didSave".to_string(),
+                register_options: Some(options),
+            })
+            .unwrap();
+        };
+        let told = |host: &PluginHostHandler| {
+            ["/a.txt", "/b.md"]
+                .map(|path| host.check_save_capability("", Path::new(path)))
+        };
+        assert_eq!(told(&host), [(false, false); 2]);
+        register(&mut host, Value::Null);
+        assert_eq!(told(&host), [(true, true), (false, false)]);
+        register(&mut host, json!([{ "pattern": "**/*.md" }]));
+        assert_eq!(told(&host), [(false, false), (true, true)]);
     }
 }

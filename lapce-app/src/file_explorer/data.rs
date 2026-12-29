@@ -8,13 +8,12 @@ use std::{
 };
 
 use floem::{
-    action::show_context_menu,
     event::EventPropagation,
-    ext_event::create_ext_action,
     menu::Menu,
     reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
     views::editor::text::SystemClipboard,
+    window::Window,
 };
 use globset::Glob;
 use lapce_core::{
@@ -222,6 +221,32 @@ impl FileExplorerData {
         self.read_dir_cb(path, |_| {});
     }
 
+    /// Asks for the name of a new file or folder in `base_path`, once that has been read.
+    pub fn name_new_node(&self, base_path: PathBuf, is_dir: bool) {
+        let naming = self.naming;
+        let reviewing = self.common.reviewing;
+        let folder = base_path.clone();
+        self.read_dir_cb(&folder, move |was_read| {
+            if !was_read {
+                tracing::warn!(
+                    "Failed to read directory, avoiding creating node in: {:?}",
+                    base_path
+                );
+                return;
+            }
+            // Review can have been turned on meanwhile.
+            if reviewing.with_untracked(Option::is_some) {
+                return;
+            }
+            naming.set(Naming::NewNode(NewNode {
+                state: NamingState::Naming,
+                base_path,
+                is_dir,
+                editor_needs_reset: true,
+            }));
+        });
+    }
+
     /// Read the directory's information and update the file explorer tree.  
     /// `done : FnOnce(was_read: bool)` is called when the operation is completed, whether success,
     /// failure, or ignored.
@@ -231,7 +256,7 @@ impl FileExplorerData {
         let config = self.common.config;
         let send = {
             let path = path.to_path_buf();
-            create_ext_action(self.common.scope, move |result| {
+            self.common.scope.create_sender(move |result| {
                 let Ok(ProxyResponse::ReadDirResponse { mut items, .. }) = result
                 else {
                     done(false);
@@ -525,6 +550,8 @@ impl FileExplorerData {
 
     pub fn secondary_click(&self, path: &Path) {
         let common = self.common.clone();
+        // Nothing changes a file while review is on.
+        let can_edit = !common.is_reviewing_untracked();
         let path_a = path.to_owned();
         let left_diff_path = self.left_diff_path;
         // TODO: should we just pass is_dir into secondary click?
@@ -546,57 +573,14 @@ impl FileExplorerData {
 
         let mut menu = Menu::new();
 
-        let base_path = base_path_a.clone();
-        let data = self.clone();
-        let naming = self.naming;
-        menu = menu.item("New File", |i| {
-            i.action(move || {
-                let base_path_b = &base_path;
-                let base_path = base_path.clone();
-                data.read_dir_cb(base_path_b, move |was_read| {
-                if !was_read {
-                    tracing::warn!(
-                        "Failed to read directory, avoiding creating node in: {:?}",
-                        base_path
-                    );
-                    return;
-                }
-
-                naming.set(Naming::NewNode(NewNode {
-                    state: NamingState::Naming,
-                    base_path: base_path.clone(),
-                    is_dir: false,
-                    editor_needs_reset: true,
-                }));
+        for (name, is_dir) in [("New File", false), ("New Directory", true)] {
+            let base_path = base_path_a.clone();
+            let data = self.clone();
+            menu = menu.item(name, |i| {
+                i.enabled(can_edit)
+                    .action(move || data.name_new_node(base_path.clone(), is_dir))
             });
-            })
-        });
-
-        let base_path = base_path_a.clone();
-        let data = self.clone();
-        let naming = self.naming;
-        menu = menu.item("New Directory", |i| {
-            i.action(move || {
-                let base_path_b = &base_path;
-                let base_path = base_path.clone();
-                data.read_dir_cb(base_path_b, move |was_read| {
-                if !was_read {
-                    tracing::warn!(
-                        "Failed to read directory, avoiding creating node in: {:?}",
-                        base_path
-                    );
-                    return;
-                }
-
-                naming.set(Naming::NewNode(NewNode {
-                    state: NamingState::Naming,
-                    base_path: base_path.clone(),
-                    is_dir: true,
-                    editor_needs_reset: true,
-                }));
-            })
-            })
-        });
+        }
 
         menu = menu.separator();
 
@@ -626,8 +610,9 @@ impl FileExplorerData {
 
         if !is_workspace {
             let path = path_a.clone();
+            let naming = self.naming;
             menu = menu.item("Rename", |i| {
-                i.action(move || {
+                i.enabled(can_edit).action(move || {
                     naming.set(Naming::Renaming(Renaming {
                         state: NamingState::Naming,
                         path: path.clone(),
@@ -638,7 +623,7 @@ impl FileExplorerData {
 
             let path = path_a.clone();
             menu = menu.item("Duplicate", |i| {
-                i.action(move || {
+                i.enabled(can_edit).action(move || {
                     naming.set(Naming::Duplicating(Duplicating {
                         state: NamingState::Naming,
                         path: path.clone(),
@@ -657,7 +642,8 @@ impl FileExplorerData {
                 "Move File to Trash"
             };
             menu = menu.item(trash_text, |i| {
-                i.action(move || trash_common.trash(path.clone()))
+                i.enabled(can_edit)
+                    .action(move || trash_common.trash(path.clone()))
             });
         }
 
@@ -718,7 +704,7 @@ impl FileExplorerData {
             })
         });
 
-        show_context_menu(menu, None);
+        Window::current().show_context_menu(menu, None);
     }
 
     pub fn middle_click(&self, path: &Path) -> EventPropagation {

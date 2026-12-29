@@ -63,12 +63,10 @@ thiserror         = { version = "1.0" }
 toml              = { version = "*" }
 toml_edit         = { version = "0.20.2", features = ["serde"] }
 url               = { version = "2.5.0" }
-zstd              = { version = "0.11.2" }                                                                         # follow same version wasmtime-cache in lockfile
+zstd              = { version = "0.11.2" }
 
 lsp-types = { version = "0.95.1", features = ["proposed"] }                                                  # not following semver, so should be locked to patch version updates only
 psp-types = { git = "https://github.com/lapce/psp-types", rev = "f7fea28f59e7b2d6faa1034a21679ad49b3524ad" }
-
-lapce-xi-rope = { version = "0.4", features = ["serde"] }
 
 lapce-core  = { path = "./lapce-core" }
 lapce-rpc   = { path = "./lapce-rpc" }
@@ -77,24 +75,34 @@ lapce-proxy = { path = "./lapce-proxy" }
 [workspace.dependencies.floem]
 # path = "../floem"
 git      = "https://github.com/lapce/floem"
-rev      = "68540fddb9eef6663293de20aa0b7acf087b5f0a"
+rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
 features = ["editor", "serde", "default-image-formats"]
 
 [workspace.dependencies.floem_mcp]
 # path = "../floem/crates/mcp/"
 git = "https://github.com/lapce/floem"
-rev = "68540fddb9eef6663293de20aa0b7acf087b5f0a"
+rev = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
 
 [workspace.dependencies.floem-editor-core]
 # path = "../floem/crates/editor_core/"
 git      = "https://github.com/lapce/floem"
-rev      = "68540fddb9eef6663293de20aa0b7acf087b5f0a"
+rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
 features = ["serde"]
+
+[workspace.dependencies.floem_rope]
+# path = "../floem/crates/rope/"
+git      = "https://github.com/lapce/floem"
+rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
+features = ["serde", "find"]
+
+[workspace.dependencies.floem_store]
+# path = "../floem/crates/store/"
+git      = "https://github.com/lapce/floem"
+rev      = "bd9f3e8535d12be029614dd761f6ee4d19beb443"
 
 [patch.crates-io]
 # Temporarily patch lsp-types with a version that adds message-type debug
 lsp-types = { git = "https://github.com/lapce/lsp-types", rev = "feaa1e2ec80975c9dadd400a238ceacf071058e6" }
-regalloc2 = { rev = "5d79e12d0a93b10fc181f4da409b4671dd365228", git = "https://github.com/bytecodealliance/regalloc2" }
 
 
 [workspace.dependencies.tracing]

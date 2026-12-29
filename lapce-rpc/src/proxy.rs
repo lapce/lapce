@@ -8,8 +8,8 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, Sender};
+use floem_rope::RopeDelta;
 use indexmap::IndexMap;
-use lapce_xi_rope::RopeDelta;
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyItem, CodeAction, CodeActionResponse,
     CodeLens, CompletionItem, Diagnostic, DocumentHighlight, DocumentSymbolResponse,
@@ -31,7 +31,7 @@ use crate::{
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
     plugin::{PluginId, VoltInfo, VoltMetadata},
-    source_control::FileDiff,
+    source_control::{FileDiff, OldText, Reference, ReviewBase},
     style::SemanticStyles,
     terminal::{TermId, TerminalProfile},
 };
@@ -53,8 +53,10 @@ pub enum ProxyStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchMatch {
     pub line: usize,
+    /// Where the match starts in `line_content`, in bytes, and where it ends.
     pub start: usize,
     pub end: usize,
+    /// The line, or the part around the match of a long one.
     pub line_content: String,
 }
 
@@ -72,8 +74,11 @@ pub enum ProxyRequest {
         buffer_id: BufferId,
         path: PathBuf,
     },
+    /// The text of the file at `path` in the commit `version`: [`HEAD`](crate::source_control::HEAD) or
+    /// an id. Or [`INDEX`](crate::source_control::INDEX) for that of git's index.
     BufferHead {
         path: PathBuf,
+        version: String,
     },
     GlobalSearch {
         pattern: String,
@@ -102,9 +107,16 @@ pub enum ProxyRequest {
         path: PathBuf,
         positions: Vec<Position>,
     },
+    GitCommit {
+        message: String,
+        diffs: Vec<FileDiff>,
+    },
     GitGetRemoteFileUrl {
         file: PathBuf,
+        /// The commit of the link, as in `BufferHead`.
+        version: String,
     },
+    GitReferences {},
     GetReferences {
         path: PathBuf,
         position: Position,
@@ -288,6 +300,10 @@ pub enum ProxyNotification {
         delta: RopeDelta,
         rev: u64,
     },
+    /// The text of an open file is the disk's, which another program has written.
+    TookDiskText {
+        path: PathBuf,
+    },
     /// The text of an open file comes from what `on_disk` stands for.
     TextComesFrom {
         path: PathBuf,
@@ -315,18 +331,27 @@ pub enum ProxyNotification {
     EnableVolt {
         volt: VoltInfo,
     },
-    GitCommit {
-        message: String,
-        diffs: Vec<FileDiff>,
-    },
     GitCheckout {
         reference: String,
     },
     GitDiscardFilesChanges {
         files: Vec<PathBuf>,
     },
-    GitDiscardWorkspaceChanges {},
+    /// Takes the file back to its old name, once its new file is gone.
+    GitDiscardRename {
+        old: PathBuf,
+        new: PathBuf,
+    },
     GitInit {},
+    /// Asks to be told of the review against `base`, now and as it changes, or of none any more.
+    Review {
+        base: Option<ReviewBase>,
+    },
+    /// The files that have comments, whose texts the answers to a review tell of. Their paths are
+    /// from the root of the repository, with slashes, as the two machines can have other ones.
+    CommentedFiles {
+        paths: Vec<String>,
+    },
     LspCancel {
         id: i32,
     },
@@ -400,6 +425,9 @@ pub enum ProxyResponse {
     GitGetRemoteFileUrl {
         file_url: String,
     },
+    GitReferences {
+        references: Vec<Reference>,
+    },
     NewBufferResponse {
         content: String,
         read_only: bool,
@@ -412,7 +440,7 @@ pub enum ProxyResponse {
     },
     BufferHeadResponse {
         version: String,
-        content: String,
+        content: OldText,
     },
     ReadDirResponse {
         dir: FileNodeItem,
@@ -705,8 +733,21 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::GitInit {});
     }
 
-    pub fn git_commit(&self, message: String, diffs: Vec<FileDiff>) {
-        self.notification(ProxyNotification::GitCommit { message, diffs });
+    pub fn review(&self, base: Option<ReviewBase>) {
+        self.notification(ProxyNotification::Review { base });
+    }
+
+    pub fn commented_files(&self, paths: Vec<String>) {
+        self.notification(ProxyNotification::CommentedFiles { paths });
+    }
+
+    pub fn git_commit(
+        &self,
+        message: String,
+        diffs: Vec<FileDiff>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::GitCommit { message, diffs }, f);
     }
 
     pub fn git_checkout(&self, reference: String) {
@@ -816,8 +857,13 @@ impl ProxyRpcHandler {
         self.request_async(ProxyRequest::NewBuffer { buffer_id, path }, f);
     }
 
-    pub fn get_buffer_head(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
-        self.request_async(ProxyRequest::BufferHead { path }, f);
+    pub fn get_buffer_head(
+        &self,
+        path: PathBuf,
+        version: String,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::BufferHead { path, version }, f);
     }
 
     pub fn create_file(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
@@ -875,6 +921,10 @@ impl ProxyRpcHandler {
 
     pub fn read_disk_text(&self, path: PathBuf, f: impl ProxyCallback + 'static) {
         self.request_async(ProxyRequest::ReadDiskText { path }, f);
+    }
+
+    pub fn took_disk_text(&self, path: PathBuf) {
+        self.notification(ProxyNotification::TookDiskText { path });
     }
 
     pub fn text_comes_from(&self, path: PathBuf, on_disk: DiskStamp) {
@@ -1184,9 +1234,15 @@ impl ProxyRpcHandler {
     pub fn git_get_remote_file_url(
         &self,
         file: PathBuf,
+        version: String,
         f: impl ProxyCallback + 'static,
     ) {
-        self.request_async(ProxyRequest::GitGetRemoteFileUrl { file }, f);
+        self.request_async(ProxyRequest::GitGetRemoteFileUrl { file, version }, f);
+    }
+
+    /// The branches and the tags.
+    pub fn git_references(&self, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::GitReferences {}, f);
     }
 
     pub fn rename(
@@ -1242,8 +1298,8 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::GitDiscardFilesChanges { files });
     }
 
-    pub fn git_discard_workspace_changes(&self) {
-        self.notification(ProxyNotification::GitDiscardWorkspaceChanges {});
+    pub fn git_discard_rename(&self, old: PathBuf, new: PathBuf) {
+        self.notification(ProxyNotification::GitDiscardRename { old, new });
     }
 
     pub fn get_selection_range(
@@ -1396,6 +1452,7 @@ mod tests {
         let (rpc, live) = counted();
         let request = || ProxyRequest::BufferHead {
             path: "a.txt".into(),
+            version: "head".into(),
         };
         rpc.request_async(request(), |_| {});
         rpc.shutdown();
@@ -1415,6 +1472,7 @@ mod tests {
         rpc.request_async(
             ProxyRequest::BufferHead {
                 path: "a.txt".into(),
+                version: "head".into(),
             },
             move |_| seen.store(counter.load(Ordering::SeqCst), Ordering::SeqCst),
         );

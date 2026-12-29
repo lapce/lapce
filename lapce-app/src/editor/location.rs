@@ -38,8 +38,8 @@ impl EditorPosition {
 
 #[cfg(test)]
 mod tests {
+    use floem_rope::Rope;
     use lapce_core::buffer::rope_text::RopeTextVal;
-    use lapce_xi_rope::Rope;
 
     use super::EditorPosition;
 

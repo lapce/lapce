@@ -17,6 +17,7 @@ use std::{
 
 use floem::reactive::{SignalGet, SignalWith};
 use floem::window::WindowId;
+use lapce_app::command::LapceWorkbenchCommand;
 use lapce_rpc::core::CoreRpcHandler;
 use serde_json::{Value, json};
 
@@ -183,6 +184,7 @@ pub struct Fixture {
     settings: String,
     flags: lapce_app::test_support::Flags,
     env: Vec<(String, String)>,
+    opens: std::path::PathBuf,
 }
 
 impl Fixture {
@@ -193,6 +195,7 @@ impl Fixture {
             settings: SHELL_SETTINGS.to_string(),
             flags: lapce_app::test_support::Flags::default(),
             env: Vec::new(),
+            opens: std::path::PathBuf::new(),
         };
         fixture.write_settings();
         fixture
@@ -214,12 +217,24 @@ impl Fixture {
         self
     }
 
+    /// Lapce opens the workspace's `folder` and not the workspace.
+    pub fn opens(mut self, folder: &str) -> Fixture {
+        self.opens = folder.into();
+        self
+    }
+
     /// Starts Lapce without `--offline` and `--disable-plugins`.
     pub fn without_flags(mut self) -> Fixture {
         self.flags = lapce_app::test_support::Flags {
             offline: false,
             disable_plugins: false,
         };
+        self
+    }
+
+    /// Starts Lapce without `--offline`, and with no plugin, for a test with a server of its own.
+    pub fn with_network(mut self) -> Fixture {
+        self.flags.offline = false;
         self
     }
 
@@ -263,6 +278,8 @@ impl Fixture {
             assert!(status.success(), "git {args:?} failed");
         };
         git(&["init", "--quiet", "--initial-branch", branch]);
+        // Git for Windows turns it on for all, and Lapce would write "\r\n".
+        git(&["config", "core.autocrlf", "false"]);
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
         uncommitted.iter().fold(self, |fixture, (path, contents)| {
@@ -287,6 +304,18 @@ impl Fixture {
             let theme = format!("[color-theme]\nname = \"Theme {n}\"\n");
             std::fs::write(themes.join(format!("{n}.toml")), theme).unwrap();
         }
+        self
+    }
+
+    /// Has the shell of the default profile write `word` as it starts.
+    pub fn shell_says(mut self, word: &str) -> Fixture {
+        let arguments = if cfg!(windows) {
+            format!("arguments = [\"/K\", \"echo {word}\"]")
+        } else {
+            format!("arguments = [\"-c\", \"echo {word}; exec /bin/sh\"]")
+        };
+        self.settings = self.settings.replace("arguments = []", &arguments);
+        self.write_settings();
         self
     }
 
@@ -326,7 +355,7 @@ impl Lapce {
             Backend::Headless => {
                 let (profile, workspace, flags, env) = (
                     fixture.profile().to_path_buf(),
-                    fixture.workspace().to_path_buf(),
+                    fixture.workspace().join(&fixture.opens),
                     fixture.flags,
                     fixture.env.clone(),
                 );
@@ -437,7 +466,6 @@ impl Lapce {
     }
 
     /// Presses a key that closes the current window, which may be gone before the press replies.
-    #[cfg(feature = "automation")]
     pub fn press_key_closing_window(&mut self, key: &str, modifiers: &[&str]) {
         if let Err(err) = self
             .mcp
@@ -546,7 +574,7 @@ impl Lapce {
             "effect writes are counted in Lapce's process"
         );
         on_main(|_| {
-            floem::reactive::effect_write_counts()
+            floem::reactive::debug::effect_write_counts()
                 .into_iter()
                 .map(|c| {
                     (
@@ -613,7 +641,10 @@ impl Lapce {
             .unwrap_or_else(|| {
                 panic!("no {role_and_name} with bounds; outline:\n{outline}")
             });
-        self.click_at(x + w / 2.0, y + h / 2.0);
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.pointer_down("primary", x, y);
+        self.settle();
+        self.pointer_up("primary", x, y);
     }
 
     /// The text of the open document for `path`, relative to the workspace. Headless only.
@@ -718,6 +749,19 @@ impl Lapce {
         }
         self.settle();
         self.press_key("Enter", &[]);
+        self.settle();
+    }
+
+    /// Runs "Go to Location" in the active window. Headless without the palette, where its letters
+    /// take a second of processor time.
+    pub fn go_to_location(&mut self) {
+        if self.backend == Backend::Window {
+            return self.run_command("Go to Location");
+        }
+        self.with_app(|app| {
+            let tab = app.active_window_tab().expect("a window tab");
+            tab.run_workbench_command(LapceWorkbenchCommand::GoToLocation, None);
+        });
         self.settle();
     }
 
@@ -1165,7 +1209,7 @@ mod window {
                 command.arg("--disable-plugins");
             }
             command
-                .arg(fixture.workspace())
+                .arg(fixture.workspace().join(&fixture.opens))
                 .envs(fixture.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped());

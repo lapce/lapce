@@ -3,7 +3,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use floem::{
@@ -20,6 +23,50 @@ use crate::{app::AppData, db::LapceDb};
 /// Set, Lapce raises one floem disposed-reader diagnostic as it starts, a source for tests of the
 /// diagnostics check that no fix to Lapce removes.
 pub const RAISE_DIAGNOSTIC_VAR: &str = "LAPCE_TEST_RAISE_DIAGNOSTIC";
+
+static DIAGNOSTICS_LOOKED_AT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn count_a_diagnostic_looked_at() {
+    DIAGNOSTICS_LOOKED_AT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many diagnostics Lapce has looked at to find those of a line, since it started.
+pub fn diagnostics_looked_at() -> usize {
+    DIAGNOSTICS_LOOKED_AT.load(Ordering::Relaxed)
+}
+
+static BRACKET_SEARCHES: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn count_a_bracket_search() {
+    BRACKET_SEARCHES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How often Lapce has looked for the brackets around a caret, since it started.
+pub fn bracket_searches() -> usize {
+    BRACKET_SEARCHES.load(Ordering::Relaxed)
+}
+
+static LINES_LAID_OUT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn count_a_line_laid_out() {
+    LINES_LAID_OUT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many lines of its editors Lapce has laid out, since it started.
+pub fn lines_laid_out() -> usize {
+    LINES_LAID_OUT.load(Ordering::Relaxed)
+}
+
+static PAINTED_BRACKETS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+pub(crate) fn note_painted_brackets(brackets: Option<(usize, usize)>) {
+    *PAINTED_BRACKETS.lock().unwrap() = brackets;
+}
+
+/// The brackets that the last paint of an editor showed.
+pub fn painted_brackets() -> Option<(usize, usize)> {
+    *PAINTED_BRACKETS.lock().unwrap()
+}
 
 /// The start flags a test runs Lapce with, as `lapce` takes them on its command line.
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +150,7 @@ impl HeadlessLapce {
             window.shutdown_proxies();
             window.scope.dispose();
         }
+        self.app_data.comments.flush();
         LapceDb::global().wait_until_written();
     }
 }

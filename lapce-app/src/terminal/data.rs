@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use alacritty_terminal::{
     Term,
@@ -9,7 +9,8 @@ use alacritty_terminal::{
 };
 use anyhow::anyhow;
 use floem::{
-    event::KeyEvent,
+    event::{KeyEvent, PointerWheelEvent},
+    kurbo::{Rect, Size},
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::editor::text::SystemClipboard,
@@ -39,6 +40,14 @@ use crate::{
     workspace::LapceWorkspace,
 };
 
+/// What an input method has composed and not given yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Composed {
+    pub text: String,
+    /// The bytes of `text` that the input method's cursor is at, if it shows one.
+    pub cursor: Option<(usize, usize)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct TerminalData {
     pub scope: Scope,
@@ -50,6 +59,9 @@ pub struct TerminalData {
     pub visual_mode: RwSignal<VisualMode>,
     pub raw: RwSignal<Arc<RwLock<RawTerminal>>>,
     pub run_debug: RwSignal<Option<RunDebugProcess>>,
+    pub composed: RwSignal<Option<Composed>>,
+    /// Where the input method's window goes round, in the window, as the last paint told it.
+    pub input_method_area: Rc<Cell<Option<Rect>>>,
     pub common: Rc<CommonData>,
 }
 
@@ -295,12 +307,29 @@ impl KeyPressFocus for TerminalData {
             self.common
                 .proxy
                 .terminal_write(self.term_id, c.to_string());
-            self.raw
-                .get_untracked()
-                .write()
-                .term
-                .scroll_display(Scroll::Bottom);
+            let raw = self.raw.get_untracked();
+            let term = &mut raw.write().term;
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
         }
+    }
+
+    fn ime_preedit(&self, text: &str, cursor: Option<(usize, usize)>) {
+        let is_taken =
+            !text.is_empty() && self.mode.get_untracked() == Mode::Terminal;
+        if is_taken {
+            let raw = self.raw.get_untracked();
+            raw.write().term.scroll_display(Scroll::Bottom);
+        }
+        self.composed.set(is_taken.then(|| Composed {
+            text: text.to_string(),
+            cursor,
+        }));
+    }
+
+    fn ime_commit(&self, text: &str) {
+        self.composed.set(None);
+        self.receive_char(text);
     }
 }
 
@@ -345,6 +374,7 @@ impl TerminalData {
         let mode = cx.create_rw_signal(Mode::Terminal);
         let visual_mode = cx.create_rw_signal(VisualMode::Normal);
         let raw = cx.create_rw_signal(raw);
+        let composed = cx.create_rw_signal(None);
 
         Self {
             scope: cx,
@@ -357,6 +387,8 @@ impl TerminalData {
             visual_mode,
             common,
             launch_error,
+            composed,
+            input_method_area: Rc::default(),
         }
     }
 
@@ -430,7 +462,12 @@ impl TerminalData {
     }
 
     pub fn send_keypress(&self, key: &KeyEvent) -> bool {
-        if let Some(command) = Self::resolve_key_event(key) {
+        let app_cursor = {
+            let raw = self.raw.get_untracked();
+            let raw = raw.read();
+            raw.term.mode().contains(TermMode::APP_CURSOR)
+        };
+        if let Some(command) = Self::resolve_key_event(key, app_cursor) {
             self.receive_char(command);
             true
         } else if key.modifiers == Modifiers::ALT
@@ -450,7 +487,12 @@ impl TerminalData {
         }
     }
 
-    pub fn resolve_key_event(key: &KeyEvent) -> Option<&str> {
+    /// What `key` writes. `app_cursor` is whether the program asked for the application mode of
+    /// the cursor keys (DECCKM).
+    pub fn resolve_key_event(
+        key: &KeyEvent,
+        app_cursor: bool,
+    ) -> Option<&'static str> {
         let key = key.clone();
 
         // Generates a `Modifiers` value to check against.
@@ -536,6 +578,21 @@ impl TerminalData {
             };
         }
 
+        if app_cursor && key.modifiers.is_empty() {
+            let sent = match &key.key {
+                Key::Named(NamedKey::ArrowUp) => Some("\x1bOA"),
+                Key::Named(NamedKey::ArrowDown) => Some("\x1bOB"),
+                Key::Named(NamedKey::ArrowRight) => Some("\x1bOC"),
+                Key::Named(NamedKey::ArrowLeft) => Some("\x1bOD"),
+                Key::Named(NamedKey::Home) => Some("\x1bOH"),
+                Key::Named(NamedKey::End) => Some("\x1bOF"),
+                _ => None,
+            };
+            if sent.is_some() {
+                return sent;
+            }
+        }
+
         match &key.key {
             Key::Character(c) => {
                 if key.modifiers == Modifiers::CONTROL {
@@ -610,10 +667,10 @@ impl TerminalData {
                 term_sequence!([all], key, "\x1b[D", "\x1b[1;", "D")
             }
             Key::Named(NamedKey::Home) => {
-                term_sequence!([all], key, "\x1bOH", "\x1b[1;", "H")
+                term_sequence!([all], key, "\x1b[H", "\x1b[1;", "H")
             }
             Key::Named(NamedKey::End) => {
-                term_sequence!([all], key, "\x1bOF", "\x1b[1;", "F")
+                term_sequence!([all], key, "\x1b[F", "\x1b[1;", "F")
             }
             Key::Named(NamedKey::Insert) => {
                 term_sequence!([all], key, "\x1b[2~", "\x1b[2;", "~")
@@ -631,15 +688,35 @@ impl TerminalData {
         }
     }
 
-    pub fn wheel_scroll(&self, delta: f64) {
+    /// Scrolls as far as `event` says. A line of it is a row.
+    pub fn wheel_scroll(&self, event: &PointerWheelEvent) {
         let config = self.common.config.get_untracked();
         let step = config.terminal_line_height() as f64;
+        let delta = event.scroll_delta(Some(Size::new(step, step)), None).y;
         let raw = self.raw.get_untracked();
         let mut raw = raw.write();
         raw.scroll_delta -= delta;
         let delta = (raw.scroll_delta / step) as i32;
         raw.scroll_delta -= delta as f64 * step;
-        if delta != 0 {
+        if delta == 0 {
+            return;
+        }
+        let mode = *raw.term.mode();
+        // The other screen has no lines above it, so a program on it gets the cursor keys.
+        let is_keys = mode
+            .contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !mode.intersects(TermMode::MOUSE_MODE | TermMode::VI);
+        if is_keys {
+            let plain = if mode.contains(TermMode::APP_CURSOR) {
+                'O'
+            } else {
+                '['
+            };
+            let key = if delta > 0 { 'A' } else { 'B' };
+            let keys =
+                format!("\x1b{plain}{key}").repeat(delta.unsigned_abs() as usize);
+            self.common.proxy.terminal_write(self.term_id, keys);
+        } else {
             let scroll = alacritty_terminal::grid::Scroll::Delta(delta);
             raw.term.scroll_display(scroll);
         }

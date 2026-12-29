@@ -7,9 +7,13 @@ use std::{
 use floem::{
     ParentView, View,
     accesskit::Role,
-    event::listener,
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate},
-    style::CursorStyle,
+    event::{EventPropagation, Phase, listener},
+    reactive::{
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+    },
+    style::{CursorStyle, Style, TextOverflow},
+    text::{OverflowWrap, WordBreak},
+    ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, Label, Stack, Svg},
 };
 
@@ -17,6 +21,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{FocusTarget, FocusTargets, focus_target_view, navigable},
     keyed_stack::keyed_stack,
+    typing::Typing,
     window_tab::CommonData,
 };
 
@@ -34,13 +39,29 @@ impl fmt::Debug for AlertButton {
     }
 }
 
+/// Text that takes as many lines as it needs. A word that is too long for one, as a path can be, is
+/// broken.
+pub fn wrapped(s: Style) -> Style {
+    s.text_overflow(TextOverflow::Wrap {
+        overflow_wrap: OverflowWrap::Anywhere,
+        word_break: WordBreak::Normal,
+    })
+}
+
 #[derive(Clone)]
 pub struct AlertBoxData {
     pub active: RwSignal<bool>,
     pub title: RwSignal<String>,
     pub msg: RwSignal<String>,
     pub buttons: RwSignal<Vec<AlertButton>>,
+    /// Whether Enter gives the first answer.
+    pub enter_answers: RwSignal<bool>,
+    /// Whether it asks about unsaved text as Lapce is about to leave.
+    pub is_leaving: RwSignal<bool>,
+    /// Runs as Cancel or Escape ends it.
+    pub on_cancel: RwSignal<Option<Rc<dyn Fn()>>>,
     pub config: ReadSignal<Arc<LapceConfig>>,
+    typing: Typing,
 }
 
 impl AlertBoxData {
@@ -50,7 +71,11 @@ impl AlertBoxData {
             title: cx.create_rw_signal("".to_string()),
             msg: cx.create_rw_signal("".to_string()),
             buttons: cx.create_rw_signal(Vec::new()),
+            enter_answers: cx.create_rw_signal(false),
+            is_leaving: cx.create_rw_signal(false),
+            on_cancel: cx.create_rw_signal(None),
             config: common.config,
+            typing: common.window_common.typing.clone(),
         }
     }
 }
@@ -64,7 +89,29 @@ pub fn alert_box(
     let title = alert_data.title;
     let msg = alert_data.msg;
     let buttons = alert_data.buttons;
+    let enter_answers = alert_data.enter_answers;
+    let on_cancel = alert_data.on_cancel;
+    let typing = alert_data.typing;
+    let cancel = move || {
+        let then = on_cancel.get_untracked();
+        active.set(false);
+        if let Some(then) = then {
+            then();
+        }
+    };
     let button_id = AtomicU64::new(0);
+    // An answer can hold what has to end with the question.
+    Effect::new(move |was_active| {
+        let is_active = active.get();
+        if !is_active {
+            buttons.set(Vec::new());
+            on_cancel.set(None);
+            if was_active == Some(true) {
+                typing.key();
+            }
+        }
+        is_active
+    });
 
     Stack::new()
         .children({
@@ -81,15 +128,21 @@ pub fn alert_box(
                                 )
                             }),
                             Label::new(move || title.get()).style(move |s| {
-                                s.margin_top(20.0)
-                                    .width_pct(100.0)
+                                wrapped(s)
+                                    .line_height(1.4)
+                                    .margin_top(20.0)
+                                    .width_full()
                                     .font_bold()
                                     .font_size(
                                         (config.get().ui.font_size() + 1) as f32,
                                     )
                             }),
-                            Label::new(move || msg.get())
-                                .style(move |s| s.width_pct(100.0).margin_top(10.0)),
+                            Label::new(move || msg.get()).style(move |s| {
+                                wrapped(s)
+                                    .line_height(1.4)
+                                    .width_full()
+                                    .margin_top(10.0)
+                            }),
                             keyed_stack(
                                 move || buttons.get(),
                                 move |_button| {
@@ -110,7 +163,7 @@ pub fn alert_box(
                                         .style(move |s| {
                                             let config = config.get();
                                             s.margin_top(10.0)
-                                    .width_pct(100.0)
+                                    .width_full()
                                     .justify_center()
                                     .font_size((config.ui.font_size() + 1) as f32)
                                     .line_height(1.6)
@@ -134,18 +187,14 @@ pub fn alert_box(
                                         })
                                 },
                             )
-                            .style(|s| {
-                                s.flex_col().width_pct(100.0).margin_top(10.0)
-                            }),
+                            .style(|s| s.flex_col().width_full().margin_top(10.0)),
                             Label::new(|| "Cancel".to_string())
-                                .on_event_stop(listener::Click, move |_, _| {
-                                    active.set(false);
-                                })
+                                .on_event_stop(listener::Click, move |_, _| cancel())
                                 .style(move |s| navigable(s, &config.get()))
                                 .style(move |s| {
                                     let config = config.get();
                                     s.margin_top(20.0)
-                                        .width_pct(100.0)
+                                        .width_full()
                                         .justify_center()
                                         .font_size(
                                             (config.ui.font_size() + 1) as f32,
@@ -169,7 +218,7 @@ pub fn alert_box(
                                         })
                                 }),
                         ))
-                        .style(|s| s.flex_col().items_center().width_pct(100.0))
+                        .style(|s| s.flex_col().items_center().width_full())
                 })
                 .on_event_stop(listener::PointerDown, |_, _| {})
                 .style(move |s| {
@@ -189,11 +238,31 @@ pub fn alert_box(
                 Role::AlertDialog,
                 move || title.get(),
             )
+            .on_event(listener::KeyDown, move |cx, event| {
+                match event.key {
+                    Key::Named(NamedKey::Escape) => {
+                        cancel();
+                        EventPropagation::Stop
+                    }
+                    // On an answer that has the focus it is that one's.
+                    Key::Named(NamedKey::Enter)
+                        if cx.phase == Phase::Target
+                            && enter_answers.get_untracked() =>
+                    {
+                        let first = buttons.with_untracked(|b| b.first().cloned());
+                        if let Some(first) = first {
+                            (first.action)();
+                        }
+                        EventPropagation::Stop
+                    }
+                    _ => EventPropagation::Continue,
+                }
+            })
         })
         .on_event_stop(listener::PointerDown, move |_, _| {})
         .style(move |s| {
             s.absolute()
-                .size_pct(100.0, 100.0)
+                .size_full()
                 .items_center()
                 .justify_center()
                 .apply_if(!active.get(), |s| s.hide())

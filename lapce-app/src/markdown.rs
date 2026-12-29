@@ -1,8 +1,8 @@
 use floem::text::{
     Attrs, AttrsList, FamilyOwned, FontStyle, FontWeight, LineHeightValue,
 };
+use floem_rope::Rope;
 use lapce_core::{language::LapceLanguage, syntax::Syntax};
-use lapce_xi_rope::Rope;
 use lsp_types::MarkedString;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag};
 use smallvec::SmallVec;
@@ -288,7 +288,9 @@ pub fn highlight_as_code(
 
     let styles = syntax
         .map(|mut syntax| {
-            syntax.parse(0, Rope::from(text), None);
+            if let Err(err) = syntax.parse(0, Rope::from(text), None) {
+                tracing::error!("{:?}", err);
+            }
             syntax.styles
         })
         .unwrap_or(None);

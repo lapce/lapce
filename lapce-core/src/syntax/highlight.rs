@@ -18,7 +18,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use lapce_xi_rope::Rope;
+use floem_rope::Rope;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use tree_sitter::{
@@ -48,6 +48,15 @@ pub(crate) fn get_highlight_config(
             .or_insert_with(|| lang.new_highlight_config().map(Arc::new));
         config.clone()
     })
+}
+
+/// Gives this thread a configuration for `lang` whose grammar is in no folder.
+#[cfg(test)]
+pub(crate) fn set_highlight_config(
+    lang: LapceLanguage,
+    config: Arc<HighlightConfiguration>,
+) {
+    HIGHLIGHT_CONFIGS.with(|configs| configs.borrow_mut().insert(lang, Ok(config)));
 }
 
 /// Indicates which highlight should be applied to a region of source code.
