@@ -2464,6 +2464,44 @@ mod tests {
         }
     }
 
+    /// The Finder offers Lapce for the files that Info.plist names.
+    #[test]
+    fn the_finder_knows_the_files_of_every_language() {
+        // The last is a bundle with a driver for a file system.
+        const NO_TEXT: &[&str] = &["pyc", "pyd", "wasm", "fs"];
+        // macOS, or Xcode, says that these are text, for which Lapce is offered. If they were
+        // named, it would come before TextEdit, that is the default for some of them.
+        const KNOWN_AS_TEXT: &[&str] = &[
+            "bash", "c", "c++", "cc", "cpp", "csh", "css", "cxx", "diff", "h",
+            "h++", "hh", "hpp", "htm", "html", "hxx", "java", "js", "json", "log",
+            "md", "mjs", "patch", "php", "proto", "py", "r", "rb", "sh", "swift",
+            "txt", "xml", "yaml", "yml",
+        ];
+        let plist = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../extra/macos/Lapce.app/Contents/Info.plist");
+        let plist = std::fs::read_to_string(plist).unwrap();
+        let (_, named) = plist
+            .split_once("<key>CFBundleTypeExtensions</key>")
+            .unwrap();
+        let (named, _) = named.split_once("</array>").unwrap();
+        let named: Vec<_> = named
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("<string>"))
+            .filter_map(|line| line.strip_suffix("</string>"))
+            .collect();
+
+        let mut known: Vec<_> = LANGUAGES
+            .iter()
+            .flat_map(|language| language.extensions)
+            .copied()
+            .filter(|extension| !NO_TEXT.contains(extension))
+            .filter(|extension| !KNOWN_AS_TEXT.contains(extension))
+            .collect();
+        known.sort_unstable();
+        known.dedup();
+        assert_eq!(named, known);
+    }
+
     #[test]
     #[ignore = "requires installed Verilog and VHDL grammars and highlight queries"]
     fn test_hdl_highlighting() {

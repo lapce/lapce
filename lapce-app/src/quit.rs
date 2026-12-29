@@ -246,7 +246,7 @@ impl AppData {
     }
 
     /// Puts the window in front, out of the Dock or the taskbar too.
-    fn bring_forward(&self, id: WindowId) {
+    pub(crate) fn bring_forward(&self, id: WindowId) {
         let window = Window::from(id);
         let is_minimized = window.is_minimized();
         if is_minimized {
