@@ -131,7 +131,7 @@ impl EditorData {
         let commented = Commented::of(cx, comments, sides);
         let rows = rows(cx, changes.read_only(), commented, sides, || true);
         let sides = sides.map(EditorData::clone);
-        let scroll = DiffScroll::new(cx, sides, rows, || true);
+        let scroll = DiffScroll::new(cx, sides, rows, comments.clone(), || true);
         self.commented_file.0.shown.replace(Some(Shown {
             cx,
             of: self.doc().buffer_id,

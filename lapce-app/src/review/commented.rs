@@ -453,6 +453,7 @@ pub struct CommentsShown {
     work: CommentedWork,
     docs: [DocSignal; 2],
     here: Memo<[Option<Here>; 2]>,
+    asked: Memo<Vec<Asked>>,
     /// Where they were found last, moved along with edits since.
     found: RwSignal<Found>,
     shown: Memo<Vec<ShownComment>>,
@@ -584,6 +585,7 @@ impl CommentsShown {
             work,
             docs,
             here,
+            asked,
             found,
             shown,
         }
@@ -592,6 +594,37 @@ impl CommentsShown {
     /// Tracked, in the order of their numbers.
     pub fn shown(&self) -> Memo<Vec<ShownComment>> {
         self.shown
+    }
+
+    /// Whether no more of them come with an answer that is still on its way, untracked.
+    pub fn are_known(&self) -> bool {
+        Effect::untrack(|| {
+            let is_read = match self.work.work.get() {
+                None => false,
+                Some(None) => true,
+                Some(Some(_)) => {
+                    let comments = self.work.comments.get();
+                    comments.is_some_and(|comments| {
+                        // Which text is the old one is told with the first answer to the review.
+                        let has_old = || {
+                            let about = comments.about();
+                            about.iter().any(|of| of.side == CommentSide::Old)
+                        };
+                        comments.all().is_some()
+                            && (self.work.review.with(Option::is_some) || !has_old())
+                    })
+                }
+            };
+            is_read
+                && self.found.with(|found| {
+                    self.asked.with(|asked| {
+                        let is_found = |of: &Asked| {
+                            found.contains_key(&(of.comment.clone(), of.about))
+                        };
+                        asked.iter().all(is_found)
+                    })
+                })
+        })
     }
 
     /// Goes on with the places that `of` has them at, which this one is a copy of.

@@ -382,8 +382,13 @@ impl Unified {
             changes: changes.read_only(),
             rows,
         }));
-        let scroll =
-            DiffScroll::new(cx, [editor.clone(), editor.clone()], rows, || true);
+        let scroll = DiffScroll::new(
+            cx,
+            [editor.clone(), editor.clone()],
+            rows,
+            comments.clone(),
+            || true,
+        );
         Unified {
             editor,
             rows,

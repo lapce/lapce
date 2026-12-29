@@ -12,6 +12,7 @@ use lapce_app::{
     app::{AppCommand, AppData},
     caret_note::{CaretNote, ReadOnly, Why},
     command::WindowCommand,
+    db::LapceDb,
     editor::{diff_rows::Side, location::EditorLocation, unified::DiffView},
     review::{
         all_comments::WorkComments,
@@ -1680,6 +1681,51 @@ pub fn a_press_on_the_first_row_of_a_difference_stays_there() {
     lapce.click_at(at.x + 60.0, at.y + 8.0);
     lapce.settle();
     assert_eq!(seat(&lapce).line, line);
+}
+
+/// The disk has the comments when the view stands already.
+pub fn a_difference_is_at_its_place_as_its_comments_come_late() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 780);
+    for (side, line) in [(Side::Right, 18), (Side::Left, 20)] {
+        put(&mut lapce, DiffView::SideBySide, side, line);
+        press(&mut lapce, "c");
+        lapce.type_text("one\ntwo\nthree\nfour\nfive");
+        press(&mut lapce, "Escape");
+    }
+    for view in VIEWS {
+        resized_window_layout(&mut lapce, 1200, 780);
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Side::Right, 150);
+        press(&mut lapce, "ArrowDown");
+        let before = seat(&lapce);
+        let folder = lapce.with_app(|app| {
+            app.comments.flush();
+            LapceDb::global().comments_folder()
+        });
+        let of_repository = std::fs::read_dir(&folder).unwrap().next();
+        let of_repository = of_repository.unwrap().unwrap().path();
+        let fixture = lapce.fixture.clone();
+        drop(lapce);
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(of_repository.join("lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        lapce = Lapce::start(fixture);
+        wait_for_the_answer(&mut lapce);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        assert_eq!(count_of_boxes(&lapce), 0, "{view:?}");
+        lock.unlock().unwrap();
+        lapce.wait_until_app("the boxes", |lapce| count_of_boxes(lapce) == 2);
+        lapce.settle();
+        let now = seat(&lapce);
+        assert_eq!((now.side, now.line), (before.side, before.line), "{view:?}");
+        assert!(
+            (now.y - before.y).abs() < 1.5,
+            "{view:?}: {now:?}, {before:?}"
+        );
+    }
 }
 
 /// Two on the same line, one of each side.

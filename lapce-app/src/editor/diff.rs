@@ -436,7 +436,7 @@ impl DiffEditorData {
         let scroll = {
             let shown_of = shown_of.clone();
             let docs = sides.clone();
-            DiffScroll::new(cx, sides.clone(), rows, move || {
+            DiffScroll::new(cx, sides.clone(), rows, comments.clone(), move || {
                 shown_of.borrow().as_ref().is_none_or(|texts| {
                     texts.iter().zip(&docs).all(|(text, side)| {
                         let doc = side.doc();

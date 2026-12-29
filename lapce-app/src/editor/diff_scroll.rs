@@ -20,7 +20,7 @@ use super::{
     diff_rows::{DiffRows, Place, Side},
     view::{TEXT_FROM, after_layout},
 };
-use crate::review::Step;
+use crate::review::{Step, commented::CommentsShown};
 
 /// The rounds of floem's update after which a scroll that was asked for has been carried out and
 /// told: one asks the scroll view, one scrolls, one tells of it.
@@ -147,6 +147,7 @@ pub struct DiffScroll {
     to_across: Rc<Cell<Option<f64>>>,
     /// Set for a change of the rows after which the view does not keep its first line.
     pub leaves_view: Rc<Cell<bool>>,
+    comments: CommentsShown,
 }
 
 impl DiffScroll {
@@ -154,6 +155,7 @@ impl DiffScroll {
         cx: Scope,
         sides: [EditorData; 2],
         rows: Memo<Rc<DiffRows>>,
+        comments: CommentsShown,
         rows_are_current: impl Fn() -> bool + Clone + 'static,
     ) -> Self {
         let scroll = Self {
@@ -175,6 +177,7 @@ impl DiffScroll {
             leaves_view: Rc::default(),
             is_to_open: Rc::default(),
             to_across: Rc::default(),
+            comments,
         };
         scroll.scroll_as_one(cx);
         scroll.watch_carets(cx, rows_are_current.clone());
@@ -709,9 +712,11 @@ impl DiffScroll {
     /// Both views stand still.
     fn note_first_line(&self) {
         let top = self.view_origin(Side::Right).y;
-        // The row of a caret is held for the way there alone.
-        let is_there =
-            |held: Held| held.into_row >= 0.0 && (held.at - top).abs() < ROUNDING;
+        // The row of a caret is held for the way there alone, and till the boxes above it are there.
+        let is_there = |held: Held| {
+            (held.at - top).abs() < ROUNDING
+                && (held.into_row >= 0.0 || !self.comments.are_known())
+        };
         if !self.held.get().is_some_and(is_there) {
             let line_height = self.line_height();
             let rows = self.held_in.borrow();
@@ -765,6 +770,11 @@ impl DiffScroll {
                 .held
                 .take()
                 .filter(|held| (held.at - top).abs() < ROUNDING)
+                .filter(|held| {
+                    let is_going = self.going.with_untracked(Option::is_some);
+                    let is_same_text = moved.iter().all(Option::is_none);
+                    held.into_row >= 0.0 || is_going || is_same_text
+                })
                 .or_else(|| self.first_line(before, top, height_before))
                 .map(scaled)
                 .and_then(|line| self.moved_first_line(line, now, moved));
