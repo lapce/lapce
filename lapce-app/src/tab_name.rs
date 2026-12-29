@@ -5,6 +5,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 use floem::{
     AnyView, IntoView, ParentView,
     reactive::{Memo, ReadSignal, SignalGet, SignalWith},
+    unit::UnitExt,
     views::{Decorators, Label, Stack},
 };
 use lapce_rpc::source_control::WorkName;
@@ -135,7 +136,7 @@ impl IntoView for TabNameView {
                     let color = config.get().color(LapceColor::EDITOR_DIM);
                     // The branch is cut before it is.
                     s.flex_shrink(0.0f32)
-                        .max_width_pct(50.0)
+                        .max_width(50.pct())
                         .margin_left(6.0)
                         .color(color)
                         .selectable(false)
@@ -144,13 +145,12 @@ impl IntoView for TabNameView {
                 }),
             ))
             .style(|s| s.min_width(0.0).width_full());
-        let words = match path.is_empty() {
+        match path.is_empty() {
             true => words.into_any(),
             false => tooltip_label(config, words, move || path.clone())
                 .style(|s| s.min_width(0.0).width_full())
                 .into_any(),
-        };
-        words
+        }
     }
 }
 
