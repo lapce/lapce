@@ -16,7 +16,6 @@ use floem::{
         SignalUpdate, SignalWith,
     },
     style::CursorStyle,
-    ui_events::pointer::PointerButtonEvent,
     views::{
         Clip, Decorators, Empty, Label, Stack, Svg,
         editor::{
@@ -1984,27 +1983,7 @@ pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
     let key_fn =
         move |hidden: &HiddenLines| (hidden.left, hidden.right, hidden.lines);
 
-    // Whether the last press on a bar was none of its own: the press before it, of the same click,
-    // closed a comment and so brought the bar under the pointer.
-    let is_of_editor = Rc::new(Cell::new(false));
-    let press = {
-        let (diff, is_of_editor) = (diff.clone(), is_of_editor.clone());
-        Rc::new(move |event: &PointerButtonEvent| {
-            // The first press has brought its side in front.
-            let editor = Effect::untrack(|| diff.editor_in_front().clone());
-            is_of_editor.set(editor.go_on_with_click(event));
-        })
-    };
-    let expand = move |hidden: usize, more: DiffExpand| {
-        if !is_of_editor.get() {
-            expand(hidden, more);
-        }
-    };
-
     let view_fn = move |section: HiddenLines| {
-        let expand = expand.clone();
-        let [expand_all, expand_up] = [expand.clone(), expand.clone()];
-        let [press_all, press_up, press_down] = [(); 3].map(|_| press.clone());
         Stack::new()
             .children((
                 wave_box().style(move |s| {
@@ -2027,11 +2006,9 @@ pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
                         Label::new(|| "Expand All".to_string())
                             .style(|s| s.margin_left(6.0)),
                     ))
-                    .on_event_stop(listener::PointerDown, move |_, event| {
-                        press_all(event)
-                    })
+                    .on_event_stop(listener::PointerDown, move |_, _| {})
                     .on_event_stop(listener::Click, move |_event, _| {
-                        expand_all(section.left, DiffExpand::All);
+                        expand(section.left, DiffExpand::All);
                     })
                     .style(|s| {
                         s.margin_left(10.0)
@@ -2053,11 +2030,9 @@ pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
                         Label::new(|| "Expand Up".to_string())
                             .style(|s| s.margin_left(6.0)),
                     ))
-                    .on_event_stop(listener::PointerDown, move |_, event| {
-                        press_up(event)
-                    })
+                    .on_event_stop(listener::PointerDown, move |_, _| {})
                     .on_event_stop(listener::Click, move |_event, _| {
-                        expand_up(section.left, DiffExpand::Up(10));
+                        expand(section.left, DiffExpand::Up(10));
                     })
                     .style(move |s| {
                         s.margin_left(10.0)
@@ -2079,9 +2054,7 @@ pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
                         Label::new(|| "Expand Down".to_string())
                             .style(|s| s.margin_left(6.0)),
                     ))
-                    .on_event_stop(listener::PointerDown, move |_, event| {
-                        press_down(event)
-                    })
+                    .on_event_stop(listener::PointerDown, move |_, _| {})
                     .on_event_stop(listener::Click, move |_event, _| {
                         expand(section.left, DiffExpand::Down(10));
                     })
@@ -2092,10 +2065,6 @@ pub fn diff_show_more_section_view(diff: &DiffEditorData) -> impl View + use<> {
                             .hover(|s| s.cursor(CursorStyle::Pointer))
                     }),
             ))
-            .on_event_cont(listener::PointerDown, {
-                let press = press.clone();
-                move |_, event| press(event)
-            })
             .on_event(listener::PointerWheel, {
                 let right_text = right_text.clone();
                 move |cx, _| crate::pointer::wheel_to_text(cx, &right_text)

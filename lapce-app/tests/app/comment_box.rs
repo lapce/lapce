@@ -2004,3 +2004,48 @@ pub fn a_double_click_below_an_open_box_selects_its_word() {
         }
     }
 }
+
+/// The first press closes the box above, at the top of the text, and that of the comment on the
+/// pressed line comes up under the pointer.
+pub fn a_double_click_on_a_line_with_a_comment_does_not_open_that() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    resized_window_layout(&mut lapce, 1200, 1000);
+    for line in [17, 20] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, line);
+        press(&mut lapce, "c");
+        lapce.type_text("one");
+        press(&mut lapce, "Escape");
+    }
+    for view in VIEWS {
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Side::Right, 17);
+        press(&mut lapce, "c");
+        with_first_tab(&mut lapce, |tab| {
+            active(tab).scroll_to().set(Some(Vec2::ZERO))
+        });
+        lapce.settle();
+        assert!(is_open(&lapce));
+        let (x, y) = point_of(&lapce, 20);
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert!(!is_open(&lapce), "{view:?}");
+        assert!(
+            point_of(&lapce, 20).1 < y - 1.5,
+            "the line went up: {view:?}"
+        );
+        lapce.click_at(x, y);
+        lapce.settle();
+        assert!(!is_open(&lapce), "{view:?}");
+        let word = ("a.txt new 20".to_string(), "new".to_string());
+        assert_eq!(selected(&lapce), word, "{view:?}");
+        pass_time(&mut lapce, 1000);
+        // By itself a double click there opens it.
+        for _ in 0..2 {
+            lapce.click_at(x, y);
+        }
+        lapce.settle();
+        assert!(is_open(&lapce), "{view:?}");
+        press(&mut lapce, "Escape");
+        pass_time(&mut lapce, 1000);
+    }
+}
