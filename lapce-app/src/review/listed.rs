@@ -25,7 +25,7 @@ use super::{
     ReviewData, Texts, UNCOMMITTED,
     all_comments::WorkComments,
     base_name,
-    comment::{About, CommentSide},
+    comment::{About, CommentSide, Given},
     copied_text::{CommentToCopy, Heading, LinesToCopy},
     name_in, old_path,
     place::{CommentPlace, Sign},
@@ -283,15 +283,14 @@ impl InText {
     }
 }
 
-type NewOnes = Rc<HashMap<String, (Scope, Memo<bool>)>>;
+type GivenOnes = Rc<HashMap<String, (Scope, Memo<Given>)>>;
 
 #[derive(Clone)]
 pub struct ListedComments {
     review: ReviewData,
     texts: RwSignal<Rc<BTreeMap<TextAt, InText>>>,
-    /// Of each comment by its id whether it has another text than the one that was copied last. A
-    /// letter in one runs that one's alone.
-    new: RwSignal<NewOnes>,
+    /// Of each comment by its id. A letter in one runs that one's alone.
+    given: RwSignal<GivenOnes>,
     listed: Memo<Vec<ListedComment>>,
 }
 
@@ -385,28 +384,31 @@ impl ListedComments {
                 })
             })
         };
-        let new: RwSignal<NewOnes> = cx.create_rw_signal(Rc::default());
+        let given: RwSignal<GivenOnes> = cx.create_rw_signal(Rc::default());
         let commented = review.commented.comments;
         cx.create_effect(move |_| {
-            let before = new.get_untracked();
+            let before = given.get_untracked();
             let ids: Vec<_> =
                 sought.with(|all| all.iter().map(|of| of.id.clone()).collect());
             let of = |id: String| {
                 let of = before.get(&id).copied();
-                (id.clone(), of.unwrap_or_else(|| is_new(cx, commented, id)))
+                (
+                    id.clone(),
+                    of.unwrap_or_else(|| given_of(cx, commented, id)),
+                )
             };
             let now: HashMap<_, _> = ids.into_iter().map(of).collect();
             let gone = before.iter().filter(|(id, _)| !now.contains_key(*id));
             let gone: Vec<_> = gone.map(|(_, (scope, _))| *scope).collect();
             if !gone.is_empty() || before.len() != now.len() {
-                new.set(Rc::new(now));
+                given.set(Rc::new(now));
             }
             gone.into_iter().for_each(dispose_after_update);
         });
         Self {
             review,
             texts,
-            new,
+            given,
             listed,
         }
     }
@@ -416,10 +418,14 @@ impl ListedComments {
         self.listed
     }
 
-    /// Whether a comment has another text than the one that was copied last, tracked.
+    /// What was done with a comment, tracked.
+    pub fn given(&self, id: &str) -> Given {
+        let of = self.given.with(|all| all.get(id).map(|(_, of)| *of));
+        of.map_or(Given::New, |of| of.get())
+    }
+
     pub fn is_new(&self, id: &str) -> bool {
-        let is_new = self.new.with(|new| new.get(id).map(|(_, is_new)| *is_new));
-        is_new.is_none_or(|is_new| is_new.get())
+        self.given(id) == Given::New
     }
 
     /// One of them, tracked.
@@ -597,22 +603,25 @@ impl ReviewData {
     }
 }
 
-fn is_new(
+fn given_of(
     cx: Scope,
     comments: RwSignal<Option<WorkComments>>,
     id: String,
-) -> (Scope, Memo<bool>) {
+) -> (Scope, Memo<Given>) {
     let scope = cx.create_child();
-    let is_new = scope.create_memo(move |_| {
+    let given = scope.create_memo(move |_| {
         let Some(comments) = comments.get() else {
-            return false;
+            return Given::Copied;
         };
         let one = comments.one(&id);
         let copied = one.copied().try_get().flatten();
-        let copied = copied.map(|copied| copied.text);
-        one.text().try_with(|text| text != copied.as_ref())
+        one.text().try_with(|text| match (text, &copied) {
+            (Some(text), Some(copied)) => copied.given(text),
+            (Some(_), None) => Given::New,
+            (None, _) => Given::Copied,
+        })
     });
-    (scope, is_new)
+    (scope, given)
 }
 
 /// The names of the files in the list, and those that they have in the base, by their places. None

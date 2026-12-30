@@ -200,12 +200,12 @@ impl ReviewData {
         });
     }
 
-    /// The agent has them, or gets them from the clipboard.
-    pub(super) fn are_given(&self, chosen: &Chosen) {
+    pub(super) fn are_given(&self, chosen: &Chosen, is_sent: bool) {
         for (id, text) in &chosen.ids {
             // One that was changed meanwhile is new again.
             if self.comment_text(id) == *text {
-                self.commented.change(id, |comment| comment.set_copied());
+                self.commented
+                    .change(id, |comment| comment.set_given(is_sent));
             }
         }
     }
@@ -216,18 +216,26 @@ impl ReviewData {
         text.unwrap_or_default()
     }
 
-    pub(super) fn copy(&self, chosen: &Chosen) -> bool {
-        if let Err(err) = Clipboard::set_contents(chosen.to_copy.clone()) {
-            let message = format!("The comments could not be copied: {err:?}");
-            self.main_split.common.show_error("Copy Comments", message);
+    fn copy(&self, chosen: &Chosen) -> bool {
+        if !self.put_on_the_clipboard(chosen) {
             return false;
         }
-        self.are_given(chosen);
+        self.are_given(chosen, false);
         self.has_copied.update(|copied| *copied += 1);
         let has_copied = self.has_copied;
         Timer::after(SAYS_COPIED, move || {
             has_copied.try_update(|copied| *copied -= 1);
         });
+        true
+    }
+
+    /// The comments stay as they are.
+    pub(super) fn put_on_the_clipboard(&self, chosen: &Chosen) -> bool {
+        if let Err(err) = Clipboard::set_contents(chosen.to_copy.clone()) {
+            let message = format!("The comments could not be copied: {err:?}");
+            self.main_split.common.show_error("Copy Comments", message);
+            return false;
+        }
         true
     }
 

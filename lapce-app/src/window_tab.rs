@@ -2859,6 +2859,22 @@ impl WindowTabData {
         })
     }
 
+    /// Whether what a person types goes into a field, or a dialog waits for them.
+    pub fn is_in_a_field(&self) -> bool {
+        let is_in_the_editor = || {
+            let is_at_it = self.common.focus.get_untracked() == Focus::Workbench;
+            let editor = self.main_split.key_editor().filter(|_| is_at_it);
+            editor.is_some_and(|editor| {
+                let has_find = self.common.find.visual.get_untracked()
+                    && editor.find_focus.get_untracked();
+                has_find || self.main_split.is_box_open_in(&editor)
+            })
+        };
+        self.alert_data.active.get_untracked()
+            || self.common.keyboard_focus.with_untracked(Option::is_some)
+            || is_in_the_editor()
+    }
+
     /// Edits what has the focus as the command's key would, and nothing if that has no text.
     pub fn edit_in_focus(&self, command: EditCommand) {
         if self.alert_data.active.get_untracked() {

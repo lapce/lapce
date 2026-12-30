@@ -6,6 +6,10 @@ use std::{
     os::fd::FromRawFd as _,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -14,7 +18,7 @@ use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
     app::AppCommand,
     caret_note::Why,
-    command::{LapceWorkbenchCommand, WindowCommand},
+    command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     editor::{diff_rows::Side, unified::DiffView},
     panel::kind::PanelKind,
     review::send_to::NotSent,
@@ -26,7 +30,7 @@ use lapce_rpc::{buffer::BufferId, terminal::TermId};
 
 use crate::{
     comment_box::{in_review, is_open, press, put, wait_for_the_work},
-    comment_list::{caret, menu, wait_for_numbers, write},
+    comment_list::{caret, menu, rows, wait_for_numbers, write},
     driver::{Lapce, has_node, nodes},
     edit_menu::{clipboard, set_clipboard},
     review_files::{files, go_to, wait_for_kind},
@@ -1169,4 +1173,261 @@ pub fn a_shell_where_the_agent_was_has_another_agent_asked_for() {
     choices(&mut lapce);
     assert_eq!(signs(&lapce), [(second, false, true), (first, true, false)]);
     assert_eq!(clipboard(&lapce), "as it was");
+}
+
+/// Sends to an agent of another window tab, whose proxy answers after `meanwhile`.
+fn answer_late(meanwhile: impl FnOnce(&mut Lapce)) -> (Lapce, PathBuf) {
+    let mut lapce = with_a_comment();
+    new_tab(&mut lapce);
+    let id = terminals(&lapce, 1)[0];
+    let out = start_agent(&mut lapce, 1, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    let held = Held::new(&lapce, 1);
+    lapce.press_key("Enter", &[]);
+    pass_held(&mut lapce, 900);
+    meanwhile(&mut lapce);
+    pass_held(&mut lapce, 100);
+    held.let_go();
+    one_paste(&mut lapce, &out, "");
+    lapce.settle();
+    (lapce, out)
+}
+
+fn messages(lapce: &Lapce, tab: usize) -> Vec<String> {
+    in_tab(lapce, tab, |tab| {
+        let all = tab.messages.get_untracked();
+        all.iter().map(|of| of.message.message.clone()).collect()
+    })
+}
+
+const SENT: &str = "Sent 1 comment to agent.";
+
+/// Whether the window came forward after a late answer, with another program in front or not.
+fn is_brought_forward(is_lapce_in_front: bool) -> (Lapce, bool) {
+    let brought = Arc::new(AtomicBool::new(false));
+    let (lapce, _) = answer_late(|lapce| {
+        let brought = brought.clone();
+        lapce.with_app(move |app| {
+            app.app_command.listen(move |command| {
+                if matches!(command, AppCommand::BringForward(_)) {
+                    brought.store(true, Ordering::Relaxed);
+                }
+            })
+        });
+        in_tab(lapce, 0, move |tab| {
+            let is_in_front = tab.common.window_common.is_in_front;
+            is_in_front.set(is_lapce_in_front);
+        });
+    });
+    assert_eq!(active_tab(&lapce), 1);
+    assert_eq!(focus(&lapce, 1), IN_TERMINAL);
+    assert_eq!(messages(&lapce, 0), [""; 0]);
+    (lapce, brought.load(Ordering::Relaxed))
+}
+
+pub fn a_late_answer_brings_the_terminal_to_the_front() {
+    assert!(is_brought_forward(true).1);
+}
+
+/// The terminal is seen once the person comes back, and the way back leads from there.
+pub fn a_late_answer_leaves_the_keys_to_another_program() {
+    let (mut lapce, is_brought) = is_brought_forward(false);
+    assert!(!is_brought);
+    in_tab(&lapce, 0, |tab| {
+        tab.common.window_common.is_in_front.set(true)
+    });
+    lapce.settle();
+    back(&mut lapce);
+    assert_eq!(active_tab(&lapce), 0);
+    assert_eq!(caret(&lapce), (Side::Right, 18));
+}
+
+pub fn a_late_answer_takes_no_keys_from_a_box() {
+    // It has no letter yet.
+    let (mut lapce, out) = answer_late(|lapce| {
+        in_tab(lapce, 0, |tab| tab.comment());
+    });
+    assert!(is_open(&lapce));
+    assert_eq!(active_tab(&lapce), 0);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert_eq!(messages(&lapce, 0), [SENT]);
+    let before = got(&out);
+    lapce.type_keys("x");
+    lapce.settle();
+    assert_eq!(got(&out), before);
+    press(&mut lapce, "Escape");
+    // The next one goes there without a question.
+    lapce.focus_editor();
+    shift_p(&mut lapce);
+    let (file, len) = (out.clone(), before.len());
+    lapce.wait_until("more", move || got(&file).len() > len);
+    one_paste(&mut lapce, &out, &before);
+    lapce.wait_until_app("the other tab", |lapce| active_tab(lapce) == 1);
+}
+
+pub fn a_late_answer_takes_no_keys_from_another_file() {
+    let (lapce, _) = answer_late(|lapce| {
+        in_tab(lapce, 0, |tab| {
+            let path = tab.workspace.path.as_ref().unwrap().join("b.txt");
+            let command = tab.common.internal_command;
+            command.send(InternalCommand::OpenFile { path });
+        });
+    });
+    assert_eq!(active_tab(&lapce), 0);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert_eq!(messages(&lapce, 0), [SENT]);
+}
+
+pub fn a_late_answer_takes_no_keys_from_another_window_tab() {
+    let (lapce, _) = answer_late(|lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            windows.values().next().unwrap().active.set(1);
+        });
+        in_tab(lapce, 1, |tab| tab.common.focus.set(Focus::Workbench));
+    });
+    assert_eq!(active_tab(&lapce), 1);
+    assert_eq!(focus(&lapce, 1), Focus::Workbench);
+    assert_eq!(messages(&lapce, 1), [SENT]);
+}
+
+/// The last terminal is of another window tab, whose proxy is held up.
+pub fn the_words_are_of_the_terminal_that_the_last_went_to() {
+    let mut lapce = with_a_comment();
+    new_tab(&mut lapce);
+    let id = terminals(&lapce, 1)[0];
+    let out = start_agent(&mut lapce, 1, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the other tab", |lapce| active_tab(lapce) == 1);
+    lapce.settle();
+    back(&mut lapce);
+    let held = Held::new(&lapce, 1);
+    lapce.press_key("p", &["shift"]);
+    pass_held(&mut lapce, 1100);
+    pass_held(&mut lapce, 1100);
+    assert_eq!(note(&lapce, 0), Some(Why::NotSent(NotSent::NotKnown)));
+    held.let_go();
+}
+
+/// How each comment is told of in the list, and the button's word.
+fn told(lapce: &mut Lapce) -> (Vec<String>, String) {
+    // The button says for a moment that something was copied.
+    pass_time(lapce, 3000);
+    let rows = rows(lapce).into_iter().map(|row| {
+        let given = row.split(", ").nth(3).unwrap();
+        given.to_string()
+    });
+    let rows = rows.collect();
+    let outline = lapce.snapshot();
+    let mut names = nodes(&outline).filter_map(|node| {
+        let name = node.strip_prefix("Button \"")?.split('"').next()?;
+        let is_it = name.starts_with("Send") || name.starts_with("Cop");
+        is_it.then(|| name.to_string())
+    });
+    (rows, names.next().unwrap())
+}
+
+const NEW: &str = "not sent or copied yet";
+
+/// Nobody knows whether they were pasted.
+pub fn what_ends_on_the_clipboard_leaves_the_comments_new() {
+    let mut lapce = with_a_comment();
+    write(&mut lapce, Side::Right, 22, "And this?");
+    wait_for_numbers(&mut lapce);
+    let new = (vec![NEW.to_string(); 2], "Send".to_string());
+    assert_eq!(told(&mut lapce), new);
+    let id = terminals(&lapce, 0)[0];
+    let assert_copied = |lapce: &mut Lapce, why: NotSent| {
+        shift_p(lapce);
+        let why = Why::NotSent(why);
+        lapce
+            .wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
+        let text = clipboard(lapce);
+        assert!(
+            text.contains("Why?") && text.contains("And this?"),
+            "{text}"
+        );
+        assert_eq!(told(lapce), new);
+        press(lapce, "Escape");
+        set_clipboard(lapce, "nothing of it");
+    };
+    assert_copied(&mut lapce, NotSent::RunsLines("sh".into()));
+    for (program, out, why) in [
+        ("agent", "takes-none", NotSent::NoPastes("agent".into())),
+        ("tmux", "inside", NotSent::LeadsElsewhere("tmux".into())),
+    ] {
+        start(&mut lapce, 0, id, program, out);
+        assert_copied(&mut lapce, why);
+        type_into(&lapce, 0, id, "\x04");
+    }
+
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    let held = Held::new(&lapce, 0);
+    lapce.press_key("Enter", &[]);
+    pass_held(&mut lapce, 5100);
+    assert_eq!(note(&lapce, 0), Some(Why::NoAnswer));
+    held.let_go();
+    one_paste(&mut lapce, &out, "");
+    lapce.settle();
+    assert_eq!(told(&mut lapce), new);
+
+    let before = got(&out);
+    lapce.focus_editor();
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    let text = one_paste(&mut lapce, &out, &before);
+    assert!(
+        text.contains("Why?") && text.contains("And this?"),
+        "{text}"
+    );
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    let sent = (vec!["sent".to_string(); 2], "Send Again".to_string());
+    assert_eq!(told(&mut lapce), sent);
+}
+
+/// The button sends all of them then, and does not say "again".
+pub fn what_was_only_copied_was_not_sent() {
+    let mut lapce = with_a_comment();
+    write(&mut lapce, Side::Right, 22, "And this?");
+    wait_for_numbers(&mut lapce);
+    let copy = |lapce: &mut Lapce| {
+        lapce.press_key("y", &["shift"]);
+        lapce.settle();
+    };
+    copy(&mut lapce);
+    let copied = "copied".to_string();
+    let both = vec![copied.clone(); 2];
+    assert_eq!(told(&mut lapce), (both, "Send".to_string()));
+    let items = ["Send 2 Comments", "Send To...", "Copy Again"];
+    assert_eq!(menu(&mut lapce), items);
+
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    let text = one_paste(&mut lapce, &out, "");
+    assert!(
+        text.contains("Why?") && text.contains("And this?"),
+        "{text}"
+    );
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    back(&mut lapce);
+    write(&mut lapce, Side::Right, 150, "And that?");
+    wait_for_numbers(&mut lapce);
+    copy(&mut lapce);
+    let sent = "sent".to_string();
+    let rows = vec![sent.clone(), sent, copied];
+    assert_eq!(told(&mut lapce), (rows, "Send Again".to_string()));
 }

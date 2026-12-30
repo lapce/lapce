@@ -1455,6 +1455,22 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_shell_where_the_agent_was_has_another_agent_asked_for", crate::send_comments::a_shell_where_the_agent_was_has_another_agent_asked_for),
     #[cfg(unix)]
+    Test::headless_only("what_ends_on_the_clipboard_leaves_the_comments_new", crate::send_comments::what_ends_on_the_clipboard_leaves_the_comments_new),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_leaves_the_keys_to_another_program", crate::send_comments::a_late_answer_leaves_the_keys_to_another_program),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_brings_the_terminal_to_the_front", crate::send_comments::a_late_answer_brings_the_terminal_to_the_front),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_a_box", crate::send_comments::a_late_answer_takes_no_keys_from_a_box),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_another_file", crate::send_comments::a_late_answer_takes_no_keys_from_another_file),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_another_window_tab", crate::send_comments::a_late_answer_takes_no_keys_from_another_window_tab),
+    #[cfg(unix)]
+    Test::headless_only("the_words_are_of_the_terminal_that_the_last_went_to", crate::send_comments::the_words_are_of_the_terminal_that_the_last_went_to),
+    #[cfg(unix)]
+    Test::headless_only("what_was_only_copied_was_not_sent", crate::send_comments::what_was_only_copied_was_not_sent),
+    #[cfg(unix)]
     Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
     #[cfg(unix)]
     Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),

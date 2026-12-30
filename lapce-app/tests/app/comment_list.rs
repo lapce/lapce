@@ -14,7 +14,7 @@ use lapce_app::{
     editor::diff_rows::Side,
     editor::unified::DiffView,
     keypress::KeyPressFocus,
-    review::comment::{About, Comment, CommentSide},
+    review::comment::{About, Comment, CommentSide, Given},
     window_tab::Focus,
 };
 
@@ -43,7 +43,7 @@ use crate::{
 const LIST: &str = "ListBox \"Comments\"";
 
 /// What the rows tell, from the top.
-fn rows(lapce: &mut Lapce) -> Vec<String> {
+pub fn rows(lapce: &mut Lapce) -> Vec<String> {
     let outline = lapce.snapshot();
     let lines = outline.lines();
     let mut lines = lines.skip_while(|line| !line.trim_start().starts_with(LIST));
@@ -599,7 +599,7 @@ pub fn comments_are_copied_with_the_panel_out_of_sight() {
     assert!(text.contains("2. b.txt:22\n"), "{text}");
     assert!(!is_there(&lapce));
     lapce.settle();
-    assert!(kept(&lapce).iter().all(|of| !of.is_new()));
+    assert!(kept(&lapce).iter().all(|of| of.given() != Given::New));
 }
 
 /// The root is above the workspace. One file is renamed, one deleted, and one comment is on lines of

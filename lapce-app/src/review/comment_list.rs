@@ -21,7 +21,8 @@ use floem::{
 };
 
 use super::{
-    ReviewData, listed::ListedComment, listed::ListedComments, place::Sign,
+    ReviewData, comment::Given, listed::ListedComment, listed::ListedComments,
+    place::Sign,
 };
 use crate::{
     action_button::{Action, ActionButton, ActionKey},
@@ -59,6 +60,14 @@ impl Gives {
         }
     }
 
+    /// Whether it was done before with one of them, while none is new.
+    fn is_again(self, counts: &Counts) -> bool {
+        match self {
+            Gives::Send => counts.sent > 0,
+            Gives::Copy => true,
+        }
+    }
+
     /// The commands for the new ones and for all.
     const fn commands(self) -> [LapceWorkbenchCommand; 2] {
         match self {
@@ -72,6 +81,13 @@ impl Gives {
             ],
         }
     }
+}
+
+/// How many comments there are, and with how many of them what was done.
+struct Counts {
+    all: usize,
+    new: usize,
+    sent: usize,
 }
 
 /// The comments of the work, while there are any.
@@ -244,16 +260,23 @@ impl ListOf {
             })
     }
 
-    /// How many there are, and how many of them have a text that was not copied. Counted with each
-    /// call: a memo that nobody follows is not told that a comment has gone, and keeps its number.
-    fn counts(&self) -> impl Fn() -> (usize, usize) + Clone + use<> {
+    /// Counted with each call: a memo that nobody follows is not told that a comment has gone, and
+    /// keeps its number.
+    fn counts(&self) -> impl Fn() -> Counts + Clone + use<> {
         let listed = self.listed.clone();
         move || {
             let ids = listed
                 .listed()
                 .with(|all| all.iter().map(|of| of.id.clone()).collect::<Vec<_>>());
-            let new = ids.iter().filter(|id| listed.is_new(id)).count();
-            (ids.len(), new)
+            let count = |given| {
+                let of = ids.iter().filter(|id| listed.given(id) == given);
+                of.count()
+            };
+            Counts {
+                all: ids.len(),
+                new: count(Given::New),
+                sent: count(Given::Sent),
+            }
         }
     }
 
@@ -278,10 +301,11 @@ impl ListOf {
             if review.has_just_copied() {
                 return "Copied".to_string();
             }
-            let verb = gives.get().verb();
-            match counts() {
-                (_, 0) => format!("{verb} Again"),
-                (all, new) if new < all => format!("{verb} {new} New"),
+            let gives = gives.get();
+            let (verb, counts) = (gives.verb(), counts());
+            match counts.new {
+                0 if gives.is_again(&counts) => format!("{verb} Again"),
+                new if new > 0 && new < counts.all => format!("{verb} {new} New"),
                 _ => verb.to_string(),
             }
         });
@@ -325,6 +349,7 @@ impl ListOf {
             .style(move |s| {
                 wrapped(s)
                     .width_full()
+                    .line_height(1.4)
                     .padding_horiz(PADDING)
                     .padding_bottom(5.0)
                     .selectable(false)
@@ -341,8 +366,9 @@ impl ListOf {
         let commands: Listener<LapceWorkbenchCommand> =
             self.common.workbench_command;
         let menu = move || {
-            let ((all, new), can_send) =
+            let (counts, can_send) =
                 Effect::untrack(|| (counts(), gives() == Gives::Send));
+            let Counts { all, new, .. } = counts;
             let send = move |command: LapceWorkbenchCommand| {
                 move || commands.send(command.clone())
             };
@@ -350,10 +376,10 @@ impl ListOf {
                 let verb = gives.verb();
                 let [of_new, of_all] = gives.commands();
                 let first = match new {
-                    0 => format!("{verb} Again"),
-                    new if new < all => format!("{verb} {new} New"),
-                    1 => format!("{verb} 1 Comment"),
-                    new => format!("{verb} {new} Comments"),
+                    0 if gives.is_again(&counts) => format!("{verb} Again"),
+                    new if new > 0 && new < all => format!("{verb} {new} New"),
+                    _ if all == 1 => format!("{verb} 1 Comment"),
+                    _ => format!("{verb} {all} Comments"),
                 };
                 let menu = menu.item(first, |item| item.action(send(of_new)));
                 match new > 0 && new < all {
@@ -624,6 +650,11 @@ impl IntoView for CommentRow {
                 comment.with(|of| RowSign::of(of.as_ref()?, listed.is_new(&id)))
             })
         };
+        let given = {
+            let (listed, id) = (of.listed.clone(), id.clone());
+            move || listed.given(&id)
+        };
+        let described_given = given.clone();
         let number = {
             let id = id.clone();
             Memo::new(move |_| {
@@ -713,6 +744,7 @@ impl IntoView for CommentRow {
         });
         let icon = tooltip_label(config, icon, move || match sign.get_untracked() {
             Some(sign) => sign.words(),
+            None if given() == Given::Sent => "Sent. Its line is as it was",
             None => "Copied. Its line is as it was",
         })
         .style(|s| s.margin_left(BEFORE_SIGN).flex_shrink(0.0f32));
@@ -722,7 +754,13 @@ impl IntoView for CommentRow {
             let word = if lines.contains('-') { "lines" } else { "line" };
             let sign = match sign.get() {
                 Some(sign) => sign.words().to_lowercase(),
-                None => "copied, its line is as it was".to_string(),
+                None => {
+                    let given = match described_given() {
+                        Given::Sent => "sent",
+                        _ => "copied",
+                    };
+                    format!("{given}, its line is as it was")
+                }
             };
             let text = first_line.get();
             format!("{number}, {text}, {} {word} {lines}, {sign}", name.get())

@@ -33,11 +33,33 @@ pub struct About {
     pub text: String,
 }
 
-/// The text that a comment had when it was copied.
+/// What was done with a comment since its text is as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Given {
+    New,
+    /// It was on the clipboard. Whether it was pasted is not known.
+    Copied,
+    Sent,
+}
+
+/// The text that a comment had when it was copied or sent.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Copied {
     pub at: i64,
     pub text: String,
+    /// Whether an agent got this text.
+    #[serde(default)]
+    pub is_sent: bool,
+}
+
+impl Copied {
+    pub fn given(&self, text: &str) -> Given {
+        match self.is_sent {
+            _ if self.text != text => Given::New,
+            true => Given::Sent,
+            false => Given::Copied,
+        }
+    }
 }
 
 /// Times are in milliseconds since 1970.
@@ -80,10 +102,9 @@ impl Comment {
         }
     }
 
-    /// Whether its text is another than the one that was last copied.
-    pub fn is_new(&self) -> bool {
+    pub fn given(&self) -> Given {
         let copied = self.copied.as_ref();
-        copied.is_none_or(|copied| copied.text != self.text)
+        copied.map_or(Given::New, |copied| copied.given(&self.text))
     }
 
     pub fn set_text(&mut self, text: String) {
@@ -128,11 +149,14 @@ impl Comment {
         }
     }
 
-    pub fn set_copied(&mut self) {
+    /// One that was sent stays so if it is copied too.
+    pub fn set_given(&mut self, is_sent: bool) {
+        let is_sent = is_sent || self.given() == Given::Sent;
         let before = self.copied.as_ref().map_or(0, |copied| copied.at + 1);
         self.copied = Some(Copied {
             at: now().max(before),
             text: self.text.clone(),
+            is_sent,
         });
     }
 
@@ -309,7 +333,7 @@ mod tests {
             with(|comment| comment.number = Some(1)),
             with(|comment| comment.text = "two".into()),
             with(|comment| comment.set_text("three".into())),
-            with(Comment::set_copied),
+            with(|of| of.set_given(false)),
             with(Comment::delete),
             with(|comment| comment.gone_along = true),
             with(|comment| {
@@ -354,12 +378,33 @@ mod tests {
     #[test]
     fn a_copied_one_is_new_again_once_its_text_is_another() {
         let mut comment = Comment::new("one".into(), Vec::new(), true);
-        assert!(comment.is_new());
-        comment.set_copied();
-        assert!(!comment.is_new());
+        assert_eq!(comment.given(), Given::New);
+        comment.set_given(false);
+        assert_eq!(comment.given(), Given::Copied);
         comment.set_text("two".into());
-        assert!(comment.is_new());
+        assert_eq!(comment.given(), Given::New);
         comment.set_text("one".into());
-        assert!(!comment.is_new());
+        assert_eq!(comment.given(), Given::Copied);
+    }
+
+    #[test]
+    fn one_that_was_sent_stays_so_until_its_text_is_another() {
+        let mut comment = Comment::new("one".into(), Vec::new(), true);
+        for (is_sent, given) in [
+            (false, Given::Copied),
+            (true, Given::Sent),
+            (false, Given::Sent),
+        ] {
+            comment.set_given(is_sent);
+            assert_eq!(comment.given(), given);
+        }
+        comment.set_text("two".into());
+        assert_eq!(comment.given(), Given::New);
+        comment.set_given(false);
+        assert_eq!(comment.given(), Given::Copied);
+        // As a Lapce wrote it that sent nothing.
+        let copied = r#"{ "at": 1, "text": "two" }"#;
+        comment.copied = Some(serde_json::from_str(copied).unwrap());
+        assert_eq!(comment.given(), Given::Copied);
     }
 }

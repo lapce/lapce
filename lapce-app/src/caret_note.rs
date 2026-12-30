@@ -164,7 +164,9 @@ impl Why {
             Why::NotSent(why) => {
                 return Cow::Owned(format!("Copied, not sent: {}.", why.words()));
             }
-            Why::NoAnswer => "Copied. The terminal has not answered.",
+            Why::NoAnswer => {
+                "No answer from the terminal. Copied, but look there before you paste."
+            }
             Why::NoTerminal => "No terminal is open.",
         })
     }

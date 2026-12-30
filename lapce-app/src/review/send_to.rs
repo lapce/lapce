@@ -51,7 +51,7 @@ pub enum Goes {
     To(WentTo),
     /// A person says where.
     Asks,
-    /// None can get them, by what the first one is.
+    /// None can get them, by the one that is meant: the last, or else the first of the window tab.
     Nowhere(NotSent),
     NoTerminal,
 }
@@ -95,17 +95,18 @@ impl Terminal {
         }
     }
 
-    /// What tells it from others, or why it cannot be chosen.
+    /// What tells it from others, and why it cannot be chosen.
     pub fn hint(&self) -> String {
-        let program = match self.taker() {
-            Ok(program) => program,
-            Err(why) => return why.words(),
+        let branch = match &self.in_front {
+            InFront::Program(program) => program.branch.clone(),
+            InFront::NotKnown => None,
         };
         let other_tab = (!self.is_in_this_tab).then(|| "another window tab".into());
         let hints = [
-            program.branch.clone(),
+            branch,
             other_tab,
             self.other_machine.clone(),
+            self.taker().err().map(|why| why.words()),
         ];
         hints.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
@@ -113,19 +114,20 @@ impl Terminal {
 
 /// `all` in the order of their window tabs. `asks` is whether a person wants to say where.
 pub fn goes(all: Vec<Terminal>, last: Option<&WentTo>, asks: bool) -> Goes {
-    let Some(first) = all.iter().find(|of| of.is_in_this_tab).or(all.first()) else {
+    let there = last.filter(|_| !asks).and_then(|last| {
+        let there = all.iter().find(|of| of.term_id == last.term_id)?;
+        Some((last, there))
+    });
+    let meant = there.map(|(_, there)| there);
+    let meant = meant.or_else(|| all.iter().find(|of| of.is_in_this_tab));
+    let Some(meant) = meant.or(all.first()) else {
         return Goes::NoTerminal;
     };
-    let why = first.taker().err();
-    if let Some(last) = last
-        && !asks
-    {
+    if let Some((last, there)) = there {
         let is_as_it_was = |now: &&TerminalProgram| {
             now.is_same(&last.program) && now.folder == last.program.folder
         };
-        let there = all.iter().find(|of| of.term_id == last.term_id);
-        let now = there.and_then(|of| of.taker().ok());
-        if let Some(program) = now.filter(is_as_it_was) {
+        if let Some(program) = there.taker().ok().filter(is_as_it_was) {
             return Goes::To(WentTo {
                 term_id: last.term_id,
                 program: program.clone(),
@@ -133,7 +135,7 @@ pub fn goes(all: Vec<Terminal>, last: Option<&WentTo>, asks: bool) -> Goes {
         }
     }
     if all.iter().all(|of| of.taker().is_err()) {
-        return Goes::Nowhere(why.unwrap_or(NotSent::NotKnown));
+        return Goes::Nowhere(meant.taker().err().unwrap_or(NotSent::NotKnown));
     }
     Goes::Asks
 }
@@ -322,6 +324,27 @@ mod tests {
     }
 
     #[test]
+    fn it_says_why_the_last_one_gets_none() {
+        let mut here = shell("here");
+        here.is_in_this_tab = true;
+        let mut there = agent("there", "/work");
+        let last = went_to(&there);
+        there.in_front = InFront::NotKnown;
+        let zsh = NotSent::RunsLines("zsh".into());
+        let all = vec![here.clone(), there.clone()];
+        let to = goes(all.clone(), Some(&last), false);
+        assert_eq!(to, Goes::Nowhere(NotSent::NotKnown));
+        assert_eq!(goes(all, Some(&last), true), Goes::Nowhere(zsh.clone()));
+        there.in_front =
+            InFront::Program(program("tmux", ProgramKind::LeadsElsewhere, "/work"));
+        let to = goes(vec![here.clone(), there], Some(&last), false);
+        let tmux = NotSent::LeadsElsewhere("tmux".into());
+        assert_eq!(to, Goes::Nowhere(tmux));
+        // It was closed.
+        assert_eq!(goes(vec![here], Some(&last), false), Goes::Nowhere(zsh));
+    }
+
+    #[test]
     fn a_row_tells_what_the_title_does_not() {
         let mut one = agent("fix the panel", "/work");
         if let InFront::Program(program) = &mut one.in_front {
@@ -336,6 +359,12 @@ mod tests {
         assert_eq!(agent("Agent: fix", "/work").name(), "Agent: fix");
         assert_eq!(agent("", "/work").name(), "agent");
         assert_eq!(shell("one").name(), "one");
-        assert_eq!(shell("one").hint(), "zsh would run the lines");
+        let mut shell = shell("one");
+        assert_eq!(shell.hint(), "another window tab, zsh would run the lines");
+        shell.is_in_this_tab = true;
+        if let InFront::Program(program) = &mut shell.in_front {
+            program.branch = Some("main".into());
+        }
+        assert_eq!(shell.hint(), "main, zsh would run the lines");
     }
 }

@@ -9,7 +9,9 @@ use std::{
 
 use floem::{
     Timer,
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+    },
     views::editor::id::EditorId,
     window::WindowId,
 };
@@ -20,6 +22,7 @@ use lapce_rpc::{
     source_control::WorkName,
     terminal::{InFront, PasteAnswer, TermId},
 };
+use lsp_types::{MessageType, ShowMessageParams};
 
 use super::{
     ReviewData,
@@ -71,10 +74,25 @@ struct WorkWent {
 #[derive(Clone)]
 struct Place {
     tab: WindowTabId,
-    is_in_the_panel: bool,
+    focus: Focus,
     editor: Option<EditorId>,
+    path: Option<PathBuf>,
     /// The file by its name from the root, whether it is the old text, and the line.
     at: Option<(String, bool, usize)>,
+}
+
+impl Place {
+    /// Whether a person who is at `tab` now has begun nothing else since they sent.
+    fn is_still_at(&self, tab: &WindowTabData) -> bool {
+        let focus = tab.common.focus.get_untracked();
+        // From the palette the keys come back to the one or the other.
+        let is_in_review =
+            matches!(focus, Focus::Workbench | Focus::Panel(PanelKind::Review));
+        tab.window_tab_id == self.tab
+            && (is_in_review || focus == self.focus)
+            && Effect::untrack(|| tab.main_split.active_path()) == self.path
+            && !tab.is_in_a_field()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -261,6 +279,20 @@ impl Sending {
         })
     }
 
+    /// The window tab that a person is at, or was before they went to another program.
+    fn tab_in_front(&self) -> Option<Rc<WindowTabData>> {
+        let windows = self.windows.get_untracked();
+        let window = windows.get(&self.in_front.get_untracked())?;
+        window.active_window_tab()
+    }
+
+    /// Whether the system sends the keys to Lapce.
+    fn has_the_keys(&self) -> bool {
+        let windows = self.windows.get_untracked();
+        let mut windows = windows.values();
+        windows.any(|window| window.common.is_in_front.get_untracked())
+    }
+
     /// None while something else is.
     fn set_out(&self) -> Option<Rc<()>> {
         let mut now = self.is_on_its_way.borrow_mut();
@@ -327,19 +359,23 @@ impl Sending {
                 there.review.go_to_line(&file, is_old, line);
             }
         }
-        if way.to.is_in_the_panel {
+        if way.to.focus == Focus::Panel(PanelKind::Review) {
             there.show_panel(PanelKind::Review);
         }
         true
     }
 
     fn bring_forward(&self, window: WindowId, tab: usize) {
+        self.show_tab(window, tab);
+        self.app_command.send(AppCommand::BringForward(window));
+    }
+
+    fn show_tab(&self, window: WindowId, tab: usize) {
         if let Some(data) = self.windows.get_untracked().get(&window)
             && data.active.get_untracked() != tab
         {
             data.active.set(tab);
         }
-        self.app_command.send(AppCommand::BringForward(window));
     }
 }
 
@@ -397,7 +433,7 @@ impl ReviewData {
     }
 
     fn work_key_untracked(&self) -> Option<WorkKey> {
-        floem::reactive::Effect::untrack(|| self.work_key())
+        Effect::untrack(|| self.work_key())
     }
 
     fn sending(&self) -> Sending {
@@ -434,8 +470,9 @@ impl ReviewData {
         };
         let place = Place {
             tab,
-            is_in_the_panel: self.main_split.common.has_review_focus(),
+            focus: self.main_split.common.focus.get_untracked(),
             editor: self.main_split.key_editor().map(|editor| editor.id()),
+            path: Effect::untrack(|| self.main_split.active_path()),
             at: self.place_of_caret(),
         };
         let review = self.clone();
@@ -615,8 +652,9 @@ impl ReviewData {
         self.paste(to, to_send.chosen, to_send.place, way);
     }
 
+    /// They stay new: nobody knows whether a person pastes them.
     fn copy_instead(&self, chosen: &Chosen, why: NotSent) {
-        if self.copy(chosen) {
+        if self.put_on_the_clipboard(chosen) {
             self.tell_of_sending(Why::NotSent(why));
         }
     }
@@ -640,15 +678,15 @@ impl ReviewData {
             match (answer, there) {
                 // It can still get them.
                 (None, _) => {
-                    if review.copy(&chosen) {
+                    if review.put_on_the_clipboard(&chosen) {
                         review.tell_of_sending(Why::NoAnswer);
                     }
                 }
                 // Closed since, and what was pasted went with it.
                 (Some(_), None) => review.look(chosen, place, true, way),
                 (Some(PasteAnswer::Written), Some(there)) => {
-                    review.are_given(&chosen);
-                    review.has_sent(to, there, place);
+                    review.are_given(&chosen, true);
+                    review.has_sent(to, there, place, chosen.ids.len());
                 }
                 (Some(PasteAnswer::NotWritten(in_front)), Some(there)) => {
                     let now = Terminal {
@@ -675,20 +713,36 @@ impl ReviewData {
         proxy.terminal_paste(term_id, program, text, send);
     }
 
-    /// Remembers it, and goes there.
-    fn has_sent(&self, to: WentTo, there: Open, place: Place) {
+    /// Remembers it, and goes there if the person still waits for it.
+    fn has_sent(&self, to: WentTo, there: Open, place: Place, count: usize) {
         let sending = self.sending();
         let term_id = to.term_id;
+        let name = to.program.name.clone();
         if let Some(work) = self.work_key_untracked() {
             let mut all = sending.went.with_untracked(Vec::clone);
             all.retain(|of| of.work != work);
             all.push(WorkWent { work, to });
             sending.went.patch(all);
         }
+        if let Some(tab) = sending.tab_in_front()
+            && !place.is_still_at(&tab)
+        {
+            let comments = if count == 1 { "comment" } else { "comments" };
+            let message = ShowMessageParams {
+                typ: MessageType::INFO,
+                message: format!("Sent {count} {comments} to {name}."),
+            };
+            return tab.show_message("Review Comments", &message);
+        }
         there.data.go_to_input();
         there.tab.show_panel(PanelKind::Terminal);
         there.tab.terminal.focus_terminal(term_id);
-        sending.bring_forward(there.window, there.index);
+        // What a person types into another program would go to the agent.
+        if sending.has_the_keys() {
+            sending.bring_forward(there.window, there.index);
+        } else {
+            sending.show_tab(there.window, there.index);
+        }
         *sending.way_back.borrow_mut() = Some(WayBack {
             from: (there.tab.window_tab_id, term_id),
             to: place,
