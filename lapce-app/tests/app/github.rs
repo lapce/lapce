@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::{
     branches_panel::{
-        LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows, work_of_each_kind,
+        KEYS, LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows,
+        work_of_each_kind,
     },
     driver::{Fixture, Lapce, bounds, has_node, subtree},
     review_panel::{rows, set_panel_width, start},
@@ -333,7 +334,7 @@ pub fn a_pull_request_is_in_the_row_of_its_branch() {
     let o = lapce.wait_for("what is merged", |o| rows(o).iter().any(done));
     let of_all = rows(&o);
     assert_eq!(of_all.len(), 8, "{of_all:?}");
-    assert!(of_all[6].starts_with("What went in: went-in, merged"));
+    assert!(of_all[6].starts_with("went-in: What went in, merged"));
     assert!(!has_node(&o, "Label value=\"merged\""), "{o}");
     // One commit more, and it goes on. The order stands still under the pointer.
     move_pointer(&lapce, 700.0, 600.0);
@@ -361,9 +362,8 @@ pub fn a_branch_stands_on_the_base_of_its_pull_request() {
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     move_pointer(&lapce, 700.0, 600.0);
-    let by_logs = "review-keys, on review-panel, 1 added, 0 removed";
     lapce.wait_for("what git's logs say", |o| {
-        rows(o).iter().any(|row| row.contains(by_logs))
+        rows(o).iter().any(|row| row == KEYS)
     });
     std::fs::remove_file(folder.join("waits")).unwrap();
     let on_main = "1 commit not pushed, review-keys, 2 added, 0 removed";
@@ -427,10 +427,7 @@ pub fn a_pull_request_opens_its_page() {
         of(&mut lapce, keys),
         "Open | (Open in New Window) | - | View on GitHub"
     );
-    assert_eq!(
-        of(&mut lapce, "Work of the window"),
-        "Open | (Open in New Window)"
-    );
+    assert_eq!(of(&mut lapce, "work"), "Open | (Open in New Window)");
     if cfg!(target_os = "linux") {
         lapce.click_node(&format!("ListBoxOption \"{theirs}\""));
         let page = "https://github.com/lapce/lapce/pull/22";
