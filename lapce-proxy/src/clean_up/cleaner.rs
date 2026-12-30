@@ -23,7 +23,7 @@ use lapce_rpc::{
 
 use super::{
     Machine,
-    folder::{self, LOOKS},
+    folder::{self, LOOKS, is_finders},
     is_checked_out, look,
     note::{Note, Noted, Notes, Step, Tree},
     walk::walk,
@@ -257,7 +257,7 @@ impl<'a> Cleaner<'a> {
         noted.step = Step::Ended;
         noted.piece.how = how;
         let left_out = noted.tree.as_ref().map(|tree| tree.left_out.clone());
-        noted.piece.left_out = left_out.filter(|left_out| is_there(left_out));
+        noted.piece.left_out = left_out.filter(|left_out| has_more(left_out));
         if let Some(tree) = &noted.tree {
             tidy(tree);
         }
@@ -391,7 +391,9 @@ impl<'a> Cleaner<'a> {
     }
 
     fn git_removes(&self, tree: &Tree) -> Result<()> {
-        git(&self.common, &["worktree", "remove", text_of(&tree.aside)?])
+        let args = ["worktree", "remove", text_of(&tree.aside)?];
+        let args = [folder::by_its_cases(&tree.aside), &args].concat();
+        git(&self.common, &args)
     }
 
     /// Moves what git leaves out from the worktree to its own folder, but for build folders.
@@ -408,13 +410,13 @@ impl<'a> Cleaner<'a> {
             if files.not_committed > 0 || files.left_out.iter().any(is_new) {
                 return Err(Why::ChangedSince);
             }
-            if files.left_out.is_empty() {
+            if files.left_out.is_empty() && files.finders.is_empty() {
                 return Ok(());
             }
-            for path in files.left_out {
+            for path in files.left_out.into_iter().chain(files.finders) {
                 let to = tree.left_out.join(&path);
                 // One that has come by the same name since.
-                if is_there(&to) {
+                if is_there(&to) && !is_finders(&to) {
                     return Err(Why::ChangedSince);
                 }
                 let above = to.parent().unwrap_or(&tree.left_out);
@@ -647,6 +649,13 @@ impl Cleaner<'_> {
         self.settle(&mut note);
         for noted in &mut note.pieces {
             let Some(left_out) = &noted.piece.left_out else {
+                if let Some(tree) = &noted.tree
+                    && is_there(&tree.left_out)
+                    && !has_more(&tree.left_out)
+                {
+                    let _ = fs::remove_dir_all(&tree.left_out);
+                    tidy(tree);
+                }
                 continue;
             };
             match self.outside.trash(left_out) {
@@ -883,6 +892,9 @@ fn put_back(from: &Path, to: &Path) -> Result<()> {
         let put = match is_there(&place) {
             false => fs::rename(&own, &place).map_err(anyhow::Error::from),
             true if is_folder(&own) && is_folder(&place) => put_back(&own, &place),
+            true if is_finders(&own) && is_finders(&place) => {
+                fs::remove_file(&own).map_err(anyhow::Error::from)
+            }
             true => Err(anyhow!(
                 "Something else is at {} now, and what was there is at {}",
                 place.display(),
@@ -897,6 +909,16 @@ fn put_back(from: &Path, to: &Path) -> Result<()> {
         Some(err) => Err(err),
         None => Ok(fs::remove_dir(from)?),
     }
+}
+
+/// Whether there is anything in it but what Finder writes.
+fn has_more(folder: &Path) -> bool {
+    let mut all = walkdir::WalkDir::new(folder).into_iter();
+    is_there(folder)
+        && all.any(|entry| match entry {
+            Ok(entry) => !entry.file_type().is_dir() && !is_finders(entry.path()),
+            Err(_) => true,
+        })
 }
 
 /// Takes away what Lapce has made beside a worktree, if nothing is in it any more.
@@ -1539,6 +1561,54 @@ mod tests {
         }
     }
     #[test]
+    fn what_finder_writes_goes_along_and_comes_back() {
+        let finders = b"\0\0\0\x01Bud1\0\0\x10\0";
+        let write = move |folder: &Path| {
+            for name in [".DS_Store", "a/.DS_Store"] {
+                fs::create_dir_all(folder.join("a")).unwrap();
+                fs::write(folder.join(name), finders).unwrap();
+            }
+        };
+        let mut test = two();
+        test.setup.merged("other");
+        for name in ["in", "other"] {
+            write(&test.setup.beside(name));
+        }
+        let files = test.files();
+        let line = test.delete(&["in", "other"]);
+        assert_eq!(hows(&line), [&How::Gone, &How::Gone]);
+        assert!(line.pieces[0].left_out.is_some());
+        assert_eq!(line.pieces[1].left_out, None, "nothing to be told of");
+        // It writes some anew as one looks.
+        test.rig
+            .at(At::HasAdded, move |rig| write(&rig.beside("in")));
+        let undone = test.undo(&line);
+        assert_eq!(hows(&undone), [&How::CameBack, &How::CameBack]);
+        assert_eq!(test.files(), files);
+        assert_eq!(test.rig.moved(), None);
+        // Without a trash too.
+        let line = test.delete(&["other"]);
+        *test.rig.has_trash.borrow_mut() = false;
+        test.cleaner().close(line.number).unwrap();
+        assert_eq!(test.rig.moved(), None);
+    }
+
+    #[test]
+    fn a_new_file_by_a_known_name_in_another_case_is_not_deleted() {
+        let mut test = two();
+        test.git("config core.ignorecase true");
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::TookOut, |rig| {
+            let folder = rig.moved().unwrap().join("1");
+            fs::write(folder.join("Config.toml"), "mine\n").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert!(matches!(hows(&line)[..], [How::Stays(_)]), "{line:?}");
+        let file = test.setup.beside("in/Config.toml");
+        assert_eq!(fs::read_to_string(file).unwrap(), "mine\n");
+    }
+
+    #[test]
     fn what_took_the_place_meanwhile_is_not_touched() {
         let mut test = two();
         let line = test.delete(&["in", "bare"]);
@@ -1834,7 +1904,8 @@ mod tests {
                         5 => {
                             write("target/x", "built");
                             tag(&folder.join("target"));
-                            if below(3) == 0 {
+                            let clone = folder.join("target/clone");
+                            if below(3) == 0 && !clone.exists() {
                                 let to =
                                     format!("clone -q . ../{name}/target/clone");
                                 setup.repo.git(&to);

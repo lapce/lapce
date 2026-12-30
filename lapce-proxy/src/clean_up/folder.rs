@@ -55,10 +55,13 @@ fn is_file_with(path: &Path, begin: &[u8]) -> bool {
         && read == begin
 }
 
-/// Whether the disk has two files for two cases of a name. `core.ignorecase` can say otherwise, as
-/// in a clone that was copied from another disk.
-fn tells_cases(folder: &Path) -> bool {
-    fs::symlink_metadata(folder.join(".GIT")).is_err()
+/// For what asks git for new files. `core.ignorecase` can be wrong, as in a clone that was copied
+/// from another disk: then a new file is hidden by a known one of its name in another case.
+pub(super) fn by_its_cases(folder: &Path) -> &'static [&'static str] {
+    match fs::symlink_metadata(folder.join(".GIT")) {
+        Ok(_) => &[],
+        Err(_) => &["-c", "core.ignorecase=false"],
+    }
 }
 
 /// A git that does not write down what it has found out of the files. It can still run a filter that
@@ -105,6 +108,8 @@ pub(super) struct Files {
     pub(super) not_committed: usize,
     /// What git leaves out, but for build folders: files, and folders as a whole.
     pub(super) left_out: Vec<PathBuf>,
+    /// New or left out, by Finder.
+    pub(super) finders: Vec<PathBuf>,
 }
 
 pub(super) fn files(folder: &Path) -> Result<Files> {
@@ -116,12 +121,7 @@ pub(super) fn files(folder: &Path) -> Result<Files> {
         "--ignore-submodules=none",
         "--no-renames",
     ];
-    let args = match tells_cases(folder) {
-        // Else a new file is hidden by a known one of its name in another case.
-        true => [&["-c", "core.ignorecase=false"], &status[..]].concat(),
-        false => status.to_vec(),
-    };
-    let output = git(folder, &args)?;
+    let output = git(folder, &[by_its_cases(folder), &status].concat())?;
     let mut files = Files::default();
     for part in parts(&output) {
         let is_left_out = part.starts_with(b"! ");
@@ -133,9 +133,8 @@ pub(super) fn files(folder: &Path) -> Result<Files> {
         let path = path_of(path.strip_suffix(b"/").unwrap_or(path));
         let place = folder.join(&path);
         if is_finders(&place) {
-            continue;
-        }
-        if !is_left_out {
+            files.finders.push(path);
+        } else if !is_left_out {
             files.not_committed += 1;
         } else if !is_build_folder(&place) {
             files.left_out.push(path);
