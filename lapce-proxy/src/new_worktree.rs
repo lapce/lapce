@@ -411,6 +411,24 @@ pub(crate) fn holds(own: &Path, branch: &str) -> bool {
         || is_it("rebase-apply/head-name", "")
 }
 
+/// Whether a worktree that is there has the branch checked out, or rebases it.
+pub(crate) fn is_checked_out(
+    repo: &Repository,
+    known: &[Known],
+    branch: &str,
+) -> bool {
+    is_in_main(repo, branch)
+        || known
+            .iter()
+            .any(|known| holds(&known.own, branch) && known.folder.is_dir())
+}
+
+fn is_in_main(repo: &Repository, branch: &str) -> bool {
+    let common = repo.commondir();
+    holds(common, branch)
+        && Repository::open(common).is_ok_and(|main| !main.is_bare())
+}
+
 /// Whether git would refuse because of worktrees whose folders somebody has removed, and of nothing
 /// else. To force it also overrides a branch that is in use, and one can be on a drive that is not
 /// there now. Of two that git has for the place it would put the new one in for one, and take it away
@@ -421,8 +439,7 @@ fn is_in_the_way_of_none_but_removed(
     new: &NewWorktree,
 ) -> bool {
     let common = repo.commondir();
-    let is_in_main = Repository::open(common).is_ok_and(|main| !main.is_bare());
-    if is_in_main && holds(common, branch) {
+    if is_in_main(repo, branch) {
         return false;
     }
     let place = real(&new.folder);

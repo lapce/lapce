@@ -1039,6 +1039,7 @@ impl Words {
         words.pr = Some(PrWords::of(pr));
         if row.git.is_none() {
             (words.place, words.name) = match &pr.branch {
+                Some(name) if pr.is_checked_out => (Place::Worktree, clean(name)),
                 Some(name) => (Place::Branch, clean(name)),
                 None => (Place::NotHere, clean(&pr.of.head)),
             };
@@ -2024,6 +2025,7 @@ mod tests {
             is_on_another: false,
             not_pushed: Some(0),
             branch: None,
+            is_checked_out: false,
         }
     }
 
@@ -2129,6 +2131,8 @@ mod tests {
         assert_eq!(words.place, Place::Branch);
         assert_eq!(words.second().text, "mine");
         assert!(!words.told("now").contains("pull request only"));
+        row.pull_request.as_mut().unwrap().is_checked_out = true;
+        assert_eq!(Words::of(&row).place, Place::Worktree);
     }
 
     #[test]

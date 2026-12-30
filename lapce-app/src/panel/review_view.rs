@@ -125,7 +125,10 @@ impl IntoView for ReviewPanel {
                 in_place_of_list(is_folder_open, review.review().as_ref())
             })
         };
-        let message = Message::new(move || in_place_of_list.get(), config)
+        let failed = review.failed();
+        let over_list = move || Some(no_comparison(&failed.get()?));
+        let said = move || over_list().or_else(|| in_place_of_list.get());
+        let message = Message::new(said, config)
             .into_view()
             .style(|s| s.padding(PADDING));
         let active = review.active_file();
@@ -509,10 +512,12 @@ fn in_place_of_list(
             let text = format!("There is no branch or tag \"{name}\".");
             Some(Said::new(Kind::Warning, text))
         }
-        Err(ReviewError::Git(why)) => {
-            Some(Said::new(Kind::Error, "git can't compare.").more(why))
-        }
+        Err(ReviewError::Git(why)) => Some(no_comparison(why)),
     }
+}
+
+fn no_comparison(why: &str) -> Said {
+    Said::new(Kind::Error, "git can't compare.").more(why)
 }
 
 /// Shows what is said, beside the icon of its kind, and nothing where nothing is.
@@ -790,13 +795,8 @@ impl IntoView for ReviewHead {
         let progress = {
             let review = review.clone();
             Memo::new(move |_| {
-                if let Some(OnAll { what, files }) = on_all.get() {
-                    let doing = match what {
-                        Whole::Mark => "Marking",
-                        Whole::TakeOff => "Unmarking",
-                    };
-                    let whole = format!("{doing} {}...", files_of(files));
-                    return Some([whole, doing.to_string()]);
+                if let Some(on_all) = on_all.get() {
+                    return Some(told_of(on_all));
                 }
                 let all = review.all_reviewed()?;
                 let is_begun = all.reviewed > 0 && all.reviewed < all.files;
@@ -1040,6 +1040,18 @@ pub(super) fn files_of(count: usize) -> String {
         1 => "1 file".to_string(),
         count => format!("{count} files"),
     }
+}
+
+/// What is told while all files are marked or unmarked, whole and shorter.
+fn told_of(OnAll { what, files }: OnAll) -> [String; 2] {
+    let doing = match what {
+        Whole::Mark => "Marking",
+        Whole::TakeOff => "Unmarking",
+    };
+    [
+        format!("{doing} {}...", files_of(files)),
+        format!("{doing}..."),
+    ]
 }
 
 /// What the line under the base shows. The commit gives way first, then the lines, and then what
@@ -1675,7 +1687,17 @@ mod tests {
 
     use lapce_rpc::source_control::{Review, ReviewError};
 
-    use super::{Kind, RowParts, RowWidths, Said, in_place_of_list};
+    use super::{
+        Kind, OnAll, RowParts, RowWidths, Said, Whole, in_place_of_list, told_of,
+    };
+
+    #[test]
+    fn what_goes_on_ends_in_three_dots_at_each_width() {
+        let of = |what| told_of(OnAll { what, files: 3000 });
+        assert_eq!(of(Whole::Mark), ["Marking 3000 files...", "Marking..."]);
+        let taking = ["Unmarking 3000 files...", "Unmarking..."];
+        assert_eq!(of(Whole::TakeOff), taking);
+    }
 
     #[test]
     fn it_says_no_changes_only_once_there_is_an_answer() {
