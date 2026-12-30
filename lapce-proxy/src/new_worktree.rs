@@ -91,9 +91,7 @@ fn make_with(
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")
         .env("SSH_ASKPASS_REQUIRE", "never");
-    for name in OF_A_REPOSITORY {
-        command.env_remove(name);
-    }
+    of_no_repository(&mut command);
     outlive_lapce(&mut command);
     // Not a pipe: writing into one that nobody reads any more would end git.
     let mut words = tempfile::tempfile()?;
@@ -151,6 +149,13 @@ fn make_with(
     match words.is_empty() {
         true => bail!("git ended with {status}."),
         false => bail!(words),
+    }
+}
+
+/// Takes from it what tells git of a repository.
+pub(crate) fn of_no_repository(command: &mut Command) {
+    for name in OF_A_REPOSITORY {
+        command.env_remove(name);
     }
 }
 
@@ -371,7 +376,7 @@ fn last_of(file: &mut File) -> Result<String> {
 
 /// It gets no signal that is sent as Lapce or the terminal around it ends, and has no terminal.
 #[cfg(unix)]
-fn outlive_lapce(command: &mut Command) {
+pub(crate) fn outlive_lapce(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
     // SAFETY: `setsid` is safe to call between fork and exec, and it touches no memory.
@@ -384,7 +389,7 @@ fn outlive_lapce(command: &mut Command) {
 }
 
 #[cfg(windows)]
-fn outlive_lapce(command: &mut Command) {
+pub(crate) fn outlive_lapce(command: &mut Command) {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;

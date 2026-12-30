@@ -7,6 +7,7 @@ pub mod dap_types;
 pub mod disk;
 pub mod file;
 pub mod file_line;
+pub mod github;
 mod parse;
 pub mod plugin;
 pub mod proxy;

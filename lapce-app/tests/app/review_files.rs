@@ -1099,9 +1099,11 @@ pub fn a_turn_leaves_the_bars_whatever_is_at_the_top() {
             rows.with_untracked(|rows| rows.bars().collect::<Vec<_>>())
         })
     };
+    let is_below = |(_, [_, right], _): &(usize, [usize; 2], usize)| *right >= 220;
+    let has_bars = |lapce: &Lapce| bars(lapce).iter().any(is_below);
+    lapce.wait_until_app("a bar below line 220", has_bars);
     let before = bars(&lapce);
-    let at = before.iter().position(|(_, [_, right], _)| *right >= 220);
-    let at = at.expect("a bar below line 220");
+    let at = before.iter().position(is_below).unwrap();
     let rows = before[at - 1].0 + 1..before[at].0;
     assert!(rows.len() >= 7, "{rows:?}");
     for row in rows {
@@ -1115,7 +1117,7 @@ pub fn a_turn_leaves_the_bars_whatever_is_at_the_top() {
         wait_for_kind(&mut lapce, "a.txt", false);
         turn_on(&mut lapce);
         wait_for_kind(&mut lapce, "a.txt", true);
-        lapce.settle();
+        lapce.wait_until_app("a bar below line 220", has_bars);
         assert_eq!(bars(&lapce), before, "row {row} at the top");
     }
 }

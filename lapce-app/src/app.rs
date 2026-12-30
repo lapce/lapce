@@ -993,7 +993,7 @@ impl AppData {
         };
 
         let view = keep_back_clicks(view, move |_, press| {
-            done_click.has_also(press.state.count)
+            done_click.has_also(view_id, press.state.count)
         });
         view.window_scale(move || window_scale.get())
             .style(|s| s.focusable())

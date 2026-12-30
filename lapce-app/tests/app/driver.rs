@@ -517,7 +517,6 @@ impl Lapce {
     }
 
     /// Sends every later tool call but `list_windows` and `diagnostics` to `window`.
-    #[cfg(feature = "automation")]
     pub fn switch_to_window(&mut self, window: u64) {
         self.mcp.window = Some(window);
     }

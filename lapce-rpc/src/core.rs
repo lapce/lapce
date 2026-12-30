@@ -22,6 +22,7 @@ use crate::{
     },
     disk::DiskStamp,
     file::PathObject,
+    github::FromGithub,
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
     source_control::{
@@ -142,6 +143,10 @@ pub enum CoreNotification {
         changed: Vec<ListedWork>,
         gone: Vec<WorkId>,
         now: i64,
+    },
+    /// What GitHub has told of the repositories that this one has remotes of, all of them each time.
+    FromGithub {
+        repositories: Vec<FromGithub>,
     },
     UpdateTerminal {
         term_id: TermId,

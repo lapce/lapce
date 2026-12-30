@@ -1,0 +1,182 @@
+{
+ "data": {
+  "viewer": {
+   "login": "me"
+  },
+  "repository": {
+   "nameWithOwner": "lapce/lapce",
+   "defaultBranchRef": {
+    "name": "master"
+   },
+   "parent": null,
+   "open": {
+    "totalCount": 82
+   }
+  },
+  "own": {
+   "nodes": [
+    {
+     "number": 4304,
+     "url": "https://github.com/lapce/lapce/pull/4304",
+     "title": "Keep what was typed for when Lapce is started again",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "dzhou121"
+     },
+     "headRefName": "keep-what-was-typed",
+     "headRefOid": "5c00e55dca1966a8c5571f3ff9e121a9f32840f5",
+     "headRepository": {
+      "nameWithOwner": "lapce/lapce"
+     },
+     "headRepositoryOwner": {
+      "login": "lapce"
+     },
+     "baseRefName": "master",
+     "baseRefOid": "36a0f61f665087935150e7807eb4a61c467d0e9d",
+     "isCrossRepository": false,
+     "additions": 3599,
+     "deletions": 824,
+     "updatedAt": "2026-12-29T23:33:54Z",
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "CANCELLED",
+             "count": 3
+            },
+            {
+             "state": "IN_PROGRESS",
+             "count": 1
+            },
+            {
+             "state": "SKIPPED",
+             "count": 1
+            },
+            {
+             "state": "SUCCESS",
+             "count": 7
+            }
+           ],
+           "statusContextCountsByState": []
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 3573,
+     "url": "https://github.com/lapce/lapce/pull/3573",
+     "title": "read terminal even if it already exit status",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "dzhou121"
+     },
+     "headRefName": "terminal_read_before_exit",
+     "headRefOid": "51a9734d69dbc80845f9f94ca96b23f41d18b407",
+     "headRepository": {
+      "nameWithOwner": "lapce/lapce"
+     },
+     "headRepositoryOwner": {
+      "login": "lapce"
+     },
+     "baseRefName": "master",
+     "baseRefOid": "bbe8b795698ab0838a7c2733a5554f5e836dc73b",
+     "isCrossRepository": false,
+     "additions": 36,
+     "deletions": 19,
+     "updatedAt": "2024-10-15T01:46:37Z",
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "asked": {
+   "nodes": []
+  },
+  "seen": {
+   "nodes": [
+    {
+     "number": 3615,
+     "url": "https://github.com/lapce/lapce/pull/3615",
+     "title": "make lapce use proxy installed in PATH",
+     "state": "OPEN",
+     "isDraft": true,
+     "author": {
+      "login": "panekj"
+     },
+     "headRefName": "feat/host-proxy",
+     "headRefOid": "1e831bea4ab8375d2baa9848d5aa07cc79e77d8b",
+     "headRepository": {
+      "nameWithOwner": "lapce/lapce"
+     },
+     "headRepositoryOwner": {
+      "login": "lapce"
+     },
+     "baseRefName": "master",
+     "baseRefOid": "795ea0d31760b355474d44da6d296e0da779fc8f",
+     "isCrossRepository": false,
+     "additions": 167,
+     "deletions": 54,
+     "updatedAt": "2025-01-18T03:59:52Z",
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 1455,
+     "url": "https://github.com/lapce/lapce/pull/1455",
+     "title": "Update the preview text in search tab when the actual texts are updated",
+     "state": "OPEN",
+     "isDraft": false,
+     "author": {
+      "login": "hbina"
+     },
+     "headRefName": "hbina-update-find-when-filecontent-updated",
+     "headRefOid": "735978aa167617b6c8238ef2bddb3bc56230c202",
+     "headRepository": {
+      "nameWithOwner": "hbina/lapce"
+     },
+     "headRepositoryOwner": {
+      "login": "hbina"
+     },
+     "baseRefName": "master",
+     "baseRefOid": "592cbc7b6f672d2ee56447668a25a271d05877bb",
+     "isCrossRepository": true,
+     "additions": 88,
+     "deletions": 1,
+     "updatedAt": "2023-11-26T09:49:30Z",
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
