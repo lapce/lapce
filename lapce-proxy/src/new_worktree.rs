@@ -136,7 +136,7 @@ fn make_with(
     if is_in_the_way_of_none_but_removed(&files.repo, branch, new) {
         command.arg("-f");
     }
-    command.arg(&new.folder).arg(short);
+    command.arg("--").arg(&new.folder).arg(short);
 
     let missing: Vec<_> = new
         .folder
@@ -276,7 +276,13 @@ pub(crate) fn of_no_repository(command: &mut Command) {
 
 fn short_of(branch: &str) -> Result<&str> {
     let short = branch.strip_prefix("refs/heads/");
-    short.ok_or_else(|| anyhow!("{branch} is no branch"))
+    let short = short.ok_or_else(|| anyhow!("{branch} is no branch"))?;
+    if short.starts_with('-') {
+        bail!(
+            "git can't make a worktree for a branch whose name begins with a dash."
+        );
+    }
+    Ok(short)
 }
 
 fn folder_of_worktrees(
@@ -595,6 +601,26 @@ mod tests {
         assert_eq!(of_it.count(), 1);
         repo.git("gc -q --prune=now");
         assert_eq!(repo.git_in(&folder, "status --porcelain"), "");
+    }
+
+    #[test]
+    fn a_branch_whose_name_begins_with_a_dash_is_no_option_of_git() {
+        let mut repo = repo();
+        let main = repo.git("rev-parse main");
+        repo.git("checkout -q low");
+        repo.commit();
+        for name in ["-Bmain", "--detach", "-"] {
+            repo.git(&format!("update-ref refs/heads/{name} main~1"));
+            let place = place_of_branch(&repo.root, &full(name), "");
+            let made = make(&repo.root, name);
+            assert_eq!(repo.git("rev-parse main"), main, "{name} has moved main");
+            let made = made.map(|made| made.folder);
+            let [place, made] = [place.map(|new| new.folder), made]
+                .map(|of| of.unwrap_err().to_string());
+            assert_eq!(place, made);
+            assert!(place.contains("begins with a dash"), "{place}");
+        }
+        assert_eq!(repo.git("worktree list").lines().count(), 1);
     }
 
     #[test]
