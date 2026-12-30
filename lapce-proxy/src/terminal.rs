@@ -547,6 +547,34 @@ mod start_tests {
 
     use super::Terminal;
 
+    /// alacritty goes on to tell of each program that ends to one that is not there then.
+    #[cfg(unix)]
+    #[test]
+    fn one_that_did_not_start_changes_no_other_error() {
+        use std::{io, os::fd::AsRawFd};
+
+        let profile = TerminalProfile {
+            name: "test".to_string(),
+            command: Some("no-such-program".to_string()),
+            arguments: None,
+            workdir: None,
+            environment: None,
+        };
+        assert!(Terminal::new(TermId::next(), profile, 50, 10).is_err());
+        let (empty, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        empty.set_nonblocking(true).unwrap();
+        let mut byte = 0_u8;
+        // SAFETY: `byte` has room for the one that is asked for, and the thread is this one.
+        let read = unsafe {
+            let read = libc::read(empty.as_raw_fd(), (&raw mut byte).cast(), 1);
+            libc::pthread_kill(libc::pthread_self(), libc::SIGCHLD);
+            read
+        };
+        let error = io::Error::last_os_error();
+        assert_eq!(read, -1);
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+    }
+
     #[test]
     fn a_program_or_a_folder_that_is_none_is_an_error() {
         let file = tempfile::NamedTempFile::new().unwrap();

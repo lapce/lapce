@@ -108,6 +108,7 @@
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - Fix a terminal whose program is not there stopping its window on Windows: no file could be opened or saved any more. It says why now
+- Fix git and other programs that Lapce starts failing now and then with "Broken pipe" after a terminal whose program is not there
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
 - A paste of an empty text no longer stops a terminal from taking keys
