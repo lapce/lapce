@@ -39,6 +39,7 @@ pub fn install(logs: Option<PathBuf>, notice: bool) {
     };
     std::panic::set_hook(Box::new(move |info| {
         if lapce_core::panics::is_expected() {
+            trace!(TraceLevel::ERROR, "{info}");
             return;
         }
         crashes.panicked(info, &default);

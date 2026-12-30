@@ -17477,6 +17477,12 @@ fn a_panic_that_is_caught_as_an_error_leaves_no_crash_file() {
     let caught: Result<(), String> = caught;
     assert_eq!(caught, Err("no such program".to_string()));
     assert_eq!(crashes_in(&left), 0);
+
+    // One of another thread meanwhile is a crash.
+    let left = catch_crashes();
+    let other = || std::thread::spawn(|| panic!("a fault")).join().is_err();
+    assert_eq!(lapce_core::panics::or_error(other), Ok(true));
+    assert_eq!(crashes_in(&left), 1);
 }
 
 /// Has every panic of this process write a crash file to the folder returned.
