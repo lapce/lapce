@@ -108,6 +108,7 @@
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
+- Fix a terminal that now and then did not open on macOS, with "Device not configured", where another one was closed at the same moment
 - A paste of an empty text no longer stops a terminal from taking keys
 - The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
 - An input method, such as Pinyin, types into a terminal. What it composed was lost, and with it every letter typed while it was on. It shows at the caret, and the candidates beside it
