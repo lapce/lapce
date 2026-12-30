@@ -454,13 +454,13 @@ fn is_default(lacking: &[Lacking], base: &Base) -> bool {
 /// Where the work of `branch` parted from the base of its pull request, by what that branch is here
 /// and at its remotes: from the one that the work is nearest to, as one can have commits that are not
 /// pushed or not fetched. By the commit that GitHub names where no remote has it. None if neither is
-/// here, and where the base has all of the work.
+/// here, and where the base has all of the work. With how many commits it has since.
 fn parted_from_base(
     repo: &Repository,
     branch: &str,
     head: Oid,
     base: &Base,
-) -> Result<Option<(ReviewBase, Oid)>> {
+) -> Result<Option<(usize, ReviewBase, Oid)>> {
     let tip_of = |full: String| {
         let found = repo.find_reference(&full).ok()?;
         Some((full, found.peel_to_commit().ok()?.id()))
@@ -488,8 +488,7 @@ fn parted_from_base(
             nearest = Some((ahead, ReviewBase::Named(full), commit));
         }
     }
-    let nearest = nearest.filter(|(ahead, ..)| *ahead > 0);
-    Ok(nearest.map(|(_, base, commit)| (base, commit)))
+    Ok(nearest.filter(|(ahead, ..)| *ahead > 0))
 }
 
 /// Where the work of `head` parted from the branch `base` that it was made of: the newest commit it
@@ -1221,15 +1220,23 @@ impl Looker {
             else {
                 continue;
             };
-            // It parts from a default branch already, but for one here that is none by its name.
+            // It parts from a default branch already. A state of that which is not among them can be
+            // nearer: one here whose name is no usual one, or that of a repository that is no remote.
             let here = format!("refs/heads/{}", base.name);
+            let is_among = lacking.iter().any(|from| from.name == here);
             if row.is_by_github
-                && (lacking.iter().any(|from| from.name == here) || *name == here)
+                && (is_among || *name == here)
+                && !base.remotes.is_empty()
             {
                 continue;
             }
-            if let Some((by, commit)) = parted_from_base(repo, name, head, base)?
-                && !(row.is_by_github && row.commit == Some(commit))
+            let ahead = match row.commit.filter(|_| row.is_by_github) {
+                Some(commit) => repo.graph_ahead_behind(head, commit)?.0,
+                None => usize::MAX,
+            };
+            if let Some((nearer, by, commit)) =
+                parted_from_base(repo, name, head, base)?
+                && nearer < ahead
             {
                 row.base = by;
                 row.base_short = base.name.clone();
@@ -2809,6 +2816,34 @@ mod tests {
             let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
             assert_eq!(on, (ReviewBase::Named(newer.into()), "low".into(), 6, new));
         }
+    }
+
+    #[test]
+    fn a_clone_of_the_fork_alone_goes_by_the_commit_too() {
+        let mut repo = Repo::new();
+        repo.git("remote add origin https://github.com/me/lapce");
+        repo.git("update-ref refs/remotes/origin/main main");
+        repo.git("checkout -q --detach");
+        repo.add("theirs", 4);
+        let of_theirs = repo.git("rev-parse HEAD");
+        repo.git("checkout -q -b high");
+        repo.add("high", 2);
+        let mut on = |repo: &mut Repo, commit: &str| {
+            let base = Base {
+                name: "main".to_string(),
+                remotes: Vec::new(),
+                commit: commit.to_string(),
+            };
+            let of_high = ("refs/heads/high".to_string(), base);
+            let on = high_on(repo, Arc::new([of_high].into()));
+            (on.1, on.2)
+        };
+        assert_eq!(on(&mut repo, UNKNOWN), ("origin/main".to_string(), 6));
+        assert_eq!(on(&mut repo, &of_theirs), ("main".to_string(), 2));
+        // The fork's goes further than what GitHub said last.
+        repo.git(&format!("update-ref refs/remotes/origin/main {of_theirs}"));
+        let old = repo.git("rev-parse main");
+        assert_eq!(on(&mut repo, &old), ("origin/main".to_string(), 2));
     }
 
     #[test]
