@@ -129,6 +129,10 @@ fn of_url(url: &str, ssh: &mut SshHosts) -> Option<GithubRepository> {
         host if is_ssh && host != GITHUB => own_name(&ssh.host(&host)),
         host => host,
     };
+    // `gh` takes a token of github.com for a login there, and would send it without TLS.
+    if host.split('.').next_back() == Some("localhost") {
+        return None;
+    }
     (is_name(&host) && !host.starts_with(['-', '.'])).then(|| GithubRepository {
         host,
         owner: owner.to_string(),
@@ -271,10 +275,12 @@ fn heads(
     (heads, None)
 }
 
-/// Of "refs/pull/5/head".
+/// Of "refs/pull/5/head", if GitHub can be asked for it.
 pub(super) fn number_of(head: &str) -> Option<u64> {
     let number = head.strip_prefix("refs/pull/")?.strip_suffix("/head")?;
-    number.parse().ok()
+    // It is an `Int` of GraphQL's, or else the whole question fails.
+    let is_int = |number: &u64| *number <= i32::MAX as u64;
+    number.parse().ok().filter(is_int)
 }
 
 #[cfg(test)]
@@ -282,7 +288,7 @@ mod tests {
     use git2::Repository;
     use lapce_rpc::github::GithubRepository;
 
-    use super::{SshHosts, branches, of_url, repositories};
+    use super::{SshHosts, branches, number_of, of_url, repositories};
     use crate::piece_of_work::tests::Repo;
 
     /// Without asking ssh.
@@ -302,6 +308,7 @@ mod tests {
             ("work", "github.com"),
             ("over-443", "ssh.github.com"),
             ("git.example.com", "git.example.com"),
+            ("developer", "github.localhost"),
         ]);
         let mut of = |url: &str| Some(of_url(url, &mut ssh)?.key());
         let same = Some("github.com/lapce/lapce".to_string());
@@ -339,6 +346,9 @@ mod tests {
             "ext::sh -c x",
             "-x:lapce/lapce",
             "ssh://-x/lapce/lapce",
+            "http://github.localhost/lapce/lapce",
+            "https://api.github.localhost/lapce/lapce",
+            "developer:lapce/lapce",
         ] {
             assert_eq!(of(url), None, "{url}");
         }
@@ -384,6 +394,18 @@ mod tests {
         };
         let of = of_url("git@work:lapce/lapce", &mut ssh).unwrap();
         assert_eq!(of.key(), "github.com/lapce/lapce");
+    }
+
+    #[test]
+    fn a_number_is_one_that_can_be_asked_for() {
+        assert_eq!(number_of("refs/pull/2147483647/head"), Some(2147483647));
+        for head in [
+            "refs/pull/2147483648/head",
+            "refs/pull/-1/head",
+            "refs/pull/1/merge",
+        ] {
+            assert_eq!(number_of(head), None, "{head}");
+        }
     }
 
     #[test]

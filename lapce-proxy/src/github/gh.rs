@@ -38,6 +38,9 @@ const LEFT_OUT: [&str; 7] = [
 /// A token for whatever host that is not GitHub's own.
 const FOR_ANY_HOST: [&str; 2] = ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
 
+/// Far more than an answer for a hundred branches has.
+const BYTES_AT_MOST: u64 = 16 * 1024 * 1024;
+
 const WORDS_AT_MOST: usize = 300;
 
 pub(super) const GITHUB: &str = "github.com";
@@ -100,6 +103,7 @@ pub(super) struct Ended {
 pub(super) enum Failed {
     NoProgram,
     TookTooLong,
+    WroteTooMuch,
     Other(String),
 }
 
@@ -108,6 +112,9 @@ impl From<Failed> for GithubError {
         match failed {
             Failed::NoProgram => Self::NoProgram,
             Failed::TookTooLong => Self::Other("gh did not end.".to_string()),
+            Failed::WroteTooMuch => {
+                Self::Other("gh writes more than an answer can have.".to_string())
+            }
             Failed::Other(words) => Self::Other(clean(&words)),
         }
     }
@@ -152,7 +159,7 @@ impl Gh {
         command.args(["auth", "token", "--hostname", host]);
         // It writes the token.
         command.stdout(Stdio::null()).stderr(Stdio::null());
-        if run(&mut command, "", self.ends_after)?.success() {
+        if run(&mut command, "", self.ends_after, &[])?.success() {
             return Ok(());
         }
         let mut command = self.command(host);
@@ -186,10 +193,12 @@ impl Gh {
     }
 }
 
+/// `outputs`: the files that it writes into.
 fn run(
     command: &mut Command,
     input: &str,
     ends_after: Duration,
+    outputs: &[&File],
 ) -> Result<ExitStatus, Failed> {
     let other = |err: std::io::Error| Failed::Other(err.to_string());
     // Files and no pipes: who reads a pipe waits for all who can write into it.
@@ -203,16 +212,26 @@ fn run(
     })?;
     let begun = Instant::now();
     loop {
-        if let Some(status) = child.try_wait().map_err(other)? {
-            return Ok(status);
-        }
-        if begun.elapsed() >= ends_after {
-            if let Err(err) = child.kill().and_then(|()| child.wait()) {
-                tracing::error!("{err:?}");
+        let status = child.try_wait().map_err(other)?;
+        let is_too_much = outputs.iter().any(|output| {
+            let about = output.metadata();
+            about.is_ok_and(|about| about.len() > BYTES_AT_MOST)
+        });
+        let failed = match status {
+            _ if is_too_much => Failed::WroteTooMuch,
+            Some(status) => return Ok(status),
+            None if begun.elapsed() >= ends_after => Failed::TookTooLong,
+            None => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
             }
-            return Err(Failed::TookTooLong);
+        };
+        if status.is_none()
+            && let Err(err) = child.kill().and_then(|()| child.wait())
+        {
+            tracing::error!("{err:?}");
         }
-        thread::sleep(Duration::from_millis(10));
+        return Err(failed);
     }
 }
 
@@ -227,7 +246,7 @@ pub(super) fn run_for_output(
     command
         .stdout(output.try_clone().map_err(other)?)
         .stderr(errors.try_clone().map_err(other)?);
-    let status = run(command, input, ends_after)?;
+    let status = run(command, input, ends_after, &[&output, &errors])?;
     let read = |file: &mut File| {
         let mut bytes = Vec::new();
         file.rewind()?;
