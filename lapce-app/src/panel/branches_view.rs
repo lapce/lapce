@@ -825,8 +825,10 @@ impl Words {
         };
         words.pr = Some(PrWords::of(pr));
         if row.git.is_none() {
-            words.place = Place::NotHere;
-            words.branch = Some(clean(&pr.of.head));
+            (words.place, words.branch) = match &pr.branch {
+                Some(name) => (Place::Branch, Some(clean(name))),
+                None => (Place::NotHere, Some(clean(&pr.of.head))),
+            };
             words.on = pr.is_on_another.then(|| clean(&pr.of.base));
             words.lines = pr.of.lines;
         } else if words.branch.is_none() {
@@ -1548,6 +1550,7 @@ mod tests {
             is_own: true,
             is_on_another: false,
             not_pushed: Some(0),
+            branch: None,
         }
     }
 
@@ -1625,6 +1628,12 @@ mod tests {
         assert_eq!(Words::of(&row).place, Place::Worktree);
         row.git = None;
         assert_eq!(Words::of(&row).place, Place::NotHere);
+        // Git lists no branch without commits of its own.
+        row.pull_request.as_mut().unwrap().branch = Some("mine".to_string());
+        let words = Words::of(&row);
+        assert_eq!(words.place, Place::Branch);
+        assert_eq!(words.under().as_deref(), Some("mine"));
+        assert!(!words.told("now").contains("pull request only"));
     }
 
     #[test]

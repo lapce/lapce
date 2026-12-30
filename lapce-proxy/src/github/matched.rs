@@ -45,8 +45,8 @@ pub(super) fn matched(
 }
 
 /// The one whose number the branch follows, else that of the branch that it follows, else the one of
-/// its name that it was pushed to while that is open, or whose last commit it has. An open one goes before the others,
-/// then the latest.
+/// its name that it was pushed to while that is open, or whose last commit it has. An open one goes
+/// before the others, then the latest.
 fn pull_request_of<'a>(
     repo: &Repository,
     branch: &Branch,
@@ -76,13 +76,22 @@ fn pull_request_of<'a>(
         let (head, tip) = (head?, tip?);
         Some(head == tip || repo.graph_descendant_of(tip, head).ok()?)
     };
-    // The name of one that is not open can have been used again since.
+    let time = || {
+        let tip = Oid::from_str(&branch.commit).ok()?;
+        Some(repo.find_commit(tip).ok()?.time().seconds())
+    };
+    // The name of one that is not open can have been used again since. Where its last commit is not
+    // here, a branch with a later one of its own is other work.
+    let can_have = |of: &PullRequest| match has_commit_of(of) {
+        Some(has) => has,
+        None => time().is_none_or(|time| time <= of.updated),
+    };
     let is_open = |of: &PullRequest| of.state == PullRequestState::Open;
     let is_followed = |(from, of): &Found| {
         let is_it = branch.follows.as_ref().is_some_and(|(repository, name)| {
             of.head == *name && is_of(from, of, repository)
         });
-        is_it && (is_open(of) || has_commit_of(of) != Some(false))
+        is_it && (is_open(of) || can_have(of))
     };
     let was_pushed_to = |(from, of): &Found| {
         of.head == own
@@ -328,9 +337,21 @@ mod tests {
             assert_eq!(found(&repo, &told(&last)), ["work #5 Some(2)"]);
             repo.git(&format!("update-ref refs/remotes/origin/work {tip}"));
             assert_eq!(found(&repo, &told(&last)), ["work #5 Some(2)"], "pushed");
-            // Nobody knows what came after a commit that is not here.
+            // Where its last commit is not here the time tells whether it can have this one.
+            let git = Repository::open(&repo.root).unwrap();
+            let tip = git.find_commit(tip.parse().unwrap()).unwrap();
+            let tip = tip.time().seconds();
+            let known = |updated| {
+                let all = vec![PullRequest {
+                    updated,
+                    ..merged(5, "work", NONE)
+                }];
+                found(&repo, &self::told(&[("origin", "lapce")], all))
+            };
             let expected: &[&str] = if follows { &["work #5 None"] } else { &[] };
-            assert_eq!(found(&repo, &told(NONE)), expected);
+            assert_eq!(known(tip + 60), expected);
+            assert_eq!(known(tip), expected);
+            assert!(known(tip - 60).is_empty(), "the name is used again");
         }
     }
 
