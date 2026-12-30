@@ -2393,6 +2393,7 @@ impl WindowTabData {
             CoreNotification::FromGithub {
                 repositories,
                 branches,
+                ..
             } => {
                 self.all_work.receive_from_github(repositories, branches);
             }

@@ -127,6 +127,11 @@ impl Gh {
         }
     }
 
+    /// As one writes it in a terminal of this machine.
+    pub(super) fn program(&self) -> String {
+        self.program.to_string_lossy().into_owned()
+    }
+
     fn command(&self, host: &str) -> Command {
         let mut command = Command::new(&self.program);
         of_no_repository(&mut command);

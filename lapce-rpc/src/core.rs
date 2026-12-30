@@ -148,6 +148,8 @@ pub enum CoreNotification {
     FromGithub {
         repositories: Vec<FromGithub>,
         branches: Vec<OfBranch>,
+        /// What starts `gh` on the machine of the folder.
+        program: String,
     },
     UpdateTerminal {
         term_id: TermId,

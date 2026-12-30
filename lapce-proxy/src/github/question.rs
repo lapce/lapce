@@ -3,7 +3,8 @@
 use chrono::DateTime;
 use lapce_rpc::{
     github::{
-        Checks, GithubError, GithubRepository, PullRequest, PullRequestState, clean,
+        Checks, GithubError, GithubRepository, OpenPullRequests, PullRequest,
+        PullRequestState, clean,
     },
     source_control::ChangedLines,
 };
@@ -116,6 +117,62 @@ pub(super) struct AboutRepository {
     pub default_branch: Option<String>,
     pub parent: Option<GithubRepository>,
     pub open: usize,
+}
+
+/// How many of all that are open are asked for at once.
+const OF_ALL: usize = 30;
+
+/// The question for some of all that are open, those after `after`.
+pub(super) fn open_ones(of: &GithubRepository, after: Option<&str>) -> Value {
+    let query = format!(
+        "query($owner: String!, $name: String!, $after: String) {{ \
+        repository(owner: $owner, name: $name) {{ \
+        open: pullRequests(states: OPEN, first: {OF_ALL}, after: $after, \
+        orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ \
+        nodes {{ ...Fields ...WorkedOut }} pageInfo {{ endCursor hasNextPage }} }} }} \
+        }} {FIELDS} {WORKED_OUT}"
+    );
+    json!({
+        "query": query,
+        "variables": { "owner": of.owner, "name": of.name, "after": after },
+    })
+}
+
+pub(super) fn answer_of_open_ones(
+    host: &str,
+    answer: Answer,
+) -> Result<OpenPullRequests, GithubError> {
+    #[derive(Deserialize)]
+    struct Data {
+        repository: Option<Repository>,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        open: Page,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Page {
+        nodes: Vec<Value>,
+        page_info: PageInfo,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PageInfo {
+        end_cursor: Option<String>,
+        has_next_page: bool,
+    }
+    let error = error_of(&answer);
+    let data = data_of::<Data>(answer.data);
+    let Some(repository) = data.and_then(|data| data.repository) else {
+        return Err(error.unwrap_or(GithubError::NotReached));
+    };
+    let Page { nodes, page_info } = repository.open;
+    let nodes = nodes.into_iter();
+    Ok(OpenPullRequests {
+        pull_requests: nodes.filter_map(|node| pull_request(host, node)).collect(),
+        next: page_info.end_cursor.filter(|_| page_info.has_next_page),
+    })
 }
 
 #[derive(Deserialize)]
@@ -342,7 +399,7 @@ mod tests {
     use lapce_rpc::github::{Checks, GithubError};
     use serde_json::{Value, json};
 
-    use super::{About, answer_of_heads, pull_request};
+    use super::{About, answer_of_heads, answer_of_open_ones, pull_request};
 
     const HOST: &str = "github.com";
 
@@ -417,6 +474,27 @@ mod tests {
         assert_eq!((about.own.len(), about.seen.len()), (2, 1));
         answer["data"] = Value::Null;
         assert_eq!(of(answer).err(), said);
+
+        let page = |repository: Value| {
+            let page = json!({
+                "data": {"repository": repository},
+                "errors": [{"path": ["repository", "open", "nodes", 1], "message": words}],
+            });
+            answer_of_open_ones(HOST, serde_json::from_value(page).unwrap())
+        };
+        let some = page(json!({"open": {
+            "nodes": [node(), null],
+            "pageInfo": {"endCursor": "x", "hasNextPage": true},
+        }}));
+        let some = some.unwrap();
+        assert_eq!(some.pull_requests.len(), 1);
+        assert_eq!(some.next.as_deref(), Some("x"));
+        let last = page(json!({"open": {
+            "nodes": [],
+            "pageInfo": {"endCursor": "x", "hasNextPage": false},
+        }}));
+        assert_eq!(last.unwrap().next, None);
+        assert_eq!(page(Value::Null).err(), said);
 
         let heads = ["refs/heads/a", "refs/heads/b"].map(str::to_string);
         let answer = json!({

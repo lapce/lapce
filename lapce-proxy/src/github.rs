@@ -7,7 +7,9 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
-    github::{FromGithub, OfBranch},
+    github::{
+        FromGithub, GithubError, GithubRepository, OfBranch, OpenPullRequests,
+    },
 };
 use parking_lot::Mutex;
 
@@ -87,6 +89,7 @@ impl Told {
         core_rpc.notification(CoreNotification::FromGithub {
             repositories: self.repositories.clone(),
             branches: self.branches.clone(),
+            program: Gh::default().program(),
         });
     }
 }
@@ -134,6 +137,25 @@ fn matched_again(
     let matched = matched(&files.repo, &branches, &told.repositories);
     told.tell(told.repositories.clone(), matched, core_rpc);
     Ok(())
+}
+
+/// Some of all that are open, those after `after`.
+pub fn open_ones(
+    repository: &GithubRepository,
+    after: Option<&str>,
+) -> Result<OpenPullRequests, GithubError> {
+    open_ones_by(&Gh::default(), repository, after)
+}
+
+fn open_ones_by(
+    gh: &Gh,
+    repository: &GithubRepository,
+    after: Option<&str>,
+) -> Result<OpenPullRequests, GithubError> {
+    let host = &repository.host;
+    gh.login(host)?;
+    let answer = gh.ask(host, &question::open_ones(repository, after))?;
+    question::answer_of_open_ones(host, answer)
 }
 
 /// Tells what is kept if nothing was told `before`, and then what is new.
@@ -236,7 +258,7 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{ask, gh::Gh, kept::Kept, remotes::SshHosts};
+    use super::{ask, gh::Gh, kept::Kept, open_ones_by, remotes::SshHosts};
     use crate::piece_of_work::tests::Repo;
 
     const TOKEN: &str = "gho_never_seen";
@@ -743,6 +765,33 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             let text = fs::read_to_string(&file).unwrap();
             assert!(!text.contains("secret"), "{text}");
         }
+    }
+
+    #[test]
+    fn all_that_are_open_are_asked_for_in_pages() {
+        let setup = Setup::of_lapce();
+        let lapce = setup.ask_one().repository;
+        let node: Value = serde_json::from_str(&about(&[])).unwrap();
+        let node = &node["data"]["own"]["nodes"][0];
+        let page = json!({"data": {"repository": {"open": {
+            "nodes": [node],
+            "pageInfo": {"endCursor": "a \"b\"", "hasNextPage": true},
+        }}}});
+        setup.answers(2, &page.to_string());
+        let first = open_ones_by(&setup.gh(), &lapce, None).unwrap();
+        assert_eq!(first.pull_requests.len(), 1);
+        let next = first.next.as_deref();
+        assert_eq!(next, Some("a \"b\""));
+        setup.put("answer-3", "");
+        let failed = open_ones_by(&setup.gh(), &lapce, next).unwrap_err();
+        assert_eq!(failed, GithubError::NotReached);
+        let questions = setup.questions();
+        assert_eq!(questions[1]["variables"]["after"], Value::Null);
+        assert_eq!(questions[2]["variables"]["after"], "a \"b\"");
+        setup.put("login-github.com", "1");
+        let failed = open_ones_by(&setup.gh(), &lapce, None).unwrap_err();
+        assert_eq!(failed, GithubError::NotSignedIn);
+        assert_eq!(setup.questions().len(), 3);
     }
 
     #[test]

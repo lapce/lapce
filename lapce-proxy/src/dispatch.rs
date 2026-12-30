@@ -50,7 +50,7 @@ use crate::{
     all_work::TellsAllWork,
     buffer::{Buffer, Saved, get_mod_time},
     disk,
-    github::AsksGithub,
+    github::{self, AsksGithub},
     new_worktree,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
@@ -646,6 +646,12 @@ impl ProxyHandler for Dispatcher {
                 self.answer_beside(id, move |workspace| {
                     let new = new_worktree::place(workspace, &branch, &folder)?;
                     Ok(ProxyResponse::PlaceWorktree { new })
+                });
+            }
+            OpenPullRequests { repository, after } => {
+                self.answer_beside(id, move |_| {
+                    let answer = github::open_ones(&repository, after.as_deref());
+                    Ok(ProxyResponse::OpenPullRequests { answer })
                 });
             }
             MakeWorktree { branch, new } => {
