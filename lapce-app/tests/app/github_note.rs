@@ -52,9 +52,11 @@ pub fn a_sign_in_that_ends_well_closes_its_terminal() {
         text_of_the_terminal(lapce).contains("one-time code: ABCD-1234")
     });
     assert_eq!(terminals(&lapce), before + 1);
+    let there_are = tests::terminals(&lapce).0;
     lapce.click_node(SIGN_IN);
     lapce.settle();
-    assert_eq!(terminals(&lapce), before + 1, "it goes to the one there is");
+    let there_are_now = tests::terminals(&lapce).0;
+    assert_eq!(there_are_now, there_are, "it goes to the one there is");
     move_pointer(&lapce, 700.0, 600.0);
     std::fs::remove_file(folder.join("login-waits")).unwrap();
     wait_for_rows(&mut lapce, "all", &OF_ALL);
@@ -239,6 +241,11 @@ pub fn others_are_asked_for_as_one_scrolls() {
     let o = lapce.snapshot();
     assert!(has_node(&o, head), "{o}");
     assert_eq!(by_ann(&o), 1, "{o}");
+
+    // As it opens again the first ones are asked for again.
+    std::fs::remove_file(folder.join("asked-a")).unwrap();
+    lapce.press_key("ArrowRight", &[]);
+    lapce.wait_until("the first page", || asked("a"));
 }
 
 pub fn a_folder_of_a_repository_without_github_has_no_line() {
