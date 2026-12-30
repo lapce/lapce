@@ -884,6 +884,16 @@ impl MainSplitData {
                             let Some(unsaved) = unsaved else {
                                 return;
                             };
+                            // Lapce can have ended right after a save.
+                            let is_the_files =
+                                local_doc.buffer.with_untracked(|b| {
+                                    String::from(b.text())
+                                        == String::from(&unsaved.text)
+                                });
+                            if on_disk && !read_only && is_the_files {
+                                local_doc.kept_is_another();
+                                return;
+                            }
                             if read_only {
                                 // The text says why there is no other.
                                 local_doc.unreadable.replace(Some(of_file));

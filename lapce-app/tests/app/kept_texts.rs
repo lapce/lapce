@@ -459,6 +459,20 @@ pub fn a_text_that_waits_for_its_file_is_asked_about() {
 }
 
 #[cfg(unix)]
+pub fn a_text_that_waits_for_its_file_stays_as_its_folder_is_deleted() {
+    let (mut lapce, held) = Held::start();
+    let folder = lapce.fixture.workspace().to_path_buf();
+    in_tab(&lapce, 0, move |tab| {
+        tab.main_split.close_unchanged_in(&folder)
+    });
+    held.release(&mut lapce);
+    wait_read(&mut lapce);
+    assert!(!is_asked(&lapce));
+    let mine = [texts(&[("a.txt", "MINE alpha\n")])];
+    assert_eq!(unsaved(&lapce), mine);
+}
+
+#[cfg(unix)]
 pub fn a_text_that_is_given_up_while_it_waits_does_not_come() {
     let (mut lapce, held) = Held::start();
     close_first_editor(&lapce);
@@ -848,6 +862,44 @@ pub fn typing_on_is_kept_every_ten_seconds() {
     assert!((15..=21).contains(&step), "{step}");
     let letters = text.strip_suffix("alpha\n").unwrap().len();
     assert!(step - letters <= 1, "{letters} at {step}");
+}
+
+pub fn a_text_that_was_saved_just_before_a_kill_is_saved() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    lapce.focus_editor();
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "MINE alpha\n");
+    assert_eq!(
+        on_disk_unsaved(&lapce),
+        ["MINE alpha\n"],
+        "it is not gone yet"
+    );
+    let mut lapce = kill(lapce);
+    assert_eq!(unsaved(&lapce), [vec![]]);
+    let is_changed = in_tab(&lapce, 0, |tab| {
+        let editors = tab.main_split.editors.in_tabs();
+        let mut docs = editors.iter().map(|editor| editor.doc());
+        docs.any(|doc| doc.changed_on_disk.get_untracked())
+    });
+    assert!(!is_changed);
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing", &[]);
+}
+
+pub fn a_text_has_the_new_name_of_its_file_after_a_kill() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    crate::tests::rename(&mut lapce, "a.txt", "c.txt");
+    lapce.settle();
+    rest(&mut lapce);
+    LapceDb::global().write_all();
+    let lapce = kill(lapce);
+    assert_eq!(unsaved(&lapce), [texts(&[("c.txt", "MINE alpha\n")])]);
 }
 
 pub fn a_text_that_was_saved_or_given_up_does_not_come_after_a_kill() {
