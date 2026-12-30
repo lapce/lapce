@@ -33,10 +33,14 @@
 - Files and folders open in the Lapce that runs from the Finder on macOS, from "Open With", from the Dock's icon and by `open -a`. It said that it can't open them ([#578](https://github.com/lapce/lapce/issues/578))
 - Fix a file with an accent in its name opening a second time from the file dialogs on macOS, and a new file saved there getting its accents apart from their letters
 - A local file that is opened from outside goes to a window with a local folder, or to a new one, and not to one that shows a folder over SSH
-- Quit asks once about the unsaved text of all windows and can save it all. It says whether what is not saved is there at the next start
+- Quit asks once about the unsaved text of all windows and can save it all. What is not saved is there at the next start
 - Escape closes a question, as Cancel does
 - A window without a folder keeps its unsaved text, untitled files too, for the next such window: over a restart, and where a folder is opened in it. The text was lost
 - A window that is closed while others are open keeps its unsaved text: it is there when its folder is opened again, or in the next window without a folder. It was lost without a question
+- A folder that is open in several tabs or windows, of one Lapce or of two, keeps the unsaved text of each for the next start. Only that of one was kept. Of two texts of one file the later has the file, and the other comes as an untitled "a.rs (2)". An older Lapce does not see the texts that this one keeps
+- Unsaved text of the last session is no more lost when its tab is closed before the file is read, or when the file can't be read any more: Save asks for another place then
+- Letters that an input method composes are part of the text when Lapce is quit, a file is saved or its tab is closed. They were lost
+- If unsaved text can't be kept for the next start, as on a full disk, Quit says so and Lapce stays open
 - The mouse wheel glides, and a step of it goes as far as in a browser: 120 pixels on Linux, 100 on Windows, where the system's setting counts, and on macOS about twice as far as before. With Shift it goes sideways
 - A swipe stays in the list or editor it began over, and near an axis on that axis. On Wayland the text goes on after a swipe on a touchpad
 - The wheel over the line numbers and over the hidden lines of a diff scrolls as over the text

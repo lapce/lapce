@@ -191,7 +191,7 @@ pub struct Fixture {
     settings: String,
     flags: lapce_app::test_support::Flags,
     env: Vec<(String, String)>,
-    opens: std::path::PathBuf,
+    opens: Option<std::path::PathBuf>,
 }
 
 impl Fixture {
@@ -202,7 +202,7 @@ impl Fixture {
             settings: SHELL_SETTINGS.to_string(),
             flags: lapce_app::test_support::Flags::default(),
             env: Vec::new(),
-            opens: std::path::PathBuf::new(),
+            opens: Some(std::path::PathBuf::new()),
         };
         fixture.write_settings();
         fixture
@@ -226,8 +226,20 @@ impl Fixture {
 
     /// Lapce opens the workspace's `folder` and not the workspace.
     pub fn opens(mut self, folder: &str) -> Fixture {
-        self.opens = folder.into();
+        self.opens = Some(folder.into());
         self
+    }
+
+    /// Lapce opens the windows that it had.
+    pub fn opens_the_last_windows(mut self) -> Fixture {
+        self.opens = None;
+        self
+    }
+
+    /// What Lapce is started with.
+    fn opened(&self) -> Option<std::path::PathBuf> {
+        let folder = self.opens.as_ref()?;
+        Some(self.workspace().join(folder))
     }
 
     /// Starts Lapce without `--offline` and `--disable-plugins`.
@@ -362,7 +374,7 @@ impl Lapce {
             Backend::Headless => {
                 let (profile, workspace, flags, env) = (
                     fixture.profile().to_path_buf(),
-                    fixture.workspace().join(&fixture.opens),
+                    fixture.opened(),
                     fixture.flags,
                     fixture.env.clone(),
                 );
@@ -372,7 +384,7 @@ impl Lapce {
                         // is blocked waiting for this job, so nothing reads the environment.
                         unsafe { std::env::set_var(key, value) };
                     }
-                    start_headless(state, &profile, &workspace, flags)
+                    start_headless(state, &profile, workspace.as_deref(), flags)
                 })
             }
             #[cfg(feature = "automation")]
@@ -1258,7 +1270,7 @@ mod window {
                 command.arg("--disable-plugins");
             }
             command
-                .arg(fixture.workspace().join(&fixture.opens))
+                .args(fixture.opened())
                 .envs(fixture.env.iter().map(|(k, v)| (k, v)))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped());
@@ -1308,7 +1320,7 @@ mod window {
 fn start_headless(
     state: &mut MainState,
     profile: &Path,
-    workspace: &Path,
+    workspace: Option<&Path>,
     flags: lapce_app::test_support::Flags,
 ) -> (String, String) {
     if state

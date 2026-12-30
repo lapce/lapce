@@ -151,8 +151,8 @@ impl DiffEditorInfo {
                     data.editors,
                     common.clone(),
                 ),
-                DocContent::Scratch { name, .. } => {
-                    data.get_scratch_doc(name, unsaved.clone())
+                DocContent::Scratch { name, folder, .. } => {
+                    data.get_scratch_doc(name, folder.as_deref(), unsaved.clone())
                 }
             }
         };

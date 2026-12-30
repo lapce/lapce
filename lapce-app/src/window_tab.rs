@@ -90,7 +90,7 @@ use crate::{
     keypress::{EventRef, KeyPressData, KeyPressFocus, condition::Condition},
     listener::Listener,
     lsp::path_from_url,
-    main_split::{MainSplitData, SplitData, SplitDirection, SplitMoveDirection},
+    main_split::{MainSplitData, SplitDirection, SplitMoveDirection},
     palette::{DEFAULT_RUN_TOML, PaletteData, PaletteStatus, kind::PaletteKind},
     panel::{
         call_hierarchy_view::{CallHierarchyData, CallHierarchyItemData},
@@ -115,7 +115,6 @@ use crate::{
         panel::TerminalPanelData,
     },
     tracing::*,
-    unsaved_tabs,
     window::WindowCommonData,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
@@ -427,16 +426,27 @@ impl WindowTabData {
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
     ) -> Self {
+        Self::again(cx, workspace, window_common, None)
+    }
+
+    /// As it was in a window that is opened again, with the `name` that its unsaved texts are kept by.
+    pub fn again(
+        cx: Scope,
+        workspace: Arc<LapceWorkspace>,
+        window_common: Rc<WindowCommonData>,
+        name: Option<String>,
+    ) -> Self {
         let cx = cx.create_child();
         // Signals made without a scope (`ChannelSignal`, `RwSignal::new`) join the current one,
         // which is the caller's: another window tab's when its palette runs New Window Tab.
-        cx.enter(|| Self::new_in(cx, workspace, window_common))
+        cx.enter(|| Self::new_in(cx, workspace, window_common, name))
     }
 
     fn new_in(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
+        name: Option<String>,
     ) -> Self {
         let db = LapceDb::global();
 
@@ -447,7 +457,9 @@ impl WindowTabData {
         let mut all_disabled_volts = disabled_volts.clone();
         all_disabled_volts.extend(workspace_disabled_volts.clone());
 
-        let workspace_info = db.get_workspace_info(&workspace).ok();
+        let window_tab_id = WindowTabId::next();
+        let (workspace_info, split, commit_message) =
+            db.open_tab(window_tab_id, name, &workspace);
 
         let config = LapceConfig::load(
             &workspace,
@@ -571,36 +583,11 @@ impl WindowTabData {
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
         let source_control = SourceControlData::new(cx, common.clone());
-        if let Some(info) = workspace_info.as_ref() {
-            source_control.message.set(info.commit_message.clone());
-        }
+        source_control.message.set(commit_message);
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
-        if workspace.path.is_none() {
-            unsaved_tabs::open(db.take_unsaved_tabs(&workspace.kind), &main_split);
-        } else if let Some(info) = workspace_info.as_ref() {
-            let root_split = main_split.root_split;
-            info.split.to_data(main_split.clone(), None, root_split);
-        } else {
-            let root_split = main_split.root_split;
-            let root_split_data = {
-                let cx = cx.create_child();
-                let root_split_data = SplitData {
-                    scope: cx,
-                    parent_split: None,
-                    split_id: root_split,
-                    children: Vec::new(),
-                    direction: SplitDirection::Horizontal,
-                    window_origin: Point::ZERO,
-                    layout_rect: Rect::ZERO,
-                };
-                cx.create_rw_signal(root_split_data)
-            };
-            main_split.splits.update(|splits| {
-                splits.insert(root_split, root_split_data);
-            });
-        }
+        split.to_data(main_split.clone(), None, main_split.root_split);
 
         let review_base =
             workspace_info.as_ref().map(|info| info.review_base.clone());
@@ -739,7 +726,7 @@ impl WindowTabData {
 
         let window_tab_data = Self {
             scope: cx,
-            window_tab_id: WindowTabId::next(),
+            window_tab_id,
             workspace,
             palette,
             main_split,
@@ -2240,8 +2227,8 @@ impl WindowTabData {
             InternalCommand::PathDeleted { path } => {
                 self.main_split.close_unchanged_in(&path);
             }
-            InternalCommand::SaveScratchDoc { doc } => {
-                self.main_split.save_scratch_doc(doc);
+            InternalCommand::SaveAs { doc, after } => {
+                self.main_split.ask_and_save_as(doc, move || after.go());
             }
             InternalCommand::UpdateProxyStatus { status } => {
                 self.common.proxy_status.set(Some(status));
@@ -2905,6 +2892,18 @@ impl WindowTabData {
             }
         } else {
             keypress.key_down(event, self).handled
+        }
+    }
+
+    /// Has the letters that an input method composes be text as they are in its editors, and
+    /// tells the input method that it is over.
+    pub fn end_compositions(&self) {
+        let mut has_ended = false;
+        for editor in self.main_split.editors.in_tabs() {
+            has_ended |= editor.end_composition();
+        }
+        if has_ended {
+            self.common.window_common.flush_input_method();
         }
     }
 

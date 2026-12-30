@@ -28,7 +28,6 @@ use crate::{
 };
 
 pub const KEPT: &str = "What you don't save is kept for the next start.";
-pub const LOST: &str = "What you don't save will be lost.";
 
 pub fn ended(lapce: &Lapce) -> bool {
     lapce.with_headless(|lapce| lapce.app.exited())
@@ -277,26 +276,22 @@ pub fn quit_tells_files_of_one_name_in_two_folders_apart() {
     assert_question(&lapce, "3 files", &format!("{names}\n\n{KEPT}"));
 }
 
-pub fn quit_says_what_is_lost_of_a_folder_open_in_two_windows() {
+pub fn quit_keeps_the_texts_of_a_folder_open_in_two_windows() {
     let mut lapce = one_unsaved();
     second_window(&mut lapce, ".", "b.txt");
     quit(&mut lapce);
-    let message = format!("a.txt\nb.txt\n\n{LOST}");
+    let message = format!("a.txt\nb.txt\n\n{KEPT}");
     assert_question(&lapce, "2 files", &message);
-}
-
-pub fn quit_says_lost_if_one_of_the_files_is() {
-    let fixture = two_files()
-        .file("other/c.txt", "gamma\n")
-        .file("other/d.txt", "delta\n");
-    let mut lapce = Lapce::start(fixture);
-    open_confirmed(&mut lapce, "a.txt");
-    type_unsaved(&mut lapce, "MINE ");
-    second_window(&mut lapce, "other", "c.txt");
-    second_window(&mut lapce, "other", "d.txt");
-    quit(&mut lapce);
-    let message = format!("a.txt\nc.txt\nd.txt\n\n{LOST}");
-    assert_question(&lapce, "3 files", &message);
+    answer(&lapce, "Quit Without Saving");
+    wait_ended(&mut lapce);
+    let lapce = restart(lapce);
+    for (name, text) in [("a.txt", "MINE alpha\n"), ("b.txt", "OURS beta\n")] {
+        let texts: Vec<_> = editors_on(&lapce, name)
+            .into_iter()
+            .map(|editor| editor.text)
+            .collect();
+        assert_eq!(texts, [text]);
+    }
 }
 
 pub fn quit_stays_open_when_a_save_fails() {

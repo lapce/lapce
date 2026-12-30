@@ -39,8 +39,6 @@ const CANCELLED: &str = "The update was cancelled.";
 
 const WITHOUT: &str = "Restart Without Saving";
 const RESTART_KEPT: &str = "Lapce restarts to finish the update. What you don't save is there again afterwards.";
-const RESTART_LOST: &str =
-    "Lapce restarts to finish the update. What you don't save will be lost.";
 
 impl Updated {
     fn start(fixture: Fixture) -> Updated {
@@ -352,7 +350,7 @@ pub fn an_update_waits_for_the_end_of_a_composition() {
 
 /// The system does not say then that the composition is over.
 #[track_caller]
-fn assert_it_ends_a_composition(event: WindowEvent) {
+fn assert_it_ends_a_composition(event: WindowEvent, files: &str, message: &str) {
     let fixture = two_files().file("other/c.txt", "gamma\n");
     let mut updated = Updated::start(fixture);
     open_confirmed(&mut updated.lapce, "a.txt");
@@ -368,15 +366,17 @@ fn assert_it_ends_a_composition(event: WindowEvent) {
         lapce.app.send_window_event(window, event);
     });
     updated.wait_for("the question", is_asked);
-    assert_question(&updated.lapce, "c.txt", RESTART_KEPT);
+    assert_question(&updated.lapce, files, message);
 }
 
 pub fn a_composition_ends_as_its_window_loses_the_focus() {
-    assert_it_ends_a_composition(WindowEvent::Focused(false));
+    // The letters are text of its file then.
+    let message = format!("a.txt\nc.txt\n\n{RESTART_KEPT}");
+    assert_it_ends_a_composition(WindowEvent::Focused(false), "2 files", &message);
 }
 
 pub fn a_composition_ends_as_its_window_closes() {
-    assert_it_ends_a_composition(WindowEvent::CloseRequested);
+    assert_it_ends_a_composition(WindowEvent::CloseRequested, "c.txt", RESTART_KEPT);
 }
 
 /// With no word but that: no empty text comes before it.
@@ -477,11 +477,11 @@ pub fn enter_gives_no_answer_to_the_updates_question() {
     assert_eq!(saved, "MINE alpha\n");
 }
 
-pub fn an_update_says_what_is_lost_of_a_folder_open_in_two_windows() {
+pub fn an_update_keeps_the_texts_of_a_folder_open_in_two_windows() {
     let mut updated = Updated::with_unsaved_text();
     second_window(&mut updated.lapce, ".", "b.txt");
     updated.ask_and_wait_for_the_question();
-    let message = format!("a.txt\nb.txt\n\n{RESTART_LOST}");
+    let message = format!("a.txt\nb.txt\n\n{RESTART_KEPT}");
     assert_question(&updated.lapce, "2 files", &message);
 }
 

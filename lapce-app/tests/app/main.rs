@@ -27,6 +27,7 @@ mod first_line;
 mod given;
 mod input_method;
 mod kept_places;
+mod kept_texts;
 mod language_server;
 mod line_comment;
 mod line_errors;
