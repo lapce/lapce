@@ -18,7 +18,9 @@ use super::{
     remotes::{SshHosts, repositories},
 };
 use crate::{
-    dispatch::git_message, new_worktree::run_git, review::all_default_branches,
+    dispatch::git_message,
+    new_worktree::run_git,
+    review::{all_default_branches, name_of_default},
 };
 
 fn full(name: &str) -> String {
@@ -37,11 +39,8 @@ pub(crate) fn branch_for(repo: &Repository, pr: &PullRequest) -> Result<String> 
     // A disk can hold two names that differ in capitals alone for one.
     let mut taken: HashSet<String> =
         ["head", "main", "master"].map(str::to_string).into();
-    for (name, short, _) in all_default_branches(repo)? {
-        let of_remote = name.strip_prefix("refs/remotes/");
-        let of_remote = of_remote.and_then(|name| name.split_once('/'));
-        let short = of_remote.map_or(&*short, |(_, name)| name);
-        taken.insert(short.to_lowercase());
+    for (name, ..) in all_default_branches(repo)? {
+        taken.insert(name_of_default(&name).to_lowercase());
     }
     for branch in repo.branches(Some(BranchType::Local))? {
         let name = String::from_utf8_lossy(branch?.0.name_bytes()?).to_lowercase();

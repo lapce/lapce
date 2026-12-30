@@ -7,11 +7,13 @@ use crate::{
         beside, commit, folders, give_keys_to_the_panel, open_panel, wait_for_rows,
     },
     driver::{Fixture, Lapce, has_node},
-    github::{OF_ALL, of_each_state},
+    github::{OF_ALL, of_each_state, pull_request, push},
+    new_worktree::settle_but_for_git,
     review_panel::{rows, start},
     tests::{git_in, move_pointer, read_first_tab},
 };
 use floem::reactive::{SignalGet, SignalWith};
+use serde_json::json;
 
 fn path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
@@ -74,9 +76,11 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     let (fixture, _) = of_each_state();
     let [theirs, ours] = at_github(&fixture);
     let github = path(&beside(&fixture, "github"));
+    let go_on = beside(&fixture, "go-on");
+    let waits = format!("while [ ! -e '{}' ]; do sleep 0.02; done", path(&go_on));
     set_ssh(
         &fixture,
-        &format!("f() {{ git-upload-pack '{github}'; }}; f"),
+        &format!("f() {{ {waits}; git-upload-pack '{github}'; }}; f"),
     );
     let mut lapce = start(with_folder_for_worktrees(fixture));
     open_panel(&mut lapce);
@@ -102,6 +106,15 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     lapce.press_key("Enter", &[]);
     lapce.wait_for("the question", |o| has_node(o, asked));
     lapce.press_key("Enter", &[]);
+    settle_but_for_git(&mut lapce);
+    let making = "Pull request 22, The title of 22: by ann, theirs, \
+                  Making a worktree..., pull request only, ";
+    let its = rows(&lapce.snapshot())[1].clone();
+    assert!(its.starts_with(making), "{its}");
+    lapce.press_key("Enter", &[]);
+    settle_but_for_git(&mut lapce);
+    assert!(!has_node(&lapce.snapshot(), asked), "it is being made");
+    std::fs::write(go_on, "").unwrap();
     let tabs = |lapce: &Lapce| folders(lapce)[0].len();
     lapce.wait_until_app("a new tab", |lapce| tabs(lapce) == 2);
     lapce.settle();
@@ -140,6 +153,34 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     assert_eq!(git_in(&place, &["rev-parse", "HEAD"]).trim(), ours);
     let follows = git_in(&folder, &["config", "branch.elsewhere.merge"]);
     assert_eq!(follows.trim(), "refs/heads/elsewhere");
+}
+
+pub fn a_pull_request_whose_branch_is_here_gets_a_worktree_of_that() {
+    let (fixture, answers) = of_each_state();
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["branch", "elsewhere", "main"]);
+    push(&fixture, "elsewhere", "main");
+    let heads = json!({ "elsewhere": pull_request(21, "elsewhere") });
+    std::fs::write(answers.join("heads"), heads.to_string()).unwrap();
+    let main = git_in(&folder, &["rev-parse", "main"]);
+    // Whatever would be fetched would fail.
+    set_ssh(&fixture, "exit 255 #");
+    let mut lapce = start(with_folder_for_worktrees(fixture));
+    open_panel(&mut lapce);
+    lapce.wait_for("21", |o| rows(o).iter().any(|row| row.contains(" 21,")));
+    move_pointer(&lapce, 700.0, 600.0);
+    go_to(&mut lapce, "Pull request 21,");
+    lapce.press_key("Enter", &[]);
+    let asked = "Label value=\"Make a worktree for elsewhere?\"";
+    let o = lapce.wait_for("the question", |o| has_node(o, asked));
+    assert!(o.contains("The branch gets a folder of its own, "), "{o}");
+    lapce.press_key("Enter", &[]);
+    let tabs = |lapce: &Lapce| folders(lapce)[0].len();
+    lapce.wait_until_app("a new tab", |lapce| tabs(lapce) == 2);
+    let place = made(&lapce, "elsewhere");
+    assert_eq!(git_in(&place, &["rev-parse", "HEAD"]), main);
+    let at = git_in(&place, &["symbolic-ref", "HEAD"]);
+    assert_eq!(at.trim(), "refs/heads/elsewhere");
 }
 
 pub fn a_fetch_that_fails_is_told_with_a_way_to_sign_in() {
