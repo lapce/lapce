@@ -1,0 +1,252 @@
+//! What the panel says where GitHub's own command cannot ask, and the pull requests of others.
+
+use std::path::Path;
+
+use floem::reactive::{SignalGet, SignalWith};
+use serde_json::{Value, json};
+
+use crate::{
+    branches_panel::{give_keys_to_the_panel, open_panel, wait_for_rows},
+    driver::{Lapce, bounds, find_node, has_node},
+    github::{ANSWERS, OF_ALL, of_each_state, pull_request},
+    review_panel::{rows, set_panel_width, start},
+    terminal,
+    tests::{self, move_pointer, read_first_tab, restart},
+};
+
+const SIGN_IN: &str = "Button \"Sign In to GitHub\"";
+const CROSS: &str = "Button \"Close for This Repository\"";
+const NOT_LISTED: &str = "Label value=\"Pull requests are not listed.\"";
+
+fn put(folder: &Path, name: &str, text: &str) {
+    std::fs::write(folder.join(name), text).unwrap();
+}
+
+/// How many terminals there are.
+fn terminals(lapce: &Lapce) -> usize {
+    tests::terminals(lapce).0.concat().len()
+}
+
+fn text_of_the_terminal(lapce: &Lapce) -> String {
+    let (ids, tab, terminal) = tests::terminals(lapce);
+    terminal::text(lapce, ids[tab][terminal])
+}
+
+pub fn a_sign_in_that_ends_well_closes_its_terminal() {
+    let (fixture, folder) = of_each_state();
+    put(&folder, "signed-out", "");
+    put(&folder, "login-waits", "");
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let o = lapce.wait_for("the line", |o| has_node(o, SIGN_IN));
+    assert!(has_node(&o, NOT_LISTED), "{o}");
+    assert!(has_node(&o, CROSS), "{o}");
+    assert!(rows(&o).len() > 2, "the branches are under it");
+
+    let before = terminals(&lapce);
+    lapce.click_node(SIGN_IN);
+    lapce.wait_until("gh", || folder.join("login").exists());
+    let words = std::fs::read_to_string(folder.join("login")).unwrap();
+    assert_eq!(words, "auth login --hostname github.com");
+    lapce.wait_until_app("its words", |lapce| {
+        text_of_the_terminal(lapce).contains("one-time code: ABCD-1234")
+    });
+    assert_eq!(terminals(&lapce), before + 1);
+    lapce.click_node(SIGN_IN);
+    lapce.settle();
+    assert_eq!(terminals(&lapce), before + 1, "it goes to the one there is");
+    move_pointer(&lapce, 700.0, 600.0);
+    std::fs::remove_file(folder.join("login-waits")).unwrap();
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    lapce.wait_until_app("that it closes", |lapce| terminals(lapce) == before);
+    let o = lapce.snapshot();
+    assert!(!has_node(&o, SIGN_IN) && !has_node(&o, NOT_LISTED), "{o}");
+}
+
+pub fn a_sign_in_that_fails_keeps_its_words() {
+    let (fixture, folder) = of_each_state();
+    put(&folder, "signed-out", "");
+    put(&folder, "login-ends", "1");
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the line", |o| has_node(o, SIGN_IN));
+    let before = terminals(&lapce);
+    for _ in 0..2 {
+        lapce.click_node(SIGN_IN);
+        lapce.wait_until_app("its end", |lapce| {
+            read_first_tab(lapce, |tab| {
+                let tab = tab.terminal.active_tab(false);
+                let terminal = tab.and_then(|tab| tab.active_terminal(false));
+                let sign_in = terminal.and_then(|it| it.sign_in.get_untracked());
+                sign_in.is_some_and(|sign_in| sign_in.has_failed)
+            })
+        });
+        lapce.settle();
+        assert_eq!(terminals(&lapce), before + 1);
+        let text = text_of_the_terminal(&lapce);
+        assert!(text.contains("one-time code: ABCD-1234"), "{text}");
+        assert!(has_node(&lapce.snapshot(), SIGN_IN));
+    }
+}
+
+pub fn the_cross_closes_the_line_for_good() {
+    let (fixture, folder) = of_each_state();
+    put(&folder, "signed-out", "");
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the line", |o| has_node(o, SIGN_IN));
+    // By the keys: from the list back to the cross.
+    give_keys_to_the_panel(&mut lapce);
+    lapce.press_key("Tab", &["shift"]);
+    lapce.press_key("Enter", &[]);
+    let o = lapce.wait_for("no line", |o| !has_node(o, SIGN_IN));
+    assert!(!has_node(&o, NOT_LISTED), "{o}");
+    let mut lapce = restart(lapce);
+    let is_told = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| !tab.all_work.github.get_untracked().is_empty())
+    };
+    lapce.wait_until_app("that nobody is signed in", is_told);
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(rows(&o).len() > 2 && !has_node(&o, SIGN_IN), "{o}");
+    // The command is still there.
+    lapce.run_command("Sign In to GitHub");
+    lapce.wait_until("gh", || folder.join("login").exists());
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+}
+
+pub fn the_line_gives_way_in_a_narrow_panel() {
+    let (fixture, folder) = of_each_state();
+    put(&folder, "signed-out", "");
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the line", |o| has_node(o, SIGN_IN));
+    let mut heights = Vec::new();
+    for width in [130.0, 180.0, 460.0] {
+        set_panel_width(&mut lapce, width);
+        let o = lapce.snapshot();
+        let of = |node: &str| bounds(find_node(&o, node).unwrap()).unwrap();
+        let (x, y, taken, _) = of(SIGN_IN);
+        assert!(
+            x >= 10.0 && x + taken <= width - 10.0,
+            "{width}: {x} {taken}"
+        );
+        let (cross, _, its, _) = of(CROSS);
+        assert!(cross + its <= width, "{width}: {cross} {its}");
+        let (_, text, text_width, height) = of(NOT_LISTED);
+        assert!(text + height <= y, "{width}: the button is under the text");
+        assert!(10.0 + text_width <= cross, "{width}: {text_width} {cross}");
+        heights.push(height);
+    }
+    assert!(heights[0] > heights[2], "it wraps: {heights:?}");
+}
+
+pub fn github_that_is_not_reached_is_told_of() {
+    let (fixture, folder) = of_each_state();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    put(&folder, "unreached", "");
+    // An answer that is younger than ten seconds would be taken again.
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    let mut lapce = restart(lapce);
+    let line = "Label value=\"GitHub can't be reached. Pull requests are as of ";
+    let o = lapce.wait_for("the line", |o| o.contains(line));
+    assert!(!has_node(&o, CROSS), "{o}");
+    assert_eq!(rows(&o), OF_ALL, "what was known stays");
+}
+
+/// `count` of ann's from number `first`, with what the next page is asked for with.
+fn page(first: u64, count: u64, next: Option<&str>) -> Value {
+    let node = |number| {
+        let mut node = pull_request(number, &format!("of-{number}"));
+        node["author"]["login"] = "ann".into();
+        node
+    };
+    let nodes: Vec<_> = (first..first + count).map(node).collect();
+    json!({ "nodes": nodes, "next": next })
+}
+
+fn by_ann(outline: &str) -> usize {
+    rows(outline)
+        .iter()
+        .filter(|row| row.contains(": by ann"))
+        .count()
+}
+
+pub fn others_are_asked_for_as_one_scrolls() {
+    let (fixture, folder) = of_each_state();
+    let text = std::fs::read_to_string(folder.join("answer")).unwrap();
+    let mut answer: Value = serde_json::from_str(&text).unwrap();
+    answer["data"]["repository"]["open"]["totalCount"] = 74.into();
+    put(&folder, "answer", &answer.to_string());
+    // 22 is in the list, as it asks for a review.
+    let pages = json!({
+        "first": page(100, 30, Some("a")),
+        "a": page(130, 30, Some("b")),
+        "b": page(160, 10, None),
+    });
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    move_pointer(&lapce, 700.0, 600.0);
+    let head = "ListBoxOption \"70 pull requests by others\"";
+    let asked = |name: &str| folder.join(format!("asked-{name}")).exists();
+    lapce.wait_for("how many", |o| has_node(o, head));
+    assert!(!asked("\"a\""), "nobody wants them yet");
+
+    // GitHub is not reached, and then it is.
+    put(&folder, "pages", &pages.to_string());
+    put(&folder, "unreached", "");
+    lapce.click_node(head);
+    let again = "ListBoxOption \"GitHub can't be reached. Try again.\"";
+    lapce.wait_for("why", |o| has_node(o, again));
+    std::fs::remove_file(folder.join("unreached")).unwrap();
+    lapce.click_node(again);
+    let o = lapce.wait_for("the first", |o| by_ann(o) > 1);
+    assert!(has_node(&o, head), "{o}");
+    assert!(
+        has_node(&o, "ListBoxOption \"Pull request 128, The title of 128\""),
+        "{o}"
+    );
+    lapce.settle();
+    assert!(!asked("\"b\""), "the last of the first are not in sight");
+    let known = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let is_others = |row: &&lapce_app::all_work::WorkRow| row.is_others;
+            let rows = tab.all_work.rows;
+            rows.with_untracked(|rows| rows.iter().filter(is_others).count())
+        })
+    };
+    assert_eq!(known(&lapce), 30);
+    give_keys_to_the_panel(&mut lapce);
+    for count in [60, 70] {
+        // To the end, where the row is that more come after. They come one page at a time, as
+        // the end is not in sight then.
+        lapce.press_key("End", &[]);
+        lapce.wait_until_app("some more", |lapce| known(lapce) == count);
+        lapce.settle();
+        assert_eq!(known(&lapce), count);
+    }
+    assert!(asked("null"));
+
+    // From the last of them left goes to the row over them, and then closes it.
+    for key in ["ArrowUp", "ArrowLeft", "ArrowLeft"] {
+        lapce.press_key(key, &[]);
+        lapce.settle();
+    }
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(has_node(&o, head), "{o}");
+    assert_eq!(by_ann(&o), 1, "{o}");
+}
+
+pub fn a_folder_of_a_repository_without_github_has_no_line() {
+    let _ = std::fs::remove_dir_all(std::env::var_os(ANSWERS).unwrap());
+    let mut lapce = start(crate::branches_panel::work_of_each_kind());
+    open_panel(&mut lapce);
+    lapce.wait_for("the branches", |o| rows(o).len() > 2);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    lapce.settle();
+    assert!(!lapce.snapshot().contains("Pull requests are"));
+}

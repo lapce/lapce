@@ -15,10 +15,12 @@ use floem::{
 };
 use floem_store::Store;
 use lapce_rpc::{
+    RpcError,
     github::{
-        FromGithub, GithubRepository, OfBranch, PullRequest, PullRequestState,
+        FromGithub, GithubError, GithubRepository, OfBranch, OpenPullRequests,
+        PullRequest, PullRequestState,
     },
-    proxy::ProxyRpcHandler,
+    proxy::{ProxyResponse, ProxyRpcHandler},
     source_control::{
         AllWork, ListedWork, ReviewBase, ReviewError, WorkId, WorkName,
     },
@@ -78,6 +80,25 @@ pub struct WorkRow {
     pub pull_request: Option<PullRequestOfRow>,
     /// Whether this tab has git make a worktree of it now.
     pub makes_worktree: bool,
+    /// Whether it is one of all that are open and nothing to who is signed in.
+    pub is_others: bool,
+}
+
+/// The pull requests that are nothing to who is signed in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Others {
+    pub count: usize,
+    /// How many of them are in the rows.
+    pub known: usize,
+    /// None once all are in the rows.
+    pub more: Option<More>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum More {
+    ToAsk,
+    Asked,
+    Failed(GithubError),
 }
 
 impl WorkRow {
@@ -113,10 +134,35 @@ struct Told {
     /// Those of the branches that are here.
     of_branches: Vec<OfBranch>,
     makes_worktree: HashSet<WorkId>,
+    /// What came of all that are open.
+    open: Vec<OpenOnes>,
+    is_asking: bool,
+    failed: Option<GithubError>,
+}
+
+struct OpenOnes {
+    of: GithubRepository,
+    pull_requests: Vec<PullRequest>,
+    next: Next,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Next {
+    /// The first of them, also where some are there from before.
+    First,
+    After(String),
+    None,
+}
+
+struct Rows {
+    rows: Vec<WorkRow>,
+    others: Others,
+    /// What is asked for next: those of the repository after the ones that this names.
+    next: Option<(GithubRepository, Option<String>)>,
 }
 
 impl Told {
-    fn rows(&self) -> Vec<WorkRow> {
+    fn rows(&self) -> Rows {
         let all: HashMap<_, _> = self
             .github
             .iter()
@@ -127,17 +173,18 @@ impl Told {
                 (PullRequestId { repository, number }, (from, of))
             })
             .collect();
+        let row_of = |from: &FromGithub, of: &PullRequest, not_pushed| {
+            let default = from.default_branch.as_ref();
+            PullRequestOfRow {
+                of: of.clone(),
+                is_own: of.author.is_some() && of.author == from.login,
+                is_on_another: default.is_some_and(|default| *default != of.base),
+                not_pushed,
+            }
+        };
         let of_row = |id: &PullRequestId, not_pushed| {
             let (from, of) = all.get(id)?;
-            Some(PullRequestOfRow {
-                of: (*of).clone(),
-                is_own: of.author.is_some() && of.author == from.login,
-                is_on_another: from
-                    .default_branch
-                    .as_ref()
-                    .is_some_and(|default| *default != of.base),
-                not_pushed,
-            })
+            Some(row_of(from, of, not_pushed))
         };
         let of_branches: HashMap<_, _> = self
             .of_branches
@@ -167,6 +214,7 @@ impl Told {
                     git: Some(work.clone()),
                     pull_request,
                     makes_worktree: self.makes_worktree.contains(&work.id),
+                    is_others: false,
                 }
             })
             .collect();
@@ -179,9 +227,98 @@ impl Told {
                 git: None,
                 pull_request: Some(pr),
                 makes_worktree: false,
+                is_others: false,
             })
         }));
-        rows
+        let listed: HashSet<PullRequestId> = rows
+            .iter()
+            .filter_map(|row| match &row.id {
+                RowId::PullRequest(id) => Some(id.clone()),
+                RowId::Work(_) => None,
+            })
+            .chain(has_a_branch.into_iter().cloned())
+            .filter(|id| {
+                let of = all.get(id).map(|(_, of)| of.state);
+                of == Some(PullRequestState::Open)
+            })
+            .collect();
+        let mut others = Others::default();
+        let mut next = None;
+        for from in &self.github {
+            let repository = &from.repository;
+            let is_its = |id: &&PullRequestId| id.repository == *repository;
+            let count = from.open.unwrap_or(0);
+            let count = count.saturating_sub(listed.iter().filter(is_its).count());
+            let known = self.open.iter().find(|open| open.of == *repository);
+            let mut had = HashSet::new();
+            let its = known.map_or(&[][..], |known| &known.pull_requests).iter();
+            let its = its.filter_map(|of| {
+                let id = PullRequestId {
+                    repository: repository.clone(),
+                    number: of.number,
+                };
+                // One can come twice, as they are in the order of their last change.
+                let is_new = !listed.contains(&id) && had.insert(of.number);
+                is_new.then(|| WorkRow {
+                    id: RowId::PullRequest(id),
+                    git: None,
+                    pull_request: Some(row_of(from, of, None)),
+                    makes_worktree: false,
+                    is_others: true,
+                })
+            });
+            let before = rows.len();
+            rows.extend(its);
+            let came = rows.len() - before;
+            let after = match known.map_or(&Next::First, |known| &known.next) {
+                Next::First => (count > 0).then_some(None),
+                Next::After(after) => Some(Some(after.clone())),
+                Next::None => None,
+            };
+            others.known += came;
+            others.count += match after {
+                Some(_) => count.max(came),
+                None => came,
+            };
+            next = next.or_else(|| Some((repository.clone(), after?)));
+        }
+        others.more = next.is_some().then(|| match &self.failed {
+            _ if self.is_asking => More::Asked,
+            Some(err) => More::Failed(err.clone()),
+            None => More::ToAsk,
+        });
+        Rows { rows, others, next }
+    }
+
+    /// Takes what came for `after`, unless another answer is waited for by now.
+    fn take_open_ones(
+        &mut self,
+        of: GithubRepository,
+        after: Option<String>,
+        answer: Result<OpenPullRequests, GithubError>,
+    ) {
+        self.is_asking = false;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(err) => return self.failed = Some(err),
+        };
+        let next = answer.next.map_or(Next::None, Next::After);
+        let known = self.open.iter_mut().find(|open| open.of == of);
+        match (known, after) {
+            (Some(known), Some(_)) => {
+                known.pull_requests.extend(answer.pull_requests);
+                known.next = next;
+            }
+            (Some(known), None) => {
+                known.pull_requests = answer.pull_requests;
+                known.next = next;
+            }
+            (None, _) => self.open.push(OpenOnes {
+                of,
+                pull_requests: answer.pull_requests,
+                next,
+            }),
+        }
     }
 }
 
@@ -196,6 +333,9 @@ pub struct AllWorkData {
     pub now: RwSignal<i64>,
     /// The repositories at GitHub, without their pull requests, some of which are in the rows.
     pub github: RwSignal<Vec<FromGithub>>,
+    pub others: RwSignal<Others>,
+    /// What starts GitHub's own command on the machine of the repository.
+    pub gh: RwSignal<String>,
     told: Rc<RefCell<Told>>,
     tick: Rc<Cell<Option<Timer>>>,
     asks_again: Rc<Cell<Option<Timer>>>,
@@ -203,6 +343,7 @@ pub struct AllWorkData {
     is_covered: RwSignal<bool>,
     /// The two timers that see to it: one for the next frame, and one for its absence.
     look_out: Rc<Cell<Option<[Timer; 2]>>>,
+    cx: Scope,
     proxy: ProxyRpcHandler,
 }
 
@@ -213,11 +354,14 @@ impl AllWorkData {
             repository: cx.create_rw_signal(None),
             now: cx.create_rw_signal(0),
             github: cx.create_rw_signal(Vec::new()),
+            others: cx.create_rw_signal(Others::default()),
+            gh: cx.create_rw_signal("gh".to_string()),
             told: Rc::default(),
             tick: Rc::default(),
             asks_again: Rc::default(),
             is_covered: cx.create_rw_signal(false),
             look_out: Rc::default(),
+            cx,
             proxy,
         }
     }
@@ -298,7 +442,8 @@ impl AllWorkData {
         let rows = self.rows;
         let has_running = cx.create_memo(move |_| {
             let runs = |row: &WorkRow| {
-                let pr = row.pull_request.as_ref();
+                // The answer has nothing of the others.
+                let pr = row.pull_request.as_ref().filter(|_| !row.is_others);
                 pr.is_some_and(|pr| pr.of.checks.running > 0)
             };
             rows.with(|rows| rows.iter().any(runs))
@@ -319,6 +464,16 @@ impl AllWorkData {
         });
     }
 
+    pub(crate) fn host_to_sign_in_at(&self) -> String {
+        self.github.with_untracked(|github| {
+            let is_out =
+                |of: &&FromGithub| of.error == Some(GithubError::NotSignedIn);
+            let of = github.iter().find(is_out).or(github.first());
+            of.map_or("github.com", |of| &of.repository.host)
+                .to_string()
+        })
+    }
+
     fn ask_github_later(&self) {
         let data = self.clone();
         let timer = Timer::after(WHILE_CHECKS_RUN, move || {
@@ -333,11 +488,62 @@ impl AllWorkData {
         }
     }
 
+    /// Asks for the first of the others, and for the rest once they are to be seen. Those that are
+    /// known stay till then.
+    pub fn ask_for_others_anew(&self) {
+        {
+            let mut told = self.told.borrow_mut();
+            if told.is_asking {
+                return;
+            }
+            for open in &mut told.open {
+                open.next = Next::First;
+            }
+        }
+        self.ask_for_others();
+    }
+
+    /// Asks for some more of the others, unless it does.
+    pub fn ask_for_others(&self) {
+        let (of, after) = {
+            let mut told = self.told.borrow_mut();
+            if told.is_asking {
+                return;
+            }
+            let Some(next) = told.rows().next else {
+                return;
+            };
+            told.is_asking = true;
+            told.failed = None;
+            next
+        };
+        self.show();
+        let data = self.clone();
+        let asked = (of.clone(), after.clone());
+        let send =
+            self.cx
+                .create_sender(move |answer: Result<ProxyResponse, RpcError>| {
+                    let answer = match answer {
+                        Ok(ProxyResponse::OpenPullRequests { answer }) => answer,
+                        Ok(_) => return,
+                        Err(err) => Err(GithubError::Other(err.message)),
+                    };
+                    let (of, after) = asked.clone();
+                    data.told.borrow_mut().take_open_ones(of, after, answer);
+                    data.show();
+                });
+        self.proxy.open_pull_requests(of, after, send);
+    }
+
     pub(crate) fn receive_from_github(
         &self,
         repositories: &[FromGithub],
         of_branches: &[OfBranch],
+        program: &str,
     ) {
+        if self.gh.with_untracked(|gh| gh != program) {
+            self.gh.set(program.to_string());
+        }
         {
             let mut told = self.told.borrow_mut();
             told.github = repositories.to_vec();
@@ -441,9 +647,12 @@ impl AllWorkData {
     fn show(&self) {
         // A pull request would stand alone till its branch is told of.
         let is_told = |known: &Option<Result<_, _>>| matches!(known, Some(Ok(_)));
-        let mut rows = match self.repository.with_untracked(is_told) {
-            true => self.told.borrow().rows(),
-            false => Vec::new(),
+        let (mut rows, others) = match self.repository.with_untracked(is_told) {
+            true => {
+                let Rows { rows, others, .. } = self.told.borrow().rows();
+                (rows, others)
+            }
+            false => Default::default(),
         };
         // Those of one time keep the places that they had.
         let places: HashMap<_, _> = self.rows.with_untracked(|rows| {
@@ -461,6 +670,9 @@ impl AllWorkData {
             (Reverse(row.changed()), place, Reverse(number))
         });
         self.rows.patch(rows);
+        if self.others.with_untracked(|known| *known != others) {
+            self.others.set(others);
+        }
     }
 }
 
@@ -475,17 +687,17 @@ mod tests {
     };
     use lapce_rpc::{
         github::{
-            Checks, FromGithub, GithubRepository, OfBranch, PullRequest,
-            PullRequestState,
+            Checks, FromGithub, GithubError, GithubRepository, OfBranch,
+            OpenPullRequests, PullRequest, PullRequestState,
         },
-        proxy::{ProxyNotification, ProxyRpc, ProxyRpcHandler},
+        proxy::{ProxyNotification, ProxyRequest, ProxyRpc, ProxyRpcHandler},
         source_control::{
             AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn,
             WorkId, WorkName,
         },
     };
 
-    use super::{AllWorkData, PullRequestOfRow, RowId, Sight, WorkRow};
+    use super::{AllWorkData, More, PullRequestOfRow, RowId, Sight, WorkRow};
 
     fn pull_request(number: u64, author: &str) -> PullRequest {
         PullRequest {
@@ -576,7 +788,7 @@ mod tests {
             pull_request(7, "me"),
         ];
         let of_branches = [of_branch(1, 1), of_branch(3, 2), of_branch(4, 2)];
-        data.receive_from_github(&[told(all.clone())], &of_branches);
+        data.receive_from_github(&[told(all.clone())], &of_branches, "gh");
         assert!(shown(&data).is_empty(), "till the branches are told");
         data.receive(&self::all((0..5).map(work).collect()), 1);
         // 2 has changed later than its two branches.
@@ -593,11 +805,96 @@ mod tests {
             "{:?}",
             shown(&data)
         );
-        data.receive_from_github(&[], &[]);
+        data.receive_from_github(&[], &[], "gh");
         assert_eq!(shown(&data), ["b0", "b2", "b3", "b4"]);
-        data.receive_from_github(&[told(all)], &of_branches);
+        data.receive_from_github(&[told(all)], &of_branches, "gh");
         data.receive(&Err(ReviewError::NoRepository), 3);
         assert!(shown(&data).is_empty());
+        cx.dispose();
+    }
+
+    #[test]
+    fn those_of_others_come_in_pages() {
+        let cx = Scope::new();
+        let proxy = ProxyRpcHandler::new();
+        let data = AllWorkData::new(cx, proxy.clone());
+        // Two of 80 are in the list, and one that is closed.
+        let mut closed = pull_request(6, "me");
+        closed.state = PullRequestState::Closed;
+        let own = told(vec![pull_request(1, "me"), pull_request(2, "me"), closed]);
+        let of_branches = [of_branch(1, 1), of_branch(2, 6)];
+        data.receive(&all(vec![work(1), work(2)]), 1);
+        data.receive_from_github(&[own.clone()], &of_branches, "gh");
+        let others = || {
+            let others = data.others.get_untracked();
+            (others.count, others.more)
+        };
+        assert_eq!(others(), (78, Some(More::ToAsk)));
+        let asked = || {
+            let of = proxy.rx().try_iter().filter_map(|rpc| match rpc {
+                ProxyRpc::Request(
+                    _,
+                    ProxyRequest::OpenPullRequests { repository, after },
+                ) => Some((repository.name, after)),
+                _ => None,
+            });
+            of.collect::<Vec<_>>()
+        };
+        let comes = |after: Option<&str>, answer: Result<(&[u64], _), _>| {
+            let answer = answer.map(|(numbers, next): (_, Option<&str>)| {
+                let of = |number: &u64| pull_request(*number, "ann");
+                OpenPullRequests {
+                    pull_requests: numbers.iter().map(of).collect(),
+                    next: next.map(str::to_string),
+                }
+            });
+            let after = after.map(str::to_string);
+            let of = own.repository.clone();
+            data.told.borrow_mut().take_open_ones(of, after, answer);
+            data.show();
+        };
+        let others_of_rows = || {
+            let rows = data.rows.get_untracked().into_iter();
+            let others = rows.filter(|row| row.is_others);
+            let numbers = others.map(|row| row.pull_request.unwrap().of.number);
+            numbers.collect::<Vec<_>>()
+        };
+        data.ask_for_others_anew();
+        data.ask_for_others();
+        let lapce = |after: Option<&str>| {
+            vec![("lapce".to_string(), after.map(str::to_string))]
+        };
+        assert_eq!(asked(), lapce(None), "one question at a time");
+        assert_eq!(others(), (78, Some(More::Asked)));
+        comes(None, Ok((&[80, 2, 79], Some("a"))));
+        assert_eq!(others_of_rows(), [80, 79], "2 is in the list");
+        assert_eq!(others(), (78, Some(More::ToAsk)));
+
+        data.ask_for_others();
+        assert_eq!(asked(), lapce(Some("a")));
+        comes(Some("a"), Err(GithubError::NotReached));
+        let failed = Some(More::Failed(GithubError::NotReached));
+        assert_eq!(others(), (78, failed));
+        assert_eq!(others_of_rows(), [80, 79]);
+        data.ask_for_others();
+        assert_eq!(asked(), lapce(Some("a")));
+        assert_eq!(others(), (78, Some(More::Asked)));
+        // One that has changed meanwhile moved to an earlier page, and pushed another down.
+        comes(Some("a"), Ok((&[79, 78], None)));
+        assert_eq!(others_of_rows(), [80, 79, 78]);
+        assert_eq!(others(), (3, None), "no more, whatever was counted before");
+        data.ask_for_others();
+        assert!(asked().is_empty());
+
+        // What is known stays till the first page is there again.
+        data.ask_for_others_anew();
+        assert_eq!(asked(), lapce(None));
+        assert_eq!(others_of_rows(), [80, 79, 78]);
+        comes(None, Ok((&[81, 80], Some("b"))));
+        assert_eq!(others_of_rows(), [80, 81], "each where it was");
+        data.receive_from_github(&[], &[], "gh");
+        assert_eq!(others(), (0, None));
+        assert!(others_of_rows().is_empty());
         cx.dispose();
     }
 
@@ -634,6 +931,7 @@ mod tests {
                 git: Some(git),
                 pull_request: Option::map(state, pull_request),
                 makes_worktree: false,
+                is_others: false,
             };
             row.is_done()
         };

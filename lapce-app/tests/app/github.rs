@@ -92,7 +92,11 @@ pub fn play() -> ! {
             .unwrap();
     }
     match words[0].as_str() {
-        "auth" => std::process::exit(!is_there as i32),
+        "auth" if words[1] == "login" => sign_in(&folder, &words),
+        "auth" => {
+            let is_in = is_there && !folder.join("signed-out").exists();
+            std::process::exit(!is_in as i32)
+        }
         "--version" => print!("gh version 2.88.1 (2026-03-12)"),
         _ => {
             let question = std::io::read_to_string(std::io::stdin()).unwrap();
@@ -100,7 +104,28 @@ pub fn play() -> ! {
             while folder.join("waits").exists() {
                 std::thread::sleep(Duration::from_millis(20));
             }
+            if folder.join("unreached").exists() {
+                eprintln!("error connecting to api.github.com");
+                std::process::exit(1);
+            }
             let variables = question["variables"].as_object().unwrap();
+            if let Some(after) = variables.get("after") {
+                let pages = std::fs::read_to_string(folder.join("pages")).unwrap();
+                let pages: Value = serde_json::from_str(&pages).unwrap();
+                let page = &pages[after.as_str().unwrap_or("first")];
+                let asked = folder.join(format!("asked-{}", page["next"]));
+                std::fs::write(asked, "").unwrap();
+                let open = json!({
+                    "nodes": page["nodes"],
+                    "pageInfo": {
+                        "endCursor": page["next"],
+                        "hasNextPage": !page["next"].is_null(),
+                    },
+                });
+                let answer = json!({"data": {"repository": {"open": open}}});
+                print!("HTTP/2.0 200 OK\nA: b\r\n\r\n{answer}");
+                std::process::exit(0);
+            }
             let answer = match variables.contains_key("h0") {
                 true => {
                     let known = std::fs::read_to_string(folder.join("heads"));
@@ -131,6 +156,21 @@ pub fn play() -> ! {
         }
     }
     std::process::exit(0);
+}
+
+/// Plays `gh auth login`, which ends once `login-waits` has gone, with what `login-ends` has.
+fn sign_in(folder: &Path, words: &[String]) -> ! {
+    std::fs::write(folder.join("login"), words.join(" ")).unwrap();
+    println!("First copy your one-time code: ABCD-1234");
+    while folder.join("login-waits").exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ends = std::fs::read_to_string(folder.join("login-ends"));
+    let ends = ends.map_or(0, |ends| ends.parse().unwrap());
+    if ends == 0 {
+        let _ = std::fs::remove_file(folder.join("signed-out"));
+    }
+    std::process::exit(ends);
 }
 
 /// The folder of the answers of this test, which has one of a pull request with a check that runs.
@@ -167,7 +207,7 @@ fn answer(lists: &Value) -> String {
 }
 
 /// One of `me`, which is open and has changed long ago.
-fn pull_request(number: u64, head: &str) -> Value {
+pub fn pull_request(number: u64, head: &str) -> Value {
     json!({
         "number": number,
         "url": format!("https://github.com/lapce/lapce/pull/{number}"),
@@ -210,7 +250,7 @@ fn push(fixture: &Fixture, name: &str, commit: &str) -> String {
 
 /// One in each state: with two commits that are not pushed and a check that failed, a draft whose
 /// checks run, one that was squashed, one without a branch here, and those of somebody else.
-fn of_each_state() -> (Fixture, PathBuf) {
+pub fn of_each_state() -> (Fixture, PathBuf) {
     let folder = PathBuf::from(std::env::var_os(ANSWERS).unwrap());
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -262,7 +302,7 @@ const PANEL_13: &str = "Pull request 13, The title of 13: draft, Checks running,
                         review-panel, 1 added, 0 removed, 3 hours ago";
 const SQUASHED_14: &str = "Pull request 14, The title of 14: merged, squashed, \
                            1 added, 0 removed, 1 day ago";
-const OF_ALL: [&str; 6] = [LOOSE, THEIRS, KEYS_12, ELSEWHERE, PANEL_13, WORK];
+pub const OF_ALL: [&str; 6] = [LOOSE, THEIRS, KEYS_12, ELSEWHERE, PANEL_13, WORK];
 
 pub fn a_pull_request_is_in_the_row_of_its_branch() {
     let (fixture, _) = of_each_state();
@@ -371,12 +411,12 @@ pub fn a_pull_request_opens_its_page() {
     }
 }
 
-fn calls(folder: &Path, of: &str) -> usize {
+pub fn calls(folder: &Path, of: &str) -> usize {
     let calls = std::fs::read_to_string(folder.join("calls")).unwrap_or_default();
     calls.lines().filter(|call| *call == of).count()
 }
 
-fn of_lapce() -> Fixture {
+pub fn of_lapce() -> Fixture {
     let fixture = work_of_each_kind();
     let url = "https://github.com/lapce/lapce";
     git_in(fixture.workspace(), &["remote", "add", "origin", url]);

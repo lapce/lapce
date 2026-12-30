@@ -30,6 +30,7 @@ const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
 const COMMENT_LIST: &str = "comment_list";
+const CLOSED_GITHUB_NOTES: &str = "closed_github_notes";
 const UNSAVED_TABS: &str = "unsaved_tabs";
 const COMMENTS: &str = "comments";
 const DISABLED_VOLTS: &str = "disabled_volts";
@@ -46,6 +47,8 @@ pub enum SaveEvent {
     DiffView(DiffView),
     /// Whether the list of comments is open.
     CommentList(bool),
+    /// The repository whose line about GitHub is closed for good.
+    ClosedGithubNote(String),
     /// The unsaved tabs of the windows without a folder, and which list of them this is.
     UnsavedTabs(u64, UnsavedTabs),
     /// Answered once every event sent before it is written.
@@ -159,6 +162,12 @@ impl LapceDb {
                         }
                         SaveEvent::CommentList(is_open) => {
                             if let Err(err) = local_db.insert_comment_list(is_open) {
+                                tracing::error!("{:?}", err);
+                            }
+                        }
+                        SaveEvent::ClosedGithubNote(key) => {
+                            if let Err(err) = local_db.insert_closed_github_note(key)
+                            {
                                 tracing::error!("{:?}", err);
                             }
                         }
@@ -560,6 +569,37 @@ impl LapceDb {
     fn insert_comment_list(&self, is_open: bool) -> Result<()> {
         let is_open = serde_json::to_string(&is_open)?;
         std::fs::write(self.folder.join(COMMENT_LIST), is_open)?;
+        Ok(())
+    }
+
+    fn closed_github_notes(&self) -> Vec<String> {
+        let closed = std::fs::read_to_string(self.folder.join(CLOSED_GITHUB_NOTES));
+        let closed = closed
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        closed.unwrap_or_default()
+    }
+
+    /// Whether the line about GitHub was closed for good for the repository that `key` is for.
+    pub fn is_github_note_closed(&self, key: &str) -> bool {
+        self.closed_github_notes()
+            .iter()
+            .any(|closed| closed == key)
+    }
+
+    pub fn close_github_note(&self, key: String) {
+        if let Err(err) = self.save_tx.send(SaveEvent::ClosedGithubNote(key)) {
+            tracing::error!("{:?}", err);
+        }
+    }
+
+    fn insert_closed_github_note(&self, key: String) -> Result<()> {
+        let mut closed = self.closed_github_notes();
+        if !closed.contains(&key) {
+            closed.push(key);
+            let closed = serde_json::to_string(&closed)?;
+            std::fs::write(self.folder.join(CLOSED_GITHUB_NOTES), closed)?;
+        }
         Ok(())
     }
 

@@ -24,6 +24,7 @@ use lapce_rpc::{
 };
 
 use super::{
+    github_note::{self, GithubNote},
     kind::PanelKind,
     review_view::{
         Counts, GAP, Kind, ListKey, Message, PADDING, RowParts, Said, counts_width,
@@ -31,7 +32,7 @@ use super::{
     },
 };
 use crate::{
-    all_work::{PullRequestOfRow, RowId, WorkRow},
+    all_work::{AllWorkData, More, PullRequestOfRow, RowId, WorkRow},
     app::tooltip_label,
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
@@ -84,7 +85,8 @@ impl IntoView for BranchesPanel {
         let in_place_of_list = {
             let all_work = tab.all_work.clone();
             Memo::new(move |_| {
-                let is_empty = all_work.rows.is_empty();
+                let is_empty = all_work.rows.is_empty()
+                    && all_work.others.with(|others| others.count == 0);
                 all_work.repository.with(|repository| {
                     in_place_of_list(is_folder_open, repository.as_ref(), is_empty)
                 })
@@ -93,6 +95,7 @@ impl IntoView for BranchesPanel {
         let message = Message::new(move || in_place_of_list.get().flatten(), config)
             .into_view()
             .style(|s| s.padding(PADDING));
+        let note = GithubNote::new(&tab).into_view();
         let has_list = move || in_place_of_list.with(Option::is_none);
         let list = WorkList::new(tab).panel_width(width).into_view();
         let list_id = list.id();
@@ -113,7 +116,7 @@ impl IntoView for BranchesPanel {
                 .apply_if(!has_list(), |s| s.hide())
         });
         Stack::new()
-            .children((message, list))
+            .children((note, message, list))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
                 let now = event.new_box.width();
                 if width.get_untracked() != now {
@@ -170,7 +173,9 @@ fn in_place_of_list(
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Order {
     list: Vec<RowId>,
-    /// Those under the row that opens and closes, which are merged or closed.
+    /// Those that are nothing to who is signed in, under a row that opens and closes.
+    others: Vec<RowId>,
+    /// Those that are merged or closed, under another one.
     done: Vec<RowId>,
 }
 
@@ -179,10 +184,13 @@ impl Order {
     fn of(rows: &[WorkRow], own: Option<&RowId>) -> Self {
         let mut order = Self::default();
         for row in rows {
-            match row.is_done() && own != Some(&row.id) {
-                true => order.done.push(row.id.clone()),
-                false => order.list.push(row.id.clone()),
-            }
+            let list = match row {
+                row if own == Some(&row.id) => &mut order.list,
+                row if row.is_others => &mut order.others,
+                row if row.is_done() => &mut order.done,
+                _ => &mut order.list,
+            };
+            list.push(row.id.clone());
         }
         order
     }
@@ -190,7 +198,8 @@ impl Order {
     /// The rows of `self` where they stood in `before`, and the new ones at the end.
     fn keep_places_of(self, before: &Order) -> Self {
         let has = |order: &Order, id: &RowId| {
-            order.list.contains(id) || order.done.contains(id)
+            let mut lists = [&order.list, &order.others, &order.done].into_iter();
+            lists.any(|list| list.contains(id))
         };
         let stay = |of: &[RowId]| {
             let stay = of.iter().filter(|id| has(&self, id));
@@ -198,35 +207,59 @@ impl Order {
         };
         let mut order = Self {
             list: stay(&before.list),
+            others: stay(&before.others),
             done: stay(&before.done),
         };
         let is_new = |id: &RowId| !has(before, id);
         order.list.extend(self.list.into_iter().filter(is_new));
+        order.others.extend(self.others.into_iter().filter(is_new));
         order.done.extend(self.done.into_iter().filter(is_new));
         order
     }
 
-    fn items(&self, is_open: bool, own: Option<&RowId>) -> Rc<[Item]> {
+    fn items(&self, shown: Shown, own: Option<&RowId>) -> Rc<[Item]> {
         let work = |id: &RowId| Item::Work(id.clone());
         let mut items: Vec<_> = self.list.iter().map(work).collect();
-        if !is_open {
+        if !shown.done {
             // It became the window's while the order stood still.
             let own = self.done.iter().filter(|id| Some(*id) == own);
             items.extend(own.map(work));
         }
+        if shown.has_others {
+            items.push(Item::Others);
+        }
+        if shown.has_others && shown.others {
+            items.extend(self.others.iter().map(work));
+            items.extend(shown.has_more.then(|| Item::More(self.others.len())));
+        }
         if !self.done.is_empty() {
             items.push(Item::Done);
         }
-        if is_open {
+        if shown.done {
             items.extend(self.done.iter().map(work));
         }
         items.into()
     }
 }
 
+/// What is listed under the rows that open and close.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shown {
+    has_others: bool,
+    others: bool,
+    /// Whether some of the others are not known yet.
+    has_more: bool,
+    done: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Item {
     Work(RowId),
+    /// The row that opens and closes the pull requests of others.
+    Others,
+    /// In the place of those that GitHub is still to be asked for, after as many as this says. So
+    /// the keys that were at it are at the first that came, and not at the end once more.
+    More(usize),
     /// The row that opens and closes what is merged or closed.
     Done,
 }
@@ -270,8 +303,10 @@ fn at(
 struct WorkList {
     tab: Rc<WindowTabData>,
     panel_width: RwSignal<f64>,
-    /// Whether what is merged or closed is listed.
-    is_open: RwSignal<bool>,
+    /// Whether the pull requests of others are listed.
+    shows_others: RwSignal<bool>,
+    /// Whether what is merged or closed is.
+    shows_done: RwSignal<bool>,
     wanted: RwSignal<Option<Item>>,
     has_keys: RwSignal<bool>,
     /// Whether a key was used since the list has them. A panel that opens has them before the
@@ -286,7 +321,8 @@ impl WorkList {
         Self {
             tab,
             panel_width: RwSignal::new(f64::INFINITY),
-            is_open: RwSignal::new(false),
+            shows_others: RwSignal::new(false),
+            shows_done: RwSignal::new(false),
             wanted: RwSignal::new(None),
             has_keys: RwSignal::new(false),
             has_used_keys: RwSignal::new(false),
@@ -357,8 +393,32 @@ impl WorkList {
         })
     }
 
-    fn toggle(&self) {
-        self.is_open.update(|is_open| *is_open = !*is_open);
+    /// Whether the row `item` is open, if it is one that opens.
+    fn is_open(&self, item: &Item) -> Option<RwSignal<bool>> {
+        match item {
+            Item::Others => Some(self.shows_others),
+            Item::Done => Some(self.shows_done),
+            Item::Work(_) | Item::More(_) => None,
+        }
+    }
+
+    fn set_open(&self, item: &Item, opens: bool) {
+        let Some(is_open) = self.is_open(item) else {
+            return;
+        };
+        if is_open.get_untracked() == opens {
+            return;
+        }
+        is_open.set(opens);
+        if opens && *item == Item::Others {
+            self.tab.all_work.ask_for_others_anew();
+        }
+    }
+
+    fn toggle(&self, item: &Item) {
+        if let Some(is_open) = self.is_open(item) {
+            self.set_open(item, !is_open.get_untracked());
+        }
     }
 
     fn key(
@@ -379,10 +439,10 @@ impl WorkList {
             _ => None,
         };
         if let Some(opens) = arrow.filter(|_| modifiers.is_empty()) {
-            let done = items.iter().position(|item| *item == Item::Done);
-            match done {
-                Some(done) if at == done => self.is_open.set(opens),
-                Some(done) if at > done && !opens => go(done),
+            let opens_and_closes = |item: &Item| self.is_open(item).is_some();
+            match items[..=at].iter().rposition(opens_and_closes) {
+                Some(head) if at == head => self.set_open(&item, opens),
+                Some(head) if !opens => go(head),
                 _ => return EventPropagation::Continue,
             }
             return EventPropagation::Stop;
@@ -396,7 +456,8 @@ impl WorkList {
                 go(at);
                 match &item {
                     Item::Work(id) => self.open(id, false),
-                    Item::Done => self.toggle(),
+                    Item::More(_) => self.tab.all_work.ask_for_others(),
+                    Item::Others | Item::Done => self.toggle(&item),
                 }
             }
             ListKey::Waits => {}
@@ -431,10 +492,21 @@ impl IntoView for WorkList {
                 None => now,
             }
         });
-        let is_open = self.is_open;
+        let others = self.tab.all_work.others;
+        let (shows_others, is_open) = (self.shows_others, self.shows_done);
+        let of_others = Memo::new(move |_| {
+            others.with(|others| (others.count > 0, others.more.is_some()))
+        });
         let items = Memo::new(move |_| {
             let own = own.get();
-            order.with(|order| order.items(is_open.get(), own.as_ref()))
+            let (has_others, has_more) = of_others.get();
+            let shown = Shown {
+                has_others,
+                others: shows_others.get(),
+                has_more,
+                done: is_open.get(),
+            };
+            order.with(|order| order.items(shown, own.as_ref()))
         });
         let done = Memo::new(move |_| {
             let own = own.get();
@@ -450,6 +522,7 @@ impl IntoView for WorkList {
             })
         });
         let wanted = self.wanted;
+        let used_keys = RwSignal::new(0_usize);
         let at = Memo::new(move |before: Option<&Option<(usize, Item)>>| {
             let (wanted, own) = (wanted.get(), own.get());
             let before = before.and_then(Option::as_ref);
@@ -462,16 +535,33 @@ impl IntoView for WorkList {
         let row = {
             let it = self.clone();
             move |item: Item| match &item {
-                Item::Done => {
+                Item::Others | Item::Done => {
                     let it = it.clone();
-                    let of_it = item.clone();
-                    DoneRow::new(move || done.get(), config)
+                    let [of_press, of_keys] = [item.clone(), item.clone()];
+                    let is_open = if item == Item::Others {
+                        shows_others
+                    } else {
+                        is_open
+                    };
+                    let words = move || match item {
+                        Item::Others => by_others(others.with(|of| of.count)),
+                        _ => merged_or_closed(done.get()),
+                    };
+                    HeadRow::new(words, config)
                         .open(move || is_open.get())
-                        .has_keys(move || is_at(&item))
+                        .has_keys(move || is_at(&of_keys))
                         .on_press(move || {
-                            it.wanted.set(Some(of_it.clone()));
-                            it.toggle();
+                            it.wanted.set(Some(of_press.clone()));
+                            it.toggle(&of_press);
                         })
+                        .into_view()
+                        .style(move |s| s.height(line_height.get() as f32))
+                }
+                Item::More(after) => {
+                    let (it, of_press) = (it.clone(), item.clone());
+                    MoreRow::new(*after, it.tab.all_work.clone(), config)
+                        .has_keys(move || is_at(&item))
+                        .on_press(move || it.wanted.set(Some(of_press.clone())))
                         .into_view()
                         .style(move |s| s.height(line_height.get() as f32))
                 }
@@ -508,15 +598,29 @@ impl IntoView for WorkList {
                 }
             }
         };
+        // As more of the others come the rows stay where they are, also with the keys under them:
+        // else the end would be in sight again, and all of them asked for.
+        let last_look = Cell::new((0, None));
+        let shown = move || {
+            let used = used_keys.get();
+            let (at, _) = at.get().filter(|_| has_keys.get())?;
+            let (head, more) = items.with_untracked(|items| {
+                let more = items.iter().find(|item| matches!(item, Item::More(_)));
+                let head = items.iter().position(|item| *item == Item::Others);
+                (head, more.cloned())
+            });
+            let now = (used, more);
+            let before = last_look.replace(now.clone());
+            let has_come = before.0 == used && before.1 != now.1;
+            let is_under = head.is_some_and(|head| at > head);
+            (!has_come || !is_under).then_some(at)
+        };
         let list = VirtualStack::full(move || Items(items.get()), Item::clone, row)
             .item_size_fn(move |item| match item {
                 Item::Work(_) => row_height(&config.get()),
-                Item::Done => line_height.get(),
+                Item::Others | Item::More(_) | Item::Done => line_height.get(),
             })
-            .scroll_to_item(move || {
-                let at = at.get().filter(|_| has_keys.get());
-                at.map(|(at, _)| at)
-            })
+            .scroll_to_item(shown)
             .style(|s| s.flex_col().width_full());
         let had_g = Cell::new(false);
         // A worktree that is made comes in front although the list was gone through meanwhile.
@@ -534,7 +638,9 @@ impl IntoView for WorkList {
                 has_used_keys.set(true);
                 let items = items.get_untracked();
                 let at = at.get_untracked();
-                self.key(&key.key, key.modifiers, &had_g, &items, at)
+                let heard = self.key(&key.key, key.modifiers, &had_g, &items, at);
+                used_keys.update(|used| *used += 1);
+                heard
             })
             .on_event_cont(listener::FocusGained, move |_, _| has_keys.set(true))
             .on_event_cont(listener::FocusLost, move |_, _| {
@@ -558,19 +664,32 @@ impl IntoView for WorkList {
     }
 }
 
-/// How many are merged and how many closed, which opens and closes them.
-struct DoneRow {
-    count: Rc<dyn Fn() -> (usize, usize)>,
+fn by_others(count: usize) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} pull request{s} by others")
+}
+
+fn merged_or_closed((merged, closed): (usize, usize)) -> String {
+    match (merged, closed) {
+        (merged, 0) => format!("{merged} merged"),
+        (0, closed) => format!("{closed} closed"),
+        (merged, closed) => format!("{} merged or closed", merged + closed),
+    }
+}
+
+/// How many there are of a kind, which opens and closes them.
+struct HeadRow {
+    words: Rc<dyn Fn() -> String>,
     is_open: Rc<dyn Fn() -> bool>,
     has_keys: Box<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
     config: Config,
 }
 
-impl DoneRow {
-    fn new(count: impl Fn() -> (usize, usize) + 'static, config: Config) -> Self {
+impl HeadRow {
+    fn new(words: impl Fn() -> String + 'static, config: Config) -> Self {
         Self {
-            count: Rc::new(count),
+            words: Rc::new(words),
             is_open: Rc::new(|| false),
             has_keys: Box::new(|| false),
             on_press: Box::new(|| {}),
@@ -594,23 +713,18 @@ impl DoneRow {
     }
 }
 
-impl IntoView for DoneRow {
+impl IntoView for HeadRow {
     type V = Stack;
     type Intermediate = Stack;
 
     fn into_intermediate(self) -> Stack {
         let Self {
-            count,
+            words,
             is_open,
             has_keys,
             on_press,
             config,
         } = self;
-        let words = move || match count() {
-            (merged, 0) => format!("{merged} merged"),
-            (0, closed) => format!("{closed} closed"),
-            (merged, closed) => format!("{} merged or closed", merged + closed),
-        };
         let (label, chevron) = (words.clone(), is_open.clone());
         Stack::horizontal()
             .children((
@@ -624,7 +738,8 @@ impl IntoView for DoneRow {
                 .style(move |s| {
                     icon_style(s, &config.get(), LapceColor::LAPCE_ICON_ACTIVE)
                 }),
-                Label::new(label).style(|s| s.min_width(0.0).text_ellipsis()),
+                Label::new(move || label())
+                    .style(|s| s.min_width(0.0).text_ellipsis()),
             ))
             .on_event_stop(listener::Click, move |_, _| on_press())
             .semantics(move |node| {
@@ -638,6 +753,98 @@ impl IntoView for DoneRow {
                     .items_center()
                     .border_top(1.0)
                     .border_color(config.color(LapceColor::LAPCE_BORDER))
+            })
+    }
+}
+
+/// Asks for more of the pull requests of others each time that it is to be seen, and says why where
+/// they do not come.
+struct MoreRow {
+    /// How many are known before it.
+    after: usize,
+    all_work: AllWorkData,
+    has_keys: Box<dyn Fn() -> bool>,
+    on_press: Box<dyn Fn()>,
+    config: Config,
+}
+
+impl MoreRow {
+    fn new(after: usize, all_work: AllWorkData, config: Config) -> Self {
+        Self {
+            after,
+            all_work,
+            has_keys: Box::new(|| false),
+            on_press: Box::new(|| {}),
+            config,
+        }
+    }
+
+    fn has_keys(mut self, has_keys: impl Fn() -> bool + 'static) -> Self {
+        self.has_keys = Box::new(has_keys);
+        self
+    }
+
+    /// Beside asking once more.
+    fn on_press(mut self, on_press: impl Fn() + 'static) -> Self {
+        self.on_press = Box::new(on_press);
+        self
+    }
+}
+
+impl IntoView for MoreRow {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self {
+            after,
+            all_work,
+            has_keys,
+            on_press,
+            config,
+        } = self;
+        let others = all_work.others;
+        let is_to_ask = Memo::new(move |_| {
+            // The one before it is still there as some come.
+            others.with(|of| of.more == Some(More::ToAsk) && of.known == after)
+        });
+        let asks = all_work.clone();
+        Effect::new(move |_| {
+            if is_to_ask.get() {
+                asks.ask_for_others();
+            }
+        });
+        let words = Memo::new(move |_| {
+            others.with(|others| match &others.more {
+                Some(More::Failed(err)) => {
+                    format!("{} Try again.", github_note::why(err))
+                }
+                _ => "Asking GitHub...".to_string(),
+            })
+        });
+        let label = Label::new(move || words.get())
+            .style(|s| s.width_full().text_ellipsis());
+        Stack::horizontal()
+            .children((
+                bar_of_keys(has_keys, config),
+                tooltip_label(config, label, move || words.get_untracked())
+                    .style(|s| s.flex_grow(1.0f32).flex_basis(0.0).min_width(0.0)),
+            ))
+            .on_event_stop(listener::Click, move |_, _| {
+                on_press();
+                all_work.ask_for_others();
+            })
+            .semantics(move |node| {
+                node.set_role(Role::ListBoxOption);
+                node.set_label(words.get());
+            })
+            .style(move |s| {
+                let config = config.get();
+                let icon = config.ui.icon_size() as f64;
+                row_style(s, &config, false)
+                    .items_center()
+                    .padding_left(EDGE + icon + AFTER_ICON)
+                    .color(config.color(LapceColor::PANEL_FOREGROUND_DIM))
             })
     }
 }
@@ -1361,8 +1568,8 @@ mod tests {
     };
 
     use super::{
-        CheckState, Fits, Item, Order, Place, PrWords, Words, ago, at,
-        in_place_of_list,
+        CheckState, Fits, Item, Order, Place, PrWords, Shown, Words, ago, at,
+        by_others, in_place_of_list,
     };
     use crate::{
         all_work::{PullRequestOfRow, RowId, WorkRow},
@@ -1380,6 +1587,7 @@ mod tests {
             git: Some(git),
             pull_request: None,
             makes_worktree: false,
+            is_others: false,
         }
     }
 
@@ -1406,13 +1614,16 @@ mod tests {
         }
     }
 
-    /// Rows by name, those with "-" before it merged.
+    /// Rows by name, those with "-" before it merged and those with "+" others'.
     fn rows(names: &str) -> Vec<WorkRow> {
         let row = |name: &str| {
             let is_merged = name.starts_with('-');
-            let mut git = work(name.trim_start_matches('-'));
+            let mut git = work(name.trim_start_matches(['-', '+']));
             git.is_merged = is_merged;
-            self::row(git)
+            WorkRow {
+                is_others: name.starts_with('+'),
+                ..self::row(git)
+            }
         };
         names.split_whitespace().map(row).collect()
     }
@@ -1427,6 +1638,8 @@ mod tests {
     fn shown(items: &[Item]) -> String {
         let name = |item: &Item| match item {
             Item::Work(id) => name(id).to_string(),
+            Item::Others => "+".to_string(),
+            Item::More(after) => format!("...{after}"),
             Item::Done => "|".to_string(),
         };
         items.iter().map(name).collect::<Vec<_>>().join(" ")
@@ -1444,9 +1657,46 @@ mod tests {
             ("", Some(&c), "", ""),
         ] {
             let order = Order::of(&rows(names), own);
-            assert_eq!(shown(&order.items(false, own)), closed, "{names}");
-            assert_eq!(shown(&order.items(true, own)), opened, "{names}");
+            assert_eq!(shown(&order.items(CLOSED, own)), closed, "{names}");
+            assert_eq!(shown(&order.items(OPEN, own)), opened, "{names}");
         }
+    }
+
+    const CLOSED: Shown = Shown {
+        has_others: false,
+        others: false,
+        has_more: false,
+        done: false,
+    };
+    const OPEN: Shown = Shown {
+        done: true,
+        ..CLOSED
+    };
+
+    #[test]
+    fn those_of_others_stand_under_a_row_of_their_own() {
+        let order = Order::of(&rows("+x a -d +y"), None);
+        let of = |others, has_more| {
+            let shown = Shown {
+                has_others: true,
+                others,
+                has_more,
+                ..OPEN
+            };
+            self::shown(&order.items(shown, None))
+        };
+        assert_eq!(of(false, true), "a + | d");
+        assert_eq!(of(true, true), "a + x y ...2 | d");
+        assert_eq!(of(true, false), "a + x y | d");
+        let now = Order::of(&rows("+n a -d +y +x"), None).keep_places_of(&order);
+        let shown = Shown {
+            has_others: true,
+            others: true,
+            ..CLOSED
+        };
+        assert_eq!(self::shown(&now.items(shown, None)), "a + x y n |");
+        assert_eq!(by_others(1), "1 pull request by others");
+        assert_eq!(by_others(77), "77 pull requests by others");
     }
 
     #[test]
@@ -1461,18 +1711,18 @@ mod tests {
             ("", ""),
         ] {
             let now = Order::of(&rows(names), None).keep_places_of(&before);
-            assert_eq!(shown(&now.items(true, None)), items, "{names}");
+            assert_eq!(shown(&now.items(OPEN, None)), items, "{names}");
         }
         let d = id("d");
         let now = Order::of(&rows("a b c -d -e"), Some(&d)).keep_places_of(&before);
-        assert_eq!(shown(&now.items(false, Some(&d))), "a b c d |");
-        assert_eq!(shown(&now.items(true, Some(&d))), "a b c | d e");
+        assert_eq!(shown(&now.items(CLOSED, Some(&d))), "a b c d |");
+        assert_eq!(shown(&now.items(OPEN, Some(&d))), "a b c | d e");
     }
 
     #[test]
     fn the_keys_stay_at_their_row_or_at_its_place() {
         let items =
-            |names: &str| Order::of(&rows(names), None).items(false, None).to_vec();
+            |names: &str| Order::of(&rows(names), None).items(CLOSED, None).to_vec();
         let of = |name: &str| Item::Work(id(name));
         let b = id("b");
         assert_eq!(at(&[], None, None, Some(&b)), None);
@@ -1488,6 +1738,26 @@ mod tests {
         assert_eq!(gone, Some((1, of("b"))), "the last there is");
         let later = at(&items("n b a"), gone.as_ref(), Some(&of("c")), None);
         assert_eq!(later, Some((1, of("b"))), "it stays with that one");
+
+        let with_more = |names: &str| {
+            let shown = Shown {
+                has_others: true,
+                others: true,
+                has_more: true,
+                ..CLOSED
+            };
+            Order::of(&rows(names), None).items(shown, None)
+        };
+        let more = Item::More(1);
+        let at_more = at(&with_more("a +x"), None, Some(&more), None);
+        assert_eq!(at_more, Some((3, more.clone())));
+        let came = at(
+            &with_more("a +x +y +z"),
+            at_more.as_ref(),
+            Some(&more),
+            None,
+        );
+        assert_eq!(came, Some((3, of("y"))), "at the first that came");
     }
 
     #[test]
@@ -1561,6 +1831,7 @@ mod tests {
                 git,
                 pull_request: Some(pr),
                 makes_worktree: false,
+                is_others: false,
             });
             assert_eq!(words.title(), "Pull request 12, Its title");
             let under = [words.under(), words.on()];

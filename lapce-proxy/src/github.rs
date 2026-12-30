@@ -14,6 +14,7 @@ use lapce_rpc::{
 use parking_lot::Mutex;
 
 use self::{
+    checks::ask_for_last_checks,
     gh::{GITHUB, Gh},
     kept::Kept,
     matched::matched,
@@ -154,7 +155,9 @@ fn open_ones_by(
     let host = &repository.host;
     gh.login(host)?;
     let answer = gh.ask(host, &question::open_ones(repository, after))?;
-    question::answer_of_open_ones(host, answer)
+    let mut some = question::answer_of_open_ones(host, answer)?;
+    ask_for_last_checks(gh, repository, some.pull_requests.iter_mut());
+    Ok(some)
 }
 
 /// Tells what is kept if nothing was told `before`, and then what is new.
@@ -846,8 +849,14 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             "pageInfo": {"endCursor": "a \"b\"", "hasNextPage": true},
         }}}});
         setup.answers(2, &page.to_string());
+        setup.put(
+            "checks",
+            &whole(include_str!("github/recorded/checks.json")),
+        );
         let first = open_ones_by(&setup.gh(), &lapce, None).unwrap();
         assert_eq!(first.pull_requests.len(), 1);
+        let checks = first.pull_requests[0].checks;
+        assert_eq!((checks.cancelled, checks.passed), (0, 8));
         let next = first.next.as_deref();
         assert_eq!(next, Some("a \"b\""));
         setup.put("answer-3", "");
