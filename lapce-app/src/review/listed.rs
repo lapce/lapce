@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -27,6 +27,7 @@ use super::{
     base_name,
     comment::{About, CommentSide, Given},
     copied_text::{CommentToCopy, Heading, LinesToCopy},
+    file_order::{Place, place},
     name_in, old_path,
     place::{CommentPlace, Sign},
     places::{CommentPlaces, Stamp, Wanted},
@@ -76,8 +77,8 @@ pub struct ListedComment {
     pub is_file_gone: bool,
 }
 
-/// By what they are ordered: the files as in the list and then by their names, and the lines.
-pub(super) type Order<'a> = (usize, &'a str, usize, bool);
+/// By what they are ordered: the files as in the list, then the others in the same way, and the lines.
+pub(super) type Order<'a> = (usize, Place<'a>, usize, bool);
 
 impl ListedComment {
     pub(super) fn order(&self) -> Order<'_> {
@@ -85,7 +86,7 @@ impl ListedComment {
         let (is_old, line) = at.unwrap_or_default();
         (
             self.in_list.unwrap_or(usize::MAX),
-            &self.file,
+            place(Path::new(&self.file)),
             line,
             !is_old,
         )
@@ -581,7 +582,12 @@ impl ReviewData {
     ) -> Order<'a> {
         let files = Effect::untrack(|| files_in_order(self));
         let at = files.and_then(|files| files.get(file).copied());
-        (at.unwrap_or(usize::MAX), file, line, !is_old)
+        (
+            at.unwrap_or(usize::MAX),
+            place(Path::new(file)),
+            line,
+            !is_old,
+        )
     }
 }
 
@@ -652,4 +658,40 @@ fn listed(
         places,
         has_no_changes_now: files.is_some() && in_list.is_none() && had_changes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn those_of_files_that_are_not_in_the_list_come_after_it_in_its_order() {
+        let comment = |file: &str, in_list, line| ListedComment {
+            id: format!("{file} {line}"),
+            file: file.to_string(),
+            in_list,
+            places: vec![ListedPlace {
+                about: 0,
+                is_old: false,
+                lines: line..line + 1,
+                sign: None,
+            }],
+            has_no_changes_now: false,
+            is_file_gone: false,
+        };
+        let sorted = [
+            comment("z.txt", Some(0), 3),
+            comment("a.txt", Some(1), 1),
+            comment("a/x.txt", None, 2),
+            comment("a/x.txt", None, 10),
+            comment("a-b/x.txt", None, 1),
+            comment("a9.txt", None, 1),
+            comment("a10.txt", None, 1),
+        ];
+        let mut all = sorted.to_vec();
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_ne!(all, sorted);
+        all.sort_by(|a, b| a.order().cmp(&b.order()));
+        assert_eq!(all, sorted);
+    }
 }
