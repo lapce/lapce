@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn one_begun_from_anothers_branch_has_its_own() {
+    fn one_begun_from_another_branch_has_its_own() {
         let mut repo = Repo::new();
         repo.git(&format!("remote add origin {LAPCE}"));
         let below = work(&mut repo, "below");

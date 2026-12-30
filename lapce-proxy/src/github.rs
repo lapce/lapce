@@ -102,10 +102,8 @@ fn run(workspace: &Path, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
     let mut told = Told::default();
     while let Ok(first) = news.recv() {
         // Those that came while it was asking want one answer.
-        let all = [first].into_iter().chain(news.try_iter());
-        let is_asked = all.fold(false, |is_asked, news| {
-            is_asked || matches!(news, News::Asked)
-        });
+        let all: Vec<_> = [first].into_iter().chain(news.try_iter()).collect();
+        let is_asked = all.iter().any(|news| matches!(news, News::Asked));
         let done = match is_asked {
             true => {
                 let before = told.repositories.clone();
