@@ -1107,6 +1107,7 @@ mod tests {
             worktree: None,
             is_this_windows: false,
             has_commits: false,
+            is_default: false,
             title: None,
             stands_on: StandsOn {
                 base: ReviewBase::Automatic,

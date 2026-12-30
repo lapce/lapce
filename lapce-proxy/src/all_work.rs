@@ -30,7 +30,7 @@ use crate::{
     piece_of_work::{Entry, log_of, name_of},
     review::{
         COUNTED_AT_MOST, LARGEST_COUNTED, Seen, all_default_branches, changed_files,
-        is_no_repository, seconds_since_1970,
+        is_no_repository, name_of_default, seconds_since_1970,
     },
 };
 
@@ -289,6 +289,7 @@ struct Row {
     head: Option<Oid>,
     /// Whether it is an entry even if nothing in its worktree is changed.
     has_commits: bool,
+    is_default: bool,
     merged: Merged,
     base: ReviewBase,
     base_short: String,
@@ -760,6 +761,7 @@ impl Looker {
                 worktree: row.worktree.clone(),
                 is_this_windows: row.is_this_windows,
                 has_commits: row.own.is_some(),
+                is_default: row.is_default,
                 title: row.own.clone().flatten(),
                 stands_on,
                 changed: row
@@ -1084,6 +1086,10 @@ impl Looker {
                 time: Some(commit.time().seconds()),
                 head: Some(head),
                 has_commits,
+                is_default: refs
+                    .defaults
+                    .iter()
+                    .any(|(full, ..)| name_of_default(full) == short_of(name)),
                 merged,
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
@@ -1128,6 +1134,7 @@ impl Looker {
                 time: commit.as_ref().map(|commit| commit.time().seconds()),
                 head: tree.head,
                 has_commits,
+                is_default: false,
                 merged: Merged::No,
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
@@ -2657,6 +2664,29 @@ mod tests {
         assert!(is_merged("one"));
         assert!(!is_merged("two"), "the same file with other bytes");
         assert!(!is_merged("empty"), "it changes nothing");
+    }
+
+    #[test]
+    fn a_default_branch_is_known_as_one() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b develop");
+        repo.git("remote add origin https://example.invalid/of/lapce");
+        repo.git("update-ref refs/remotes/origin/develop HEAD");
+        repo.git("branch side");
+        let is_default = |repo: &mut Repo, name: &str| {
+            repo.git(&format!("checkout -q {name}"));
+            fs::write(repo.root.join("new"), "1\n").unwrap();
+            let work = seen(repo, &repo.root).remove(name).unwrap();
+            assert!(!work.has_commits, "{name}");
+            work.is_default
+        };
+        assert!(is_default(&mut repo, "main"));
+        assert!(!is_default(&mut repo, "develop"));
+        assert!(!is_default(&mut repo, "side"));
+        let head = "refs/remotes/origin/HEAD refs/remotes/origin/develop";
+        repo.git(&format!("symbolic-ref {head}"));
+        assert!(is_default(&mut repo, "develop"));
+        assert!(!is_default(&mut repo, "side"));
     }
 
     #[test]
