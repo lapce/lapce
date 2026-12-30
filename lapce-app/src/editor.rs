@@ -219,14 +219,28 @@ impl EditorInfo {
                 editors.new_local(data.scope, common)
             }
             DocContent::History(_) => editors.new_local(data.scope, common),
-            DocContent::Scratch { name, folder, .. } => editors.new_from_doc(
-                data.scope,
-                data.get_scratch_doc(name, folder.as_deref(), unsaved),
-                Some(editor_tab_id),
-                None,
-                None,
-                common,
-            ),
+            DocContent::Scratch { name, folder, .. } => {
+                let editor = editors.make_from_doc(
+                    data.scope,
+                    data.get_scratch_doc(name, folder.as_deref(), unsaved),
+                    Some(editor_tab_id),
+                    None,
+                    None,
+                    common,
+                );
+                if let Some(confirmed) = self.confirmed {
+                    editor.confirmed.set(confirmed);
+                }
+                editor.go_to_position(
+                    EditorPosition::Offset(self.offset),
+                    Some(Vec2::new(self.scroll_offset.0, self.scroll_offset.1)),
+                    None,
+                );
+                if let Some(row) = self.first_row {
+                    editor.go_to_saved_row(row);
+                }
+                editor.id()
+            }
         }
     }
 }
