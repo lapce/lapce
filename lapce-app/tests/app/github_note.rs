@@ -308,23 +308,71 @@ pub fn others_are_asked_for_anew_as_the_panel_comes_back() {
     // Two are merged meanwhile.
     let one = json!({ "first": page(102, 1, None) });
     put(&folder, "pages", &one.to_string());
-    lapce.click_panel_switcher("Source Control");
+    let asked = folder.join("asked-last");
+    std::fs::remove_file(&asked).unwrap();
+    let leave_and_come_back = |lapce: &mut Lapce| {
+        lapce.click_panel_switcher("Source Control");
+        lapce.settle();
+        open_panel(lapce);
+        move_pointer(lapce, 700.0, 600.0);
+    };
+    leave_and_come_back(&mut lapce);
+    std::thread::sleep(std::time::Duration::from_millis(500));
     lapce.settle();
-    open_panel(&mut lapce);
-    move_pointer(&lapce, 700.0, 600.0);
+    assert!(!asked.exists(), "they were asked for a moment ago");
+    pass_time(&mut lapce, 5 * 60 * 1_000);
+    assert!(!asked.exists(), "nobody has left it");
+    leave_and_come_back(&mut lapce);
     let o = lapce.wait_for("the one that is left", |o| by_ann(o) == 2);
     assert!(o.contains("Pull request 102,"), "{o}");
 
     // Not while the row is closed.
     lapce.click_node("ListBoxOption \"1 pull request by others\"");
     lapce.wait_for("no others", |o| by_ann(o) == 1);
-    std::fs::remove_file(folder.join("asked-last")).unwrap();
-    lapce.click_panel_switcher("Source Control");
-    lapce.settle();
-    open_panel(&mut lapce);
+    std::fs::remove_file(&asked).unwrap();
+    pass_time(&mut lapce, 5 * 60 * 1_000);
+    leave_and_come_back(&mut lapce);
     std::thread::sleep(std::time::Duration::from_millis(500));
     lapce.settle();
-    assert!(!folder.join("asked-last").exists());
+    assert!(!asked.exists());
+}
+
+pub fn trying_again_asks_for_the_rest_too() {
+    let (fixture, folder) = of_each_state();
+    let one = json!({ "first": page(100, 1, None) });
+    put(&folder, "pages", &one.to_string());
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    let line = "Label value=\"GitHub can't be reached. Pull requests are as of ";
+    let again = "ListBoxOption \"GitHub can't be reached. Try again.\"";
+    for by_key in [false, true] {
+        put(&folder, "unreached", "");
+        // An answer that is younger than ten seconds would be taken again.
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        pass_time(&mut lapce, 5 * 60 * 1_000);
+        lapce.click_panel_switcher("Source Control");
+        lapce.settle();
+        open_panel(&mut lapce);
+        let o = lapce.wait_for("the line", |o| o.contains(line));
+        if !by_key {
+            let head = o.lines().find(|line| line.contains("by others")).unwrap();
+            let name = head.trim().split('"').nth(1).unwrap();
+            lapce.click_node(&format!("ListBoxOption \"{name}\""));
+        }
+        lapce.wait_for("why", |o| has_node(o, again));
+        std::fs::remove_file(folder.join("unreached")).unwrap();
+        if by_key {
+            give_keys_to_the_panel(&mut lapce);
+            lapce.press_key("End", &[]);
+            lapce.press_key("Enter", &[]);
+        } else {
+            lapce.click_node(again);
+        }
+        let is_all = |o: &str| !o.contains(line) && !has_node(o, again);
+        let o = lapce.wait_for("all", is_all);
+        assert!(o.contains("Pull request 100,"), "{o}");
+    }
 }
 
 pub fn a_folder_of_a_repository_without_github_has_no_line() {
