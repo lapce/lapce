@@ -559,7 +559,12 @@ impl ReviewData {
                         Err(why) => review.copy_instead(&chosen, why),
                     }
                 }
-                None => review.copy_instead(&chosen, NotSent::NoAnswer),
+                // It can still get them.
+                None => {
+                    if review.copy(&chosen) {
+                        review.tell_of_sending(Why::NoAnswer);
+                    }
+                }
             },
         );
         let scope = self.main_split.common.scope;

@@ -31,8 +31,6 @@ pub enum NotSent {
     LeadsElsewhere(String),
     NoPastes(String),
     NotKnown,
-    /// Whether it has them is not known.
-    NoAnswer,
 }
 
 impl NotSent {
@@ -44,7 +42,6 @@ impl NotSent {
             }
             NotSent::NoPastes(name) => format!("{name} takes no paste as one piece"),
             NotSent::NotKnown => "what runs in the terminal is not known".into(),
-            NotSent::NoAnswer => "the terminal has not answered".into(),
         }
     }
 }

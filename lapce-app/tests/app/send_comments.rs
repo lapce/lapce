@@ -6,6 +6,7 @@ use std::{
     os::fd::FromRawFd as _,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use alacritty_terminal::grid::Scroll;
@@ -21,7 +22,7 @@ use lapce_app::{
     workspace::LapceWorkspace,
 };
 use lapce_core::mode::Mode;
-use lapce_rpc::terminal::TermId;
+use lapce_rpc::{buffer::BufferId, terminal::TermId};
 
 use crate::{
     comment_box::{in_review, is_open, press, put},
@@ -691,4 +692,75 @@ pub fn a_second_send_while_one_is_on_its_way_does_nothing() {
     lapce.settle();
     let more = got(&out)[before.len()..].matches("\x1b[200~").count();
     assert_eq!(more, 1);
+}
+
+/// A file whose reader waits until somebody writes, which holds the proxy up.
+struct Held(PathBuf);
+
+impl Held {
+    fn new(lapce: &Lapce) -> Held {
+        let path = lapce.fixture.profile().join("held");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` ends with a 0 and lives until after the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let of = path.clone();
+        in_tab(lapce, 0, move |tab| {
+            let proxy = &tab.common.proxy;
+            proxy.new_buffer(BufferId::next(), of, |_| {});
+        });
+        Held(path)
+    }
+
+    fn let_go(self) {
+        fs::write(&self.0, "").unwrap();
+        fs::remove_file(self.0).unwrap();
+    }
+}
+
+/// Lapce does not settle while its proxy is held up.
+fn pass_held(lapce: &mut Lapce, millis: u64) {
+    let step = Duration::from_millis(300);
+    let _ = lapce.settle_within(step);
+    lapce.with_headless(move |lapce| {
+        lapce.app.advance_clock(Duration::from_millis(millis))
+    });
+    let _ = lapce.settle_within(step);
+}
+
+/// What comes after the time is over changes nothing in Lapce.
+pub fn a_terminal_that_does_not_answer_in_time_is_not_waited_for() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    set_clipboard(&lapce, "as it was");
+
+    let held = Held::new(&lapce);
+    lapce.press_key("p", &["shift"]);
+    pass_held(&mut lapce, 900);
+    assert_eq!(note(&lapce, 0), None);
+    pass_held(&mut lapce, 200);
+    assert_eq!(note(&lapce, 0), Some(Why::NotSent(NotSent::NotKnown)));
+    assert!(clipboard(&lapce).contains("Why?"));
+    held.let_go();
+    lapce.settle();
+    assert_eq!(note(&lapce, 0), Some(Why::NotSent(NotSent::NotKnown)));
+    assert_eq!(got(&out), "");
+    press(&mut lapce, "Escape");
+
+    set_clipboard(&lapce, "as it was");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    let held = Held::new(&lapce);
+    lapce.press_key("Enter", &[]);
+    pass_held(&mut lapce, 4900);
+    assert_eq!(note(&lapce, 0), None);
+    assert_eq!(clipboard(&lapce), "as it was");
+    pass_held(&mut lapce, 200);
+    assert_eq!(note(&lapce, 0), Some(Why::NoAnswer));
+    assert!(clipboard(&lapce).contains("Why?"));
+    held.let_go();
+    one_paste(&mut lapce, &out, "");
+    lapce.settle();
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert_eq!(note(&lapce, 0), Some(Why::NoAnswer));
 }

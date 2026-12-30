@@ -77,6 +77,8 @@ pub enum Why {
     },
     /// They are on the clipboard, as no terminal gets them.
     NotSent(NotSent),
+    /// The comments were copied, and whether the terminal has them too is not known.
+    NoAnswer,
     NoTerminal,
     MarksInReview,
     /// No change is left. Those of `left` cannot be opened, and are not reviewed.
@@ -162,6 +164,7 @@ impl Why {
             Why::NotSent(why) => {
                 return Cow::Owned(format!("Copied, not sent: {}.", why.words()));
             }
+            Why::NoAnswer => "Copied. The terminal has not answered.",
             Why::NoTerminal => "No terminal is open.",
         })
     }
