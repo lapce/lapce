@@ -8,6 +8,7 @@ use floem::{
     reactive::{Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith},
     style::{CursorStyle, Style},
     taffy::AlignItems,
+    ui_events::pointer::PointerButton,
     unit::LengthAuto,
     views::{Decorators, Empty, Label, Stack, Tab},
 };
@@ -274,12 +275,13 @@ pub fn panel_container_view(
             panel.panel_info();
             let view = Empty::new();
             let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
-            view.on_event_stop(listener::PointerDown, move |cx, event| {
-                crate::pointer::capture_pointer(cx, event);
-                {
-                    let pointer_event = event;
-                    drag_start.set(Some(pointer_event.state.logical_point()));
+            view.on_event(listener::PointerDown, move |cx, event| {
+                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                    return EventPropagation::Continue;
                 }
+                crate::pointer::capture_pointer(cx, event);
+                drag_start.set(Some(event.state.logical_point()));
+                EventPropagation::Stop
             })
             .on_event_stop(listener::PointerMove, move |_, event| {
                 let pointer_event = event;
@@ -347,8 +349,12 @@ pub fn panel_container_view(
                     }
                 }
             })
-            .on_event_stop(listener::PointerUp, move |_, _| {
+            .on_event(listener::PointerUp, move |_, event| {
+                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                    return EventPropagation::Continue;
+                }
                 drag_start.set(None);
+                EventPropagation::Stop
             })
             .style(move |s| {
                 let is_dragging = drag_start.get().is_some();

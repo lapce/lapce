@@ -2342,15 +2342,20 @@ fn split_resize_border(
         move |(index, (_, content))| {
             let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
             let view = Empty::new();
-            view.on_event_stop(listener::PointerDown, move |cx, event| {
-                crate::pointer::capture_pointer(cx, event);
-                {
-                    let pointer_event = event;
-                    drag_start.set(Some(pointer_event.state.logical_point()));
+            view.on_event(listener::PointerDown, move |cx, event| {
+                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                    return EventPropagation::Continue;
                 }
+                crate::pointer::capture_pointer(cx, event);
+                drag_start.set(Some(event.state.logical_point()));
+                EventPropagation::Stop
             })
-            .on_event_stop(listener::PointerUp, move |_, _| {
+            .on_event(listener::PointerUp, move |_, event| {
+                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                    return EventPropagation::Continue;
+                }
                 drag_start.set(None);
+                EventPropagation::Stop
             })
             .on_event_stop(listener::PointerMove, move |_, event| {
                 let pointer_event = event;
