@@ -2,7 +2,6 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -60,73 +59,174 @@ enum Step {
     Run(Arc<dyn Fn() -> Result<()> + Send + Sync>),
 }
 
-/// A text by the file it has.
-pub struct Listed {
-    pub path: PathBuf,
-    /// If it is not there yet, nor on its way.
-    pub text: Option<Rope>,
+/// What has to be done before a step.
+#[derive(Clone)]
+enum After {
+    /// What was put at this file before the step.
+    File(PathBuf),
+    /// That turn of this list, or a later one.
+    List(PathBuf, u64),
 }
 
 #[derive(Clone)]
 struct Waiting {
-    id: u64,
     path: PathBuf,
     step: Step,
-    /// Not before what was put at these is written.
-    after: Vec<PathBuf>,
+    after: Vec<After>,
     /// It could not be done, and is tried again with the next one and as Lapce ends.
     has_failed: bool,
+}
+
+struct ListOfTexts {
+    contents: Arc<dyn Contents>,
+    /// Each with its file.
+    texts: Vec<(PathBuf, Rope)>,
+}
+
+/// A list of texts that are in files of their own: what is wanted, and what the disk has. What is to
+/// be done comes of those two each time, so no older wish can come after a newer one, nor a list
+/// before its texts, nor go a text that the list on the disk names.
+struct List {
+    path: PathBuf,
+    /// The number of what is wanted last, and that of what was done last.
+    turn: u64,
+    done: u64,
+    /// What `turn` is, till it is done. None if the list is to go.
+    wanted: Option<ListOfTexts>,
+    /// The files that the list on the disk names, and all that are there.
+    named: Vec<PathBuf>,
+    there: Vec<PathBuf>,
+    /// Those of them that could not be removed, till all is tried again.
+    stay: Vec<PathBuf>,
+    has_failed: bool,
+}
+
+enum ForList {
+    WriteText(PathBuf, Rope),
+    RemoveText(PathBuf),
+    Write(Arc<dyn Contents>, Vec<PathBuf>),
+    Remove,
+}
+
+impl List {
+    /// The wanted text of the file at `path`.
+    fn text(&self, path: &Path) -> Option<&Rope> {
+        let mut texts = self.wanted.iter().flat_map(|wanted| &wanted.texts);
+        texts.find_map(|(of, text)| (of == path).then_some(text))
+    }
+
+    fn next(&self) -> Option<ForList> {
+        let is_of_no_use = |path: &&PathBuf| {
+            self.text(path).is_none()
+                && !self.named.contains(path)
+                && !self.stay.contains(path)
+        };
+        // First, as it can take the room that the others need.
+        if let Some(path) = self.there.iter().find(is_of_no_use) {
+            return Some(ForList::RemoveText(path.clone()));
+        }
+        if self.is_done() {
+            return None;
+        }
+        let Some(wanted) = &self.wanted else {
+            return Some(ForList::Remove);
+        };
+        let mut texts = wanted.texts.iter();
+        if let Some((path, text)) =
+            texts.find(|(path, _)| !self.there.contains(path))
+        {
+            return Some(ForList::WriteText(path.clone(), text.clone()));
+        }
+        let names = wanted.texts.iter().map(|(path, _)| path.clone());
+        Some(ForList::Write(wanted.contents.clone(), names.collect()))
+    }
+
+    fn is_done(&self) -> bool {
+        self.done == self.turn
+    }
+
+    /// `what` of `turn` was done, or was tried.
+    fn has_done(&mut self, what: ForList, turn: u64, is_done: bool) {
+        match what {
+            ForList::RemoveText(path) if !is_done => self.stay.push(path),
+            ForList::RemoveText(path) => self.there.retain(|of| *of != path),
+            _ if !is_done => self.has_failed = true,
+            ForList::WriteText(path, _) => self.there.push(path),
+            ForList::Write(_, named) => (self.named, self.done) = (named, turn),
+            ForList::Remove => (self.named, self.done) = (Vec::new(), turn),
+        }
+        if self.is_done() {
+            self.wanted = None;
+        }
+    }
 }
 
 #[derive(Default)]
 struct Queue {
     /// In the order they were given, which is the one they are done in.
     steps: Vec<Waiting>,
-    last_id: u64,
-    /// The one that is done now.
-    now: Option<u64>,
-    /// The texts that each list names on the disk, as it was last written.
-    listed: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Those that have something to do or a text on the disk.
+    lists: Vec<List>,
+    /// How often a list was wanted. One number for all, as a list that is gone can come again.
+    turn: u64,
 }
 
 impl Queue {
-    fn waiting(
-        &mut self,
-        path: PathBuf,
-        step: Step,
-        after: Vec<PathBuf>,
-    ) -> Waiting {
-        self.last_id += 1;
-        Waiting {
-            id: self.last_id,
-            path,
-            step,
-            after,
-            has_failed: false,
-        }
+    fn list(&self, path: &Path) -> Option<&List> {
+        self.lists.iter().find(|list| list.path == path)
+    }
+
+    fn want_list(&mut self, path: PathBuf, wanted: Option<ListOfTexts>) {
+        let at = self.lists.iter().position(|list| list.path == path);
+        let at = at.unwrap_or_else(|| {
+            self.lists.push(List {
+                path,
+                turn: self.turn,
+                done: self.turn,
+                wanted: None,
+                named: Vec::new(),
+                there: Vec::new(),
+                stay: Vec::new(),
+                has_failed: false,
+            });
+            self.lists.len() - 1
+        });
+        self.turn += 1;
+        let list = &mut self.lists[at];
+        (list.turn, list.wanted, list.has_failed) = (self.turn, wanted, false);
     }
 
     fn try_all_again(&mut self) {
         for one in &mut self.steps {
             one.has_failed = false;
         }
+        for list in &mut self.lists {
+            list.has_failed = false;
+            list.stay.clear();
+        }
     }
 
     /// Whether one failed that is tried again by itself.
     fn has_failed(&self) -> bool {
-        self.steps
-            .iter()
-            .any(|one| one.has_failed && one.step.is_told())
-    }
-}
-
-impl Step {
-    fn is_told(&self) -> bool {
-        match self {
+        let is_told = |one: &Waiting| match &one.step {
             Step::Write { care, .. } => *care == Care::Told,
             Step::Remove => false,
             Step::Run(_) => true,
-        }
+        };
+        self.lists.iter().any(|list| list.has_failed)
+            || self.steps.iter().any(|one| one.has_failed && is_told(one))
+    }
+
+    /// Whether all is done that the step `index` waits for.
+    fn is_ready(&self, index: usize) -> bool {
+        self.steps[index].after.iter().all(|after| match after {
+            After::File(path) => {
+                !self.steps[..index].iter().any(|one| one.path == *path)
+            }
+            After::List(path, turn) => {
+                self.list(path).is_none_or(|list| list.done >= *turn)
+            }
+        })
     }
 }
 
@@ -240,66 +340,33 @@ impl StoredFiles {
         self.give(path, Step::Write { contents, care }, after);
     }
 
-    /// Has the file at `path` list `texts`, once they are there. An older list that still waits is of
-    /// no use then, nor is a text that only that one names, and `gone` go: those of the last list
-    /// that are not in this one.
+    /// Has the file at `path` hold `contents`, a list of `texts`, once those are there, each at its
+    /// file. A text that is there already is not written again. Those that no list has any more go.
     pub fn put_list(
         &self,
         path: PathBuf,
         contents: impl Serialize + Send + Sync + 'static,
-        texts: Vec<Listed>,
-        gone: &[PathBuf],
+        texts: Vec<(PathBuf, Rope)>,
     ) {
-        let queue = &mut *self.files.waiting.lock();
+        let contents = Arc::new(Json(contents));
+        self.want_list(path, Some(ListOfTexts { contents, texts }));
+    }
+
+    /// Removes the list at `path`, and its texts after it.
+    pub fn end_list(&self, path: PathBuf) {
+        self.want_list(path, None);
+    }
+
+    fn want_list(&self, path: PathBuf, wanted: Option<ListOfTexts>) {
+        let mut queue = self.files.waiting.lock();
         queue.try_all_again();
-        let after: Vec<_> = texts.iter().map(|text| text.path.clone()).collect();
-        // Those that go once the list is written: it is another's place to name them till then.
-        let mut is_named = queue.listed.get(&path).cloned().unwrap_or_default();
-        let now = queue.now;
-        queue.steps.retain(|one| match &one.step {
-            Step::Write { .. } if gone.contains(&one.path) => false,
-            Step::Write { .. } if one.path == path && now == Some(one.id) => {
-                is_named.extend(one.after.iter().cloned());
-                true
-            }
-            Step::Remove => !after.contains(&one.path),
-            _ => true,
-        });
-        let is_old = |one: &Waiting| {
-            let is_write = matches!(one.step, Step::Write { .. });
-            is_write && one.path == path && now != Some(one.id)
-        };
-        // At the place of the old one, as others wait for that.
-        let place = queue.steps.iter().position(is_old);
-        queue.steps.retain(|one| !is_old(one));
-        let mut place = place.unwrap_or(queue.steps.len());
-        let safely = |contents| Step::Write {
-            contents,
-            care: Care::Told,
-        };
-        for text in texts {
-            if let Some(contents) = text.text {
-                let step = safely(Arc::new(contents) as Arc<dyn Contents>);
-                let step = queue.waiting(text.path, step, Vec::new());
-                queue.steps.insert(place, step);
-                place += 1;
-            }
-        }
-        let step = safely(Arc::new(Json(contents)));
-        let step = queue.waiting(path.clone(), step, after);
-        queue.steps.insert(place, step);
-        for gone in gone {
-            let after = match is_named.contains(gone) {
-                true => vec![path.clone()],
-                false => Vec::new(),
-            };
-            let step = queue.waiting(gone.clone(), Step::Remove, after);
-            queue.steps.push(step);
-        }
+        queue.want_list(path, wanted);
+        drop(queue);
         self.wake();
     }
 
-    /// Removes the file at `path` once what was put at all of `after` is written.
+    /// Removes the file at `path` once what was put at all of `after` is written. If it is a list, its
+    /// texts stay.
     pub fn remove(&self, path: PathBuf, after: &[PathBuf]) {
         self.give(path, Step::Remove, after);
     }
@@ -325,8 +392,17 @@ impl StoredFiles {
         let mut queue = self.files.waiting.lock();
         // What failed is tried again.
         queue.try_all_again();
-        let step = queue.waiting(path, step, after.to_vec());
-        queue.steps.push(step);
+        let after = after.iter().map(|path| match queue.list(path) {
+            Some(list) => After::List(path.clone(), list.turn),
+            None => After::File(path.clone()),
+        });
+        let after = after.collect();
+        queue.steps.push(Waiting {
+            path,
+            step,
+            after,
+            has_failed: false,
+        });
         drop(queue);
         self.wake();
     }
@@ -336,6 +412,22 @@ impl StoredFiles {
         let queue = self.files.waiting.lock();
         let last = queue.steps.iter().rev().find(|one| one.path == path);
         let last = last.map(|last| last.step.clone());
+        if last.is_none() {
+            let mut texts = queue.lists.iter().filter_map(|list| list.text(path));
+            if let Some(text) = texts.next().cloned() {
+                drop(queue);
+                return Ok(text.text()?.into_owned());
+            }
+        }
+        let of_list = queue.list(path).filter(|list| !list.is_done());
+        let of_list = of_list.map(|list| match &list.wanted {
+            Some(wanted) => Step::Write {
+                contents: wanted.contents.clone(),
+                care: Care::Told,
+            },
+            None => Step::Remove,
+        });
+        let last = last.or(of_list);
         drop(queue);
         match last {
             Some(Step::Write { contents, .. }) => Ok(contents.text()?.into_owned()),
@@ -418,15 +510,18 @@ impl StoredFiles {
         self.files.writing.lock()
     }
 
+    /// How much is still to be done, by files.
     #[cfg(test)]
     pub fn count_waiting(&self) -> usize {
-        self.files.waiting.lock().steps.len()
+        let queue = self.files.waiting.lock();
+        let of_lists = queue.lists.iter().filter(|list| list.next().is_some());
+        queue.steps.len() + of_lists.count()
     }
 
     /// Does nothing of what waits, as where Lapce is killed.
     #[cfg(test)]
     pub fn forget(&self) {
-        self.files.waiting.lock().steps.clear();
+        *self.files.waiting.lock() = Queue::default();
     }
 
     /// Has the thread wait before it writes, or go on.
@@ -438,15 +533,65 @@ impl StoredFiles {
 }
 
 impl Files {
-    /// Does what waits longest, or says that nothing does.
-    fn do_next(&self, _writing: &MutexGuard<()>) -> Option<Result<()>> {
+    /// Does the next thing there is, or says that there is none.
+    fn do_next(&self, writing: &MutexGuard<()>) -> Option<Result<()>> {
+        let queue = self.waiting.lock();
+        let for_list = queue.lists.iter().find_map(|list| {
+            let next = (!list.has_failed).then(|| list.next()).flatten()?;
+            Some((list.path.clone(), list.turn, next))
+        });
+        // What is written is read from the queue till the file is there.
+        drop(queue);
+        match for_list {
+            Some((path, turn, what)) => Some(self.do_for_list(path, turn, what)),
+            None => self.do_next_step(writing),
+        }
+    }
+
+    fn do_for_list(&self, path: PathBuf, turn: u64, what: ForList) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        let fails = self.fails.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let fails = false;
+        let write = |path: &Path, contents: &dyn Contents| {
+            let text = contents.text()?;
+            match fails {
+                true => Err(anyhow!("No space left on device")),
+                false => write_whole(path, text.as_bytes(), Care::Told),
+            }
+        };
+        let done = match &what {
+            ForList::WriteText(path, text) => write(path, text),
+            ForList::Write(contents, _) => write(&path, &**contents),
+            ForList::RemoveText(path) => remove(path),
+            ForList::Remove => remove(&path),
+        };
+        if let Err(err) = &done {
+            tracing::error!("{}: {err:?}", path.display());
+        }
+        let is_written = matches!(what, ForList::WriteText(..) | ForList::Write(..));
+        let mut queue = self.waiting.lock();
+        if let Some(list) = queue.lists.iter_mut().find(|list| list.path == path) {
+            list.has_done(what, turn, done.is_ok());
+        }
+        queue
+            .lists
+            .retain(|list| !list.is_done() || !list.there.is_empty());
+        match is_written {
+            true => done,
+            false => Ok(()),
+        }
+    }
+
+    fn do_next_step(&self, _writing: &MutexGuard<()>) -> Option<Result<()>> {
         let mut queue = self.waiting.lock();
         let index = queue.steps.iter().position(|one| !one.has_failed)?;
         let next = queue.steps[index].clone();
-        let mut before = queue.steps[..index].iter();
-        let is_ready = !before.any(|one| next.after.contains(&one.path));
-        queue.now = Some(next.id);
-        // It is read from here till the file is there.
+        let is_ready = queue.is_ready(index);
+        if is_ready && matches!(next.step, Step::Remove) {
+            // Its texts are of whoever has them removed: one can be left as it can't be read.
+            queue.lists.retain(|list| list.path != next.path);
+        }
         drop(queue);
         let (done, care) = match &next.step {
             _ if !is_ready => {
@@ -464,35 +609,16 @@ impl Files {
                 });
                 (written, *care)
             }
-            Step::Remove => match fs::remove_file(&next.path) {
-                Err(err) if err.kind() != ErrorKind::NotFound => {
-                    (Err(err.into()), Care::None)
-                }
-                _ => (Ok(()), Care::None),
-            },
+            Step::Remove => (remove(&next.path), Care::None),
             Step::Run(run) => (run(), Care::Told),
         };
+        // Others are only put behind it meanwhile.
         let queue = &mut *self.waiting.lock();
-        queue.now = None;
-        // It can have been given up meanwhile.
-        let index = queue.steps.iter().position(|one| one.id == next.id);
         if let Err(err) = done {
             tracing::error!("{}: {err:?}", next.path.display());
-            if let Some(index) = index {
-                queue.steps[index].has_failed = true;
-            }
+            queue.steps[index].has_failed = true;
             return Some(if care == Care::Told { Err(err) } else { Ok(()) });
         }
-        match next.step {
-            Step::Write { .. } if !next.after.is_empty() && care == Care::Told => {
-                queue.listed.insert(next.path.clone(), next.after);
-            }
-            Step::Remove => drop(queue.listed.remove(&next.path)),
-            _ => {}
-        }
-        let Some(index) = index else {
-            return Some(Ok(()));
-        };
         // Those before it that failed are of no use any more.
         let is_write = !matches!(next.step, Step::Run(_));
         let mut place = 0;
@@ -502,6 +628,14 @@ impl Files {
             !is_it && (!is_write || place > index || one.path != next.path)
         });
         Some(Ok(()))
+    }
+}
+
+/// Removes the file at `path` if it is there.
+fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
     }
 }
 
@@ -738,7 +872,7 @@ mod tests {
         assert!(!old.exists());
         assert_eq!(fs::read_to_string(&new).unwrap(), "typed");
         assert_eq!(*runs.lock(), 1);
-        assert!(files.files.waiting.lock().steps.is_empty());
+        assert!(files.count_waiting() == 0);
     }
 
     #[test]
@@ -789,7 +923,8 @@ mod tests {
         wait_for(&path);
     }
 
-    /// Lists of texts put one after another, with writes that fail, and an end at any point.
+    /// Lists of texts put one after another, now and then none, with writes that fail, and an end at
+    /// any point.
     #[test]
     fn a_list_on_the_disk_has_all_of_its_texts() {
         let mut random = 7u64;
@@ -797,32 +932,30 @@ mod tests {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             (random >> 33) as usize % of
         };
-        for round in 0..40 {
+        for round in 0..60 {
             let folder = tempfile::tempdir().unwrap();
             let in_it = |name: &str| folder.path().join(name);
             let [list, old, waits] = ["list", "old", "waits"].map(in_it);
             fs::write(&old, "old").unwrap();
             let files = StoredFiles::new();
             let writing = files.hold_writing();
-            let mut last: Vec<String> = Vec::new();
-            let mut all = Vec::new();
+            let mut all: Vec<Vec<String>> = Vec::new();
             for turn in 0..12 {
                 let mut now: Vec<_> = (0..3).map(|_| any(5).to_string()).collect();
                 now.sort();
                 now.dedup();
-                let texts = now.iter().map(|name| Listed {
-                    path: in_it(name),
-                    text: (!last.contains(name)).then(|| name.as_str().into()),
-                });
-                let gone = last.iter().filter(|name| !now.contains(name));
-                let gone: Vec<_> = gone.map(|name| in_it(name)).collect();
-                files.put_list(list.clone(), now.clone(), texts.collect(), &gone);
+                if turn > 0 && any(4) == 0 {
+                    now.clear();
+                    files.end_list(list.clone());
+                } else {
+                    let texts = now.iter().map(|name| (in_it(name), name.into()));
+                    files.put_list(list.clone(), now.clone(), texts.collect());
+                }
                 if turn == 0 {
                     files.remove(old.clone(), std::slice::from_ref(&list));
                     files.put_whole(waits.clone(), 1, std::slice::from_ref(&list));
                 }
-                all.push(now.clone());
-                last = now;
+                all.push(now);
                 for _ in 0..any(6) {
                     files.fail_writes(any(3) == 0);
                     let _ = files.files.do_next(&writing);
@@ -831,12 +964,13 @@ mod tests {
                         Ok(text) => {
                             let of: Vec<String> =
                                 serde_json::from_str(&text).unwrap();
-                            assert!(all.contains(&of));
+                            assert!(!of.is_empty() && all.contains(&of));
                             for name in of {
                                 let text = fs::read_to_string(in_it(&name));
                                 assert_eq!(text.unwrap(), name, "round {round}");
                             }
                         }
+                        Err(_) if all.iter().any(Vec::is_empty) => {}
                         Err(_) => assert!(old.exists() && !waits.exists()),
                     }
                 }
@@ -844,11 +978,22 @@ mod tests {
             files.fail_writes(false);
             drop(writing);
             files.write_all().unwrap();
-            let mut names = names(folder.path());
-            names.retain(|name| *name != "list" && *name != "waits");
-            assert_eq!(names, last, "round {round}");
-            assert_eq!(files.count_waiting(), 0);
+            assert_is_there(&files, &list, all.last().unwrap());
+            assert!(!old.exists() && waits.exists());
         }
+    }
+
+    /// The list and its texts, or none of them, and nothing else that is a number.
+    #[track_caller]
+    fn assert_is_there(files: &StoredFiles, list: &Path, last: &[String]) {
+        assert_eq!(list.exists(), !last.is_empty());
+        if list.exists() {
+            assert_eq!(files.read::<Vec<String>>(list).unwrap(), last);
+        }
+        let mut names = names(list.parent().unwrap());
+        names.retain(|name| name.parse::<usize>().is_ok());
+        assert_eq!(names, last);
+        assert_eq!(files.count_waiting(), 0);
     }
 
     #[test]
@@ -856,32 +1001,97 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let list = folder.path().join("list");
         let files = StoredFiles::new();
-        let mut last: Vec<usize> = Vec::new();
-        for turn in 0..600 {
-            let now: Vec<_> = [turn / 3 % 7, 10 + turn % 5].into();
-            let in_it = |n: &usize| folder.path().join(n.to_string());
-            let texts = now.iter().map(|n| Listed {
-                path: in_it(n),
-                text: (!last.contains(n)).then(|| n.to_string().into()),
-            });
-            let gone: Vec<_> = last
-                .iter()
-                .filter(|n| !now.contains(n))
-                .map(in_it)
-                .collect();
+        for turn in 0..900usize {
+            let now = match turn % 7 {
+                3 => Vec::new(),
+                _ => vec![
+                    (10 + turn / 3 % 7).to_string(),
+                    (20 + turn % 5).to_string(),
+                ],
+            };
             files.fail_writes(turn % 4 == 0);
-            files.put_list(list.clone(), now.clone(), texts.collect(), &gone);
+            if now.is_empty() {
+                files.end_list(list.clone());
+            } else {
+                let text = |n: &String| (folder.path().join(n), n.into());
+                let texts = now.iter().map(text).collect();
+                files.put_list(list.clone(), now.clone(), texts);
+            }
             std::thread::sleep(Duration::from_micros(turn as u64 % 11 * 40));
-            last = now;
+            if turn % 50 == 49 {
+                files.fail_writes(false);
+                files.write_all().unwrap();
+                assert_is_there(&files, &list, &now);
+            }
         }
-        files.fail_writes(false);
+    }
+
+    /// Puts another list while it is written itself, which fails.
+    struct Meanwhile<F>(F);
+
+    impl<F: Fn()> Serialize for Meanwhile<F> {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            (self.0)();
+            Err(serde::ser::Error::custom("no room"))
+        }
+    }
+
+    #[test]
+    fn a_list_that_comes_after_its_end_is_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let [list, a, b] = ["list", "a", "b"].map(|name| folder.path().join(name));
+        let files = StoredFiles::new();
+        let writing = files.hold_writing();
+        files.put_list(list.clone(), 1, vec![(a, "typed".into())]);
+        files.end_list(list.clone());
+        files.put_list(list, 2, vec![(b, "typed".into())]);
+        drop(writing);
         files.write_all().unwrap();
-        assert_eq!(files.read::<Vec<usize>>(&list).unwrap(), last);
-        for n in &last {
-            let text = fs::read_to_string(folder.path().join(n.to_string()));
-            assert_eq!(text.unwrap(), n.to_string());
+        assert_eq!(names(folder.path()), ["b", "list"]);
+    }
+
+    #[test]
+    fn a_list_is_written_after_its_texts_though_one_before_it_fails() {
+        let folder = tempfile::tempdir().unwrap();
+        let list = folder.path().join("list");
+        let files = StoredFiles::new();
+        let writing = files.hold_writing();
+        let text =
+            |n: usize| (folder.path().join(n.to_string()), Rope::from("typed"));
+        let (of, two, path) = (files.clone(), text(2), list.clone());
+        let meanwhile = Meanwhile(move || {
+            of.put_list(path.clone(), 2, vec![two.clone()]);
+        });
+        files.put_list(list.clone(), meanwhile, vec![text(1)]);
+        let next = || files.files.do_next(&writing).unwrap();
+        next().unwrap();
+        assert!(next().is_err());
+        files.put_list(list.clone(), 3, vec![text(2), text(3)]);
+        while !list.exists() {
+            next().unwrap();
         }
-        assert_eq!(names(folder.path()).len(), 3);
-        assert_eq!(files.count_waiting(), 0);
+        assert!(text(2).0.exists() && text(3).0.exists());
+        drop(writing);
+        files.write_all().unwrap();
+        assert_eq!(names(folder.path()), ["2", "3", "list"]);
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_removed_goes_the_next_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let [list, one, two] =
+            ["list", "1", "2"].map(|name| folder.path().join(name));
+        let files = StoredFiles::new();
+        files.put_list(list.clone(), 1, vec![(one.clone(), "typed".into())]);
+        files.write_all().unwrap();
+        fs::remove_file(&one).unwrap();
+        fs::create_dir(&one).unwrap();
+        files.put_list(list, 2, vec![(two, "typed".into())]);
+        files.write_all().unwrap();
+        assert_eq!(names(folder.path()), ["1", "2", "list"]);
+        fs::remove_dir(&one).unwrap();
+        fs::write(&one, "typed").unwrap();
+        files.write_all().unwrap();
+        assert_eq!(names(folder.path()), ["2", "list"]);
     }
 }

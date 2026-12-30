@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     id::WindowTabId,
     stored_files::{
-        Listed, StoredFiles, UNREADABLE, is_broken, is_missing, make_private_folder,
+        StoredFiles, UNREADABLE, is_broken, is_missing, make_private_folder,
         name_aside, private,
     },
     unsaved_tabs::Unsaved,
@@ -489,10 +489,7 @@ impl KeptTexts {
         let mut now = HashSet::new();
         for (text, name) in &names {
             if now.insert(name.clone()) {
-                texts.push(Listed {
-                    path: self.file(&held.name, name),
-                    text: (!held.texts.contains(name)).then(|| text.clone()),
-                });
+                texts.push((self.file(&held.name, name), text.clone()));
             }
         }
         tab.names = names;
@@ -510,26 +507,19 @@ impl KeptTexts {
         }
         (held.message, held.written) = (message, written);
         let index = self.file(&held.name, INDEX);
-        let gone = held.texts.difference(&now);
-        let gone: Vec<_> = gone.map(|gone| self.file(&held.name, gone)).collect();
-        let mut files: Vec<_> = texts.iter().map(|text| text.path.clone()).collect();
+        let mut files = Vec::new();
         if !kept.is_empty() {
             let of_tab = Index {
                 place: place.clone(),
                 tab: tab_name,
                 kept,
             };
-            self.files.put_list(index.clone(), of_tab, texts, &gone);
+            self.files.put_list(index.clone(), of_tab, texts);
             files.push(index);
             held.is_there = true;
-        } else {
-            if held.is_there {
-                self.files.remove(index.clone(), &[]);
-                held.is_there = false;
-            }
-            for gone in gone {
-                self.files.remove(gone, std::slice::from_ref(&index));
-            }
+        } else if held.is_there {
+            self.files.end_list(index);
+            held.is_there = false;
         }
         held.texts = now;
         Ok(files)
@@ -624,13 +614,11 @@ impl KeptTexts {
         let Held {
             name,
             lock,
-            texts,
             is_there,
             ..
         } = held;
         let lock_file = self.file(&name, LOCK);
-        let mut after = vec![self.file(&name, INDEX)];
-        after.extend(texts.iter().map(|text| self.file(&name, text)));
+        let after = [self.file(&name, INDEX)];
         self.ending.lock().insert(name.clone(), lock);
         let ending = self.ending.clone();
         self.files.run(&after, move || {
