@@ -635,27 +635,31 @@ impl ReviewData {
         let text = chosen.to_send.clone();
         let review = self.clone();
         let own = self.main_split.common.workspace.kind.clone();
-        let then = move |answer| match answer {
-            Some(PasteAnswer::Written) => {
-                review.are_given(&chosen);
-                review.has_sent(to, place);
-            }
-            Some(PasteAnswer::NotWritten(in_front)) => {
-                let there = review.sending().terminal(place.tab, to.term_id);
-                let now = there.map(|of| Terminal {
-                    in_front,
-                    ..of.terminal(&place, &own)
-                });
-                match now.map(|now| now.taker().map(|_| ())) {
-                    Some(Err(why)) => review.copy_instead(&chosen, why),
-                    // Another one that could have them, or its terminal was closed.
-                    _ => review.look(chosen, place, true, way),
+        let then = move |answer| {
+            let there = review.sending().terminal(place.tab, to.term_id);
+            match (answer, there) {
+                // It can still get them.
+                (None, _) => {
+                    if review.copy(&chosen) {
+                        review.tell_of_sending(Why::NoAnswer);
+                    }
                 }
-            }
-            // It can still get them.
-            None => {
-                if review.copy(&chosen) {
-                    review.tell_of_sending(Why::NoAnswer);
+                // Closed since, and what was pasted went with it.
+                (Some(_), None) => review.look(chosen, place, true, way),
+                (Some(PasteAnswer::Written), Some(there)) => {
+                    review.are_given(&chosen);
+                    review.has_sent(to, there, place);
+                }
+                (Some(PasteAnswer::NotWritten(in_front)), Some(there)) => {
+                    let now = Terminal {
+                        in_front,
+                        ..there.terminal(&place, &own)
+                    };
+                    match now.taker().map(|_| ()) {
+                        // Another one that could have them.
+                        Ok(()) => review.look(chosen, place, true, way),
+                        Err(why) => review.copy_instead(&chosen, why),
+                    }
                 }
             }
         };
@@ -671,13 +675,10 @@ impl ReviewData {
         proxy.terminal_paste(term_id, program, text, send);
     }
 
-    /// Remembers it, and goes there if it was not closed since.
-    fn has_sent(&self, to: WentTo, place: Place) {
+    /// Remembers it, and goes there.
+    fn has_sent(&self, to: WentTo, there: Open, place: Place) {
         let sending = self.sending();
         let term_id = to.term_id;
-        let Some(there) = sending.terminal(place.tab, term_id) else {
-            return;
-        };
         if let Some(work) = self.work_key_untracked() {
             let mut all = sending.went.with_untracked(Vec::clone);
             all.retain(|of| of.work != work);

@@ -1441,6 +1441,16 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("the_comments_of_another_branch_are_asked_for", crate::send_comments::the_comments_of_another_branch_are_asked_for),
     #[cfg(unix)]
+    Test::headless_only("a_comment_that_is_changed_on_the_way_is_new_again", crate::send_comments::a_comment_that_is_changed_on_the_way_is_new_again),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_was_left_for_another_leads_back_no_more", crate::send_comments::a_terminal_that_was_left_for_another_leads_back_no_more),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_whose_window_was_left_leads_back_no_more", crate::send_comments::a_terminal_whose_window_was_left_leads_back_no_more),
+    #[cfg(unix)]
+    Test::headless_only("another_agent_in_the_chosen_terminal_is_asked_for", crate::send_comments::another_agent_in_the_chosen_terminal_is_asked_for),
+    #[cfg(unix)]
+    Test::headless_only("an_agent_that_takes_pastes_no_longer_gets_none", crate::send_comments::an_agent_that_takes_pastes_no_longer_gets_none),
+    #[cfg(unix)]
     Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
     #[cfg(unix)]
     Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),

@@ -39,6 +39,9 @@ pub const AGENT: &str = "--as-an-agent";
 /// What ends the agent, as ctrl-d does.
 const END: u8 = 4;
 
+/// What has the agent take pastes no longer.
+const NO_PASTES: u8 = 0x10;
+
 /// Writes all that comes from its terminal into `out`, byte by byte.
 pub fn agent(out: &Path) -> ! {
     // SAFETY: `modes` is filled before it is read, and 0 is the terminal.
@@ -57,9 +60,15 @@ pub fn agent(out: &Path) -> ! {
     if !out.ends_with("takes-none") {
         terminal.write_all(b"\x1b[?2004h").unwrap();
     }
-    terminal.write_all(b"it reads").unwrap();
+    // The terminal can still show what the one before has said.
+    let name = out.file_name().unwrap().to_str().unwrap();
+    write!(terminal, "it reads {name}.").unwrap();
     let mut byte = [0];
     while terminal.read_exact(&mut byte).is_ok() && byte[0] != END {
+        if byte[0] == NO_PASTES {
+            terminal.write_all(b"\x1b[?2004l").unwrap();
+            continue;
+        }
         file.write_all(&byte).unwrap();
     }
     let _ = terminal.write_all(b"\x1b[?2004l");
@@ -125,14 +134,16 @@ fn start(
     let out = folder.join(name);
     let line = format!("{} {AGENT} {}\r", agent.display(), out.display());
     type_into(lapce, tab, id, &line);
+    let reads = format!("it reads {name}.");
     lapce.wait_until_app("the agent reads", move |lapce| {
+        let reads = reads.clone();
         in_tab(lapce, tab, move |tab| {
             let terminal = tab.terminal.get_terminal(&id).unwrap();
             let raw = terminal.raw.get_untracked();
             let raw = raw.read();
             let cells = raw.term.renderable_content().display_iter;
             let text: String = cells.map(|cell| cell.cell.c).collect();
-            text.contains("it reads")
+            text.contains(&reads)
         })
     });
     lapce.settle();
@@ -694,8 +705,11 @@ pub fn a_second_send_while_one_is_on_its_way_does_nothing() {
     assert_eq!(more, 1);
 }
 
-/// A file whose reader waits until somebody writes, which holds the proxy up.
-struct Held(PathBuf);
+/// A file whose reader waits till the end of it, which holds the proxy up.
+struct Held {
+    path: PathBuf,
+    end: fs::File,
+}
 
 impl Held {
     /// The proxy of the window tab `tab`.
@@ -709,12 +723,14 @@ impl Held {
             let proxy = &tab.common.proxy;
             proxy.new_buffer(BufferId::next(), of, |_| {});
         });
-        Held(path)
+        // It opens once the proxy reads.
+        let end = fs::File::options().write(true).open(&path).unwrap();
+        Held { path, end }
     }
 
     fn let_go(self) {
-        fs::write(&self.0, "").unwrap();
-        fs::remove_file(self.0).unwrap();
+        drop(self.end);
+        fs::remove_file(self.path).unwrap();
     }
 }
 
@@ -955,14 +971,13 @@ pub fn a_proxy_that_does_not_answer_holds_up_no_other_terminal() {
     pass_held(&mut lapce, 150);
     assert_eq!(focus(&lapce, 0), Focus::Palette);
     let signs = |lapce: &Lapce| {
-        let all = in_tab(lapce, 0, |tab| {
+        in_tab(lapce, 0, |tab| {
             let index = tab.palette.index.get_untracked();
             let all = tab.palette.filtered_items.get_untracked();
             let all = all.iter().enumerate();
             all.map(|(at, of)| (of.terminal().unwrap(), of.is_out(), at == index))
                 .collect::<Vec<_>>()
-        });
-        all
+        })
     };
     assert_eq!(signs(&lapce), [(id, false, true), (other, true, false)]);
     held.let_go();
@@ -988,4 +1003,112 @@ pub fn a_proxy_that_does_not_answer_holds_up_no_other_terminal() {
     }
     held.let_go();
     one_paste(&mut lapce, &out, &before);
+}
+
+pub fn a_comment_that_is_changed_on_the_way_is_new_again() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    let held = Held::new(&lapce, 0);
+    lapce.press_key("Enter", &[]);
+    pass_held(&mut lapce, 100);
+    let comment = crate::comment_box::kept(&lapce)[0].id.clone();
+    in_tab(&lapce, 0, move |tab| {
+        let text = "Why now?".to_string();
+        let commented = tab.common.commented;
+        commented.change(&comment, |comment| comment.set_text(text));
+    });
+    held.let_go();
+    let text = one_paste(&mut lapce, &out, "");
+    assert!(text.contains("Why?"), "{text}");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Button \"Send\""), "{o}");
+}
+
+/// Sends to a split in the window tab 1, and gives it and the one beside it.
+fn send_to_a_split(lapce: &mut Lapce) -> [TermId; 2] {
+    let id = terminals(lapce, 1)[0];
+    split(lapce, 1, id);
+    let ids = terminals(lapce, 1);
+    let out = start_agent(lapce, 1, ids[0], "got");
+    lapce.focus_editor();
+    shift_p(lapce);
+    choices(lapce);
+    press(lapce, "Enter");
+    one_paste(lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 1) == IN_TERMINAL
+    });
+    lapce.settle();
+    [ids[0], ids[1]]
+}
+
+pub fn a_terminal_that_was_left_for_another_leads_back_no_more() {
+    let mut lapce = with_two_tabs();
+    let [first, other] = send_to_a_split(&mut lapce);
+    assert_eq!(active_tab(&lapce), 1);
+    for id in [other, first] {
+        in_tab(&lapce, 1, move |tab| tab.terminal.focus_terminal(id));
+        lapce.settle();
+    }
+    back(&mut lapce);
+    assert_eq!(active_tab(&lapce), 1);
+    assert_eq!(focus(&lapce, 1), Focus::Workbench);
+}
+
+pub fn a_terminal_whose_window_was_left_leads_back_no_more() {
+    let mut lapce = with_two_windows();
+    let other = lapce.windows().into_iter().max().unwrap();
+    send_to_a_split(&mut lapce);
+    for index in [1, 0, 1] {
+        bring_forward(&lapce, index);
+        lapce.settle();
+    }
+    lapce.switch_to_window(other);
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 1), Focus::Workbench);
+}
+
+pub fn another_agent_in_the_chosen_terminal_is_asked_for() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let first = start_agent(&mut lapce, 0, id, "first");
+    set_clipboard(&lapce, "as it was");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    type_into(&lapce, 0, id, "\x04");
+    let second = start_agent(&mut lapce, 0, id, "second");
+    press(&mut lapce, "Enter");
+    lapce.wait_until_app("it asks again", |lapce| focus(lapce, 0) == Focus::Palette);
+    assert_eq!(choices(&mut lapce).len(), 1);
+    assert_eq!([got(&first), got(&second)], ["", ""]);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &second, "");
+    assert_eq!(got(&first), "");
+    assert_eq!(clipboard(&lapce), "as it was");
+}
+
+pub fn an_agent_that_takes_pastes_no_longer_gets_none() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    type_into(&lapce, 0, id, "\x10");
+    lapce.wait_until_app("no pastes", move |lapce| {
+        in_tab(lapce, 0, move |tab| {
+            !tab.terminal.get_terminal(&id).unwrap().takes_pastes()
+        })
+    });
+    press(&mut lapce, "Enter");
+    let why = Why::NotSent(NotSent::NoPastes("agent".to_string()));
+    lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
+    assert_eq!(got(&out), "");
+    assert!(clipboard(&lapce).contains("Why?"));
 }
