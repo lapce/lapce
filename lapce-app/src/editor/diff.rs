@@ -1583,6 +1583,7 @@ impl DiffEditorData {
             side.kind.set(EditorViewKind::Normal);
         }
         for (side, doc) in sides.into_iter().zip(docs) {
+            side.quit_on_screen_find();
             side.cursor().set(Cursor::origin(modal));
             side.update_doc(doc);
         }
