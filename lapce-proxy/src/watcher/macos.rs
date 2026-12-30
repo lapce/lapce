@@ -77,8 +77,7 @@ impl Inner {
             if is_there || self.is_in_a_stream(path, &wanted) {
                 continue;
             }
-            // One that is looked at can be gone for a while.
-            if self.looked_at.contains(path) || !path.is_dir() {
+            if !path.is_dir() {
                 files.insert(path.to_path_buf());
                 continue;
             }
