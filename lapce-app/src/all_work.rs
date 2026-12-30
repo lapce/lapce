@@ -68,6 +68,8 @@ pub struct PullRequestOfRow {
     pub is_on_another: bool,
     /// How many commits of the branch it does not have, as far as that is known.
     pub not_pushed: Option<usize>,
+    /// Its branch here, by its short name. It has a row of its own if it has commits.
+    pub branch: Option<String>,
 }
 
 /// A piece of work, with what is known of it from each side.
@@ -180,7 +182,21 @@ impl Told {
                 is_own: of.author.is_some() && of.author == from.login,
                 is_on_another: default.is_some_and(|default| *default != of.base),
                 not_pushed,
+                branch: None,
             }
+        };
+        // Its branch can be here and without commits of its own: git does not list it then.
+        let alone = |from: &FromGithub, of: &PullRequest, id: &PullRequestId| {
+            let its = self
+                .of_branches
+                .iter()
+                .find(|of| of.number == id.number && of.repository == id.repository);
+            let mut pr = row_of(from, of, its.and_then(|of| of.not_pushed));
+            pr.branch = its.map(|of| {
+                let name = of.branch.strip_prefix("refs/heads/");
+                name.unwrap_or(&of.branch).to_string()
+            });
+            pr
         };
         let of_row = |id: &PullRequestId, not_pushed| {
             let (from, of) = all.get(id)?;
@@ -220,7 +236,8 @@ impl Told {
             .collect();
         let others = all.keys().filter(|id| !has_a_branch.contains(id));
         rows.extend(others.filter_map(|id| {
-            let pr = of_row(id, None)?;
+            let (from, of) = all.get(id)?;
+            let pr = alone(from, of, id);
             let is_wanted = pr.is_own || pr.of.asks_review || pr.of.is_reviewed;
             (is_wanted && pr.of.state == PullRequestState::Open).then(|| WorkRow {
                 id: RowId::PullRequest(id.clone()),
@@ -260,9 +277,9 @@ impl Told {
                 // One can come twice, as they are in the order of their last change.
                 let is_new = !listed.contains(&id) && had.insert(of.number);
                 is_new.then(|| WorkRow {
+                    pull_request: Some(alone(from, of, &id)),
                     id: RowId::PullRequest(id),
                     git: None,
-                    pull_request: Some(row_of(from, of, None)),
                     makes_worktree: false,
                     is_others: true,
                 })
@@ -699,7 +716,9 @@ mod tests {
         },
     };
 
-    use super::{AllWorkData, More, PullRequestOfRow, RowId, Sight, WorkRow};
+    use super::{
+        AllWorkData, More, PullRequestId, PullRequestOfRow, RowId, Sight, WorkRow,
+    };
 
     fn pull_request(number: u64, author: &str) -> PullRequest {
         PullRequest {
@@ -800,13 +819,18 @@ mod tests {
         let of = |n: i64| row(RowId::Work(work(n).id)).pull_request.unwrap();
         assert!(of(1).is_own && !of(3).is_own);
 
-        // Its branch has gone, and then the repository.
+        // Its branch has no commits of its own any more, then no branch is its, and then the
+        // repository has gone.
+        let alone = |number| {
+            let repository = told(Vec::new()).repository;
+            let row = row(RowId::PullRequest(PullRequestId { repository, number }));
+            row.pull_request.unwrap().branch
+        };
         data.receive_changes(&[], &[work(1).id], 2);
-        assert!(
-            shown(&data).contains(&"#1".to_string()),
-            "{:?}",
-            shown(&data)
-        );
+        assert_eq!(alone(1).as_deref(), Some("b1"));
+        assert_eq!(alone(7), None);
+        data.receive_from_github(&[told(all.clone())], &of_branches[1..], "gh");
+        assert_eq!(alone(1), None);
         data.receive_from_github(&[], &[], "gh");
         assert_eq!(shown(&data), ["b0", "b2", "b3", "b4"]);
         data.receive_from_github(&[told(all)], &of_branches, "gh");
@@ -934,6 +958,7 @@ mod tests {
                     is_own: true,
                     is_on_another: false,
                     not_pushed,
+                    branch: None,
                 }
             };
             let row = WorkRow {
