@@ -917,8 +917,13 @@ pub fn the_list_stays_where_it_was_scrolled_to() {
     );
     git(&lapce, &["merge", "-q", same.trim(), "-m", "merge"]);
     git(&lapce, &["branch", "-f", "main", same.trim()]);
-    let since = format!("since {}", &same[..7]);
-    lapce.wait_for("since the new commit", |o| o.contains(&since));
+    let same = same.trim().to_string();
+    lapce.wait_until_app("since the new commit", |lapce| {
+        let same = same.clone();
+        read_first_tab(lapce, move |tab| {
+            tab.review.review().unwrap().unwrap().commit == Some(same)
+        })
+    });
     lapce.settle();
     assert_eq!(names(&mut lapce), before, "after the commit moved");
 

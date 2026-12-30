@@ -652,9 +652,8 @@ impl IntoView for CommentRow {
         };
         let given = {
             let (listed, id) = (of.listed.clone(), id.clone());
-            move || listed.given(&id)
+            Memo::new(move |_| listed.given(&id))
         };
-        let described_given = given.clone();
         let number = {
             let id = id.clone();
             Memo::new(move |_| {
@@ -744,7 +743,9 @@ impl IntoView for CommentRow {
         });
         let icon = tooltip_label(config, icon, move || match sign.get_untracked() {
             Some(sign) => sign.words(),
-            None if given() == Given::Sent => "Sent. Its line is as it was",
+            None if given.get_untracked() == Given::Sent => {
+                "Sent. Its line is as it was"
+            }
             None => "Copied. Its line is as it was",
         })
         .style(|s| s.margin_left(BEFORE_SIGN).flex_shrink(0.0f32));
@@ -755,7 +756,7 @@ impl IntoView for CommentRow {
             let sign = match sign.get() {
                 Some(sign) => sign.words().to_lowercase(),
                 None => {
-                    let given = match described_given() {
+                    let given = match given.get() {
                         Given::Sent => "sent",
                         _ => "copied",
                     };

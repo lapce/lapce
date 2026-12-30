@@ -283,14 +283,10 @@ impl InText {
     }
 }
 
-type GivenOnes = Rc<HashMap<String, (Scope, Memo<Given>)>>;
-
 #[derive(Clone)]
 pub struct ListedComments {
     review: ReviewData,
     texts: RwSignal<Rc<BTreeMap<TextAt, InText>>>,
-    /// Of each comment by its id. A letter in one runs that one's alone.
-    given: RwSignal<GivenOnes>,
     listed: Memo<Vec<ListedComment>>,
 }
 
@@ -384,31 +380,9 @@ impl ListedComments {
                 })
             })
         };
-        let given: RwSignal<GivenOnes> = cx.create_rw_signal(Rc::default());
-        let commented = review.commented.comments;
-        cx.create_effect(move |_| {
-            let before = given.get_untracked();
-            let ids: Vec<_> =
-                sought.with(|all| all.iter().map(|of| of.id.clone()).collect());
-            let of = |id: String| {
-                let of = before.get(&id).copied();
-                (
-                    id.clone(),
-                    of.unwrap_or_else(|| given_of(cx, commented, id)),
-                )
-            };
-            let now: HashMap<_, _> = ids.into_iter().map(of).collect();
-            let gone = before.iter().filter(|(id, _)| !now.contains_key(*id));
-            let gone: Vec<_> = gone.map(|(_, (scope, _))| *scope).collect();
-            if !gone.is_empty() || before.len() != now.len() {
-                given.set(Rc::new(now));
-            }
-            gone.into_iter().for_each(dispose_after_update);
-        });
         Self {
             review,
             texts,
-            given,
             listed,
         }
     }
@@ -418,10 +392,18 @@ impl ListedComments {
         self.listed
     }
 
-    /// What was done with a comment, tracked.
+    /// What was done with a comment as it reads now. It tracks the text, so a view asks in a memo.
     pub fn given(&self, id: &str) -> Given {
-        let of = self.given.with(|all| all.get(id).map(|(_, of)| *of));
-        of.map_or(Given::New, |of| of.get())
+        let Some(comments) = self.review.comments() else {
+            return Given::Copied;
+        };
+        let one = comments.one(id);
+        let copied = one.copied().try_get().flatten();
+        one.text().try_with(|text| match (text, &copied) {
+            (Some(text), Some(copied)) => copied.given(text),
+            (Some(_), None) => Given::New,
+            (None, _) => Given::Copied,
+        })
     }
 
     pub fn is_new(&self, id: &str) -> bool {
@@ -601,27 +583,6 @@ impl ReviewData {
         let at = files.and_then(|files| files.get(file).copied());
         (at.unwrap_or(usize::MAX), file, line, !is_old)
     }
-}
-
-fn given_of(
-    cx: Scope,
-    comments: RwSignal<Option<WorkComments>>,
-    id: String,
-) -> (Scope, Memo<Given>) {
-    let scope = cx.create_child();
-    let given = scope.create_memo(move |_| {
-        let Some(comments) = comments.get() else {
-            return Given::Copied;
-        };
-        let one = comments.one(&id);
-        let copied = one.copied().try_get().flatten();
-        one.text().try_with(|text| match (text, &copied) {
-            (Some(text), Some(copied)) => copied.given(text),
-            (Some(_), None) => Given::New,
-            (None, _) => Given::Copied,
-        })
-    });
-    (scope, given)
 }
 
 /// The names of the files in the list, and those that they have in the base, by their places. None

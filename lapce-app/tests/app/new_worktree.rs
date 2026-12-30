@@ -93,15 +93,24 @@ fn key_down(named: NamedKey, repeat: bool) -> WindowEvent {
         NamedKey::ArrowUp => KeyCode::ArrowUp,
         _ => unimplemented!("{named:?}"),
     };
+    key(code, Key::Named(named), ElementState::Pressed, repeat)
+}
+
+pub fn key(
+    code: KeyCode,
+    logical_key: Key,
+    state: ElementState,
+    repeat: bool,
+) -> WindowEvent {
     let event = KeyEvent {
         physical_key: PhysicalKey::Code(code),
-        logical_key: Key::Named(named),
+        key_without_modifiers: logical_key.clone(),
+        logical_key,
         text: None,
         location: KeyLocation::Standard,
-        state: ElementState::Pressed,
+        state,
         repeat,
         text_with_all_modifiers: None,
-        key_without_modifiers: Key::Named(named),
     };
     WindowEvent::KeyboardInput {
         device_id: None,

@@ -756,6 +756,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "mark_file")]
     MarkFile,
 
+    #[strum(message = "Mark All as Reviewed")]
+    #[strum(serialize = "mark_all")]
+    MarkAll,
+
     #[strum(message = "Go to Next Change Not Reviewed")]
     #[strum(serialize = "next_open_change")]
     NextOpenChange,
@@ -974,6 +978,7 @@ impl LapceWorkbenchCommand {
             | MarkChange
             | MarkFunction
             | MarkFile
+            | MarkAll
             | NextOpenChange
             | UndoReview
             | ExportCurrentThemeSettings

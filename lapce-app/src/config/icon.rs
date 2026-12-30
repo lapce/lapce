@@ -55,6 +55,7 @@ impl LapceIcons {
     pub const BRANCH: &'static str = "branches.branch";
     pub const WORKTREE: &'static str = "branches.worktree";
     pub const REVIEW: &'static str = "review.icon";
+    pub const REVIEW_PART: &'static str = "review.part";
     pub const COMMENT: &'static str = "comment.icon";
     pub const COMMENT_NEW: &'static str = "comment.new";
     pub const COMMENT_EDIT: &'static str = "comment.edit";
