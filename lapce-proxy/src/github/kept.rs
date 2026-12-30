@@ -192,7 +192,7 @@ impl Kept {
                 known.put(of);
             }
         }
-        known.forget(branches);
+        known.forget(of, branches);
         let told = known.told(found, branches, &login, error);
         on_disk.last = login.clone();
         on_disk.by_login.insert(login, known);
@@ -334,9 +334,9 @@ impl Known {
         branches: &[Branch],
         young: Duration,
     ) -> Vec<(String, String)> {
-        let here = branches.iter().filter(|branch| branch.is_asked_at(of));
+        let here = branches.iter();
         let mut had = HashSet::new();
-        here.flat_map(|branch| branch.heads.iter().map(move |head| (head, branch)))
+        here.flat_map(|branch| branch.heads_at(of).map(move |head| (head, branch)))
             .filter(|(head, branch)| {
                 let default = head.strip_prefix("refs/heads/");
                 let is_default =
@@ -393,9 +393,9 @@ impl Known {
     }
 
     /// Leaves out what is of no list and was not asked for in a long time.
-    fn forget(&mut self, branches: &[Branch]) {
-        let here: HashSet<_> =
-            branches.iter().flat_map(|branch| &branch.heads).collect();
+    fn forget(&mut self, of: &GithubRepository, branches: &[Branch]) {
+        let here = branches.iter().flat_map(|branch| branch.heads_at(of));
+        let here: HashSet<_> = here.collect();
         self.heads.retain(|head, known| {
             here.contains(head) || is_younger(known.asked, STAYS)
         });
@@ -412,10 +412,8 @@ impl Known {
         login: &str,
         error: Option<GithubError>,
     ) -> FromGithub {
-        let here = branches
-            .iter()
-            .filter(|branch| branch.is_asked_at(&found.repository));
-        let heads = here.flat_map(|branch| &branch.heads);
+        let of = &found.repository;
+        let heads = branches.iter().flat_map(|branch| branch.heads_at(of));
         let numbers = heads.filter_map(|head| Some(&self.heads.get(head)?.numbers));
         let told: HashSet<_> = numbers.flatten().chain(&self.listed).collect();
         let pull_requests = self.pull_requests.iter();

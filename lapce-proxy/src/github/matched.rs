@@ -43,7 +43,7 @@ fn pull_request_of<'a>(
         found.max_by_key(|(_, of)| (of.state == PullRequestState::Open, of.updated))
     };
     if let Some(only) = &branch.of {
-        let number = branch.heads.first().and_then(|head| number_of(head));
+        let number = branch.heads.first().and_then(|head| number_of(&head.name));
         return best(&|(from, of)| {
             from.repository == *only && Some(of.number) == number
         });
@@ -121,7 +121,7 @@ mod tests {
 
     use super::matched;
     use crate::{
-        github::remotes::{SshHosts, branches},
+        github::remotes::{SshHosts, branches, repositories},
         piece_of_work::tests::Repo,
     };
 
@@ -172,7 +172,9 @@ mod tests {
     /// Each branch with its number and what is not pushed.
     fn found(repo: &Repo, told: &[FromGithub]) -> Vec<String> {
         let git = Repository::open(&repo.root).unwrap();
-        let branches = branches(&git, &mut SshHosts::default()).unwrap();
+        let mut ssh = SshHosts::default();
+        let found = repositories(&git, &mut ssh).unwrap();
+        let branches = branches(&git, &found, &mut ssh).unwrap();
         let mut found: Vec<_> = matched(&git, &branches, told)
             .into_iter()
             .map(|of| {

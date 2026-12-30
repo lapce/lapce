@@ -2,9 +2,10 @@
 //! with the output at the null device, and `gh` puts it into the questions by itself.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{ErrorKind, Read, Seek, Write},
+    path::Path,
     process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -48,11 +49,26 @@ pub(super) struct Gh {
 
 impl Default for Gh {
     fn default() -> Self {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        // A program that was started from the Finder does not have what `.zshrc` adds to PATH.
+        let others = match cfg!(target_os = "macos") {
+            true => ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].as_slice(),
+            false => &[],
+        };
         Self {
-            program: "gh".into(),
+            program: program(&path, others),
             ends_after: ENDS_AFTER,
         }
     }
+}
+
+/// The one in `path`, or else one of `others`.
+fn program(path: &OsStr, others: &[&str]) -> OsString {
+    let is_in_path =
+        std::env::split_paths(path).any(|folder| folder.join("gh").is_file());
+    let mut others = others.iter().filter(|_| !is_in_path);
+    let found = others.find(|other| Path::new(other).is_file());
+    found.unwrap_or(&"gh").into()
 }
 
 /// What a question came to.
@@ -291,9 +307,23 @@ pub(super) fn clean(words: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, fs};
 
-    use super::{Gh, version_of};
+    use super::{Gh, program, version_of};
+
+    #[test]
+    fn it_is_looked_for_elsewhere_only_if_it_is_not_in_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let place = |name: &str| folder.path().join(name).display().to_string();
+        let others = [place("none"), place("brewed")];
+        let others = others.each_ref().map(String::as_str);
+        let path = std::env::join_paths([place("no-folder"), place("")]).unwrap();
+        assert_eq!(program(&path, &others), "gh");
+        fs::write(place("brewed"), "").unwrap();
+        assert_eq!(program(&path, &others), others[1]);
+        fs::write(place("gh"), "").unwrap();
+        assert_eq!(program(&path, &others), "gh");
+    }
 
     #[test]
     fn it_starts_without_what_would_lead_it_elsewhere() {

@@ -130,7 +130,7 @@ fn matched_again(
         return Ok(());
     }
     let files = WorkspaceRepository::of(workspace)?;
-    let branches = branches(&files.repo, &mut SshHosts::default())?;
+    let branches = branches(&files.repo, &[], &mut SshHosts::default())?;
     let matched = matched(&files.repo, &branches, &told.repositories);
     told.tell(told.repositories.clone(), matched, core_rpc);
     Ok(())
@@ -162,7 +162,7 @@ fn ask(
         tell(&[], Vec::new());
         return Ok(());
     }
-    let branches = branches(repo, &mut ssh)?;
+    let branches = branches(repo, &found, &mut ssh)?;
     let mut tell = |all: &[FromGithub]| tell(all, matched(repo, &branches, all));
     let mut all = before;
     if all.is_empty() {
@@ -316,6 +316,12 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             setup
         }
 
+        /// As by a push without `-u`.
+        fn pushed(&mut self, name: &str) {
+            let to = format!("refs/remotes/origin/{name}");
+            self.repo.git(&format!("update-ref {to} refs/heads/{name}"));
+        }
+
         fn put(&self, name: &str, text: &str) {
             fs::write(self.folder.path().join(name), text).unwrap();
         }
@@ -407,6 +413,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         for name in ["none", "number", "patch-1", "make-a-worktree"] {
             setup.repo.git(&format!("checkout -q -b {name} main"));
             setup.repo.commit();
+            setup.pushed(name);
         }
         for (name, number) in [("number", 4170), ("none", 99999999)] {
             let of = format!("config branch.{name}");
@@ -547,6 +554,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         setup.young = Duration::from_secs(10);
         setup.put("slow", "");
         setup.repo.git("branch work");
+        setup.pushed("work");
         setup.answers(2, r#"{"data":{"repository":{"h0":{"nodes":[]}}}}"#);
         thread::scope(|scope| {
             let asks = [(); 2].map(|()| {
@@ -567,6 +575,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         assert_eq!(setup.questions().len(), 2);
         // Another clone has a branch that was not asked for.
         setup.repo.git("branch other");
+        setup.pushed("other");
         setup.answers(3, r#"{"data":{"repository":{"h0":{"nodes":[]}}}}"#);
         assert_eq!(setup.ask_one().error, None);
         let questions = setup.questions();
@@ -580,6 +589,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let mut setup = Setup::of_lapce();
         setup.repo.git("checkout -q -b make-a-worktree main");
         setup.repo.commit();
+        setup.pushed("make-a-worktree");
         let first = about(&[]);
         let heads: Value =
             serde_json::from_str(include_str!("github/recorded/heads.json"))
@@ -608,8 +618,10 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             let answer: Value = serde_json::from_str(&first).unwrap();
             answer.pointer(path).unwrap().clone()
         };
-        setup.repo.git("branch trunk main");
-        setup.repo.git("branch work main");
+        for name in ["trunk", "work"] {
+            setup.repo.git(&format!("branch {name} main"));
+            setup.pushed(name);
+        }
         let mut own = nodes("/data/own/nodes");
         own[0]["number"] = json!(7);
         let seen = nodes("/data/seen/nodes");
@@ -668,6 +680,74 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn the_name_of_a_branch_goes_only_to_a_host_that_has_it() {
+        let mut setup = Setup::of_lapce();
+        setup
+            .repo
+            .git("remote add lab https://gitlab.example/me/lapce");
+        setup.put("login-gitlab.example", "0");
+        setup.put("login-github.example", "0");
+        setup
+            .repo
+            .git("remote add work https://github.example/me/lapce");
+        for name in ["secret", "of-lab", "here", "both", "at-work", "own"] {
+            setup.repo.git(&format!("branch {name}"));
+        }
+        for (remote, name) in [
+            ("lab", "of-lab"),
+            ("origin", "here"),
+            ("origin", "both"),
+            ("work", "both"),
+            ("work", "at-work"),
+        ] {
+            let to = format!("refs/remotes/{remote}/{name}");
+            setup.repo.git(&format!("update-ref {to} {name}"));
+        }
+        // It was pushed under another name, and the ref of that one was pruned.
+        setup.repo.git("config branch.own.remote origin");
+        setup.repo.git("config branch.own.merge refs/heads/theirs");
+        let mut answer: Value = serde_json::from_str(&about(&[])).unwrap();
+        for n in 0..3 {
+            answer["data"]["repository"][format!("h{n}")] = json!({"nodes": []});
+        }
+        setup.put("answer", &whole(&answer.to_string()));
+        fs::remove_file(setup.folder.path().join("answer-1")).unwrap();
+        for of in setup.ask() {
+            assert_eq!(of.error, None);
+        }
+        let calls = setup.read("calls");
+        let questions = setup.questions();
+        let hosts = calls.lines().filter_map(|call| {
+            let of = call.strip_prefix("api graphql --hostname ")?;
+            of.split_whitespace().next()
+        });
+        let mut asked = Vec::new();
+        for (host, question) in hosts.zip(&questions) {
+            let text = question.to_string();
+            assert!(!text.contains("secret"), "{text}");
+            let names = question["variables"].as_object().unwrap().iter();
+            let names = names.filter(|(name, _)| name.starts_with('h'));
+            for (_, name) in names {
+                asked.push(format!("{host} {}", name.as_str().unwrap()));
+            }
+        }
+        asked.sort();
+        let all = [
+            "github.com both",
+            "github.com here",
+            "github.com theirs",
+            "github.example at-work",
+            "github.example both",
+            "gitlab.example of-lab",
+        ];
+        assert_eq!(asked, all);
+        for file in files_below(&setup.folder.path().join("kept")) {
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("secret"), "{text}");
+        }
+    }
+
+    #[test]
     fn many_branches_are_asked_for_by_hundreds() {
         let mut setup = Setup::of_lapce();
         let empty: serde_json::Map<_, _> = (0..100)
@@ -681,6 +761,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             setup
                 .repo
                 .git(&format!("update-ref refs/heads/b{n} {head}"));
+            setup.pushed(&format!("b{n}"));
         }
         // No name is a word of a command.
         for name in ["-f", "$(touch${IFS}x)", "`x`", "\"x\"", "a;x"] {
@@ -689,6 +770,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             setup
                 .repo
                 .git(&format!("update-ref refs/heads/{name} HEAD"));
+            setup.pushed(name);
         }
         assert_eq!(setup.ask_one().error, None);
         let questions = setup.questions();
