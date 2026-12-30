@@ -377,6 +377,9 @@ pub fn settings_view(
     });
 
     let ensure_visible = RwSignal::new(Rect::ZERO);
+    let settings_width = RwSignal::new(0.0_f64);
+    let is_narrow = move || settings_width.get() < 480.0;
+    let horizontal_padding = move || if is_narrow() { 12.0 } else { 50.0 };
     let settings_content_size = RwSignal::new(Size::ZERO);
     let scroll_pos = RwSignal::new(Point::ZERO);
 
@@ -517,6 +520,7 @@ pub fn settings_view(
                 .style(move |s| {
                     s.height_full()
                         .width(200.0)
+                        .apply_if(is_narrow(), |s| s.hide())
                         .border_right(1.0)
                         .border_color(config.get().color(LapceColor::LAPCE_BORDER))
                 }),
@@ -539,7 +543,7 @@ pub fn settings_view(
                                 })
                                 .request_focus(|| {})
                         })
-                        .style(|s| s.padding_horiz(50.0).padding_vert(20.0)),
+                        .style(move |s| s.padding_horiz(horizontal_padding()).padding_vert(20.0)),
                     Stack::new()
                         .children({
                             Scroll::new({
@@ -560,9 +564,9 @@ pub fn settings_view(
                                         )
                                     },
                                 )
-                                .style(|s| {
+                                .style(move |s| {
                                     s.flex_col()
-                                        .padding_horiz(50.0)
+                                        .padding_horiz(horizontal_padding())
                                         .min_width_full()
                                         .max_width(400.0)
                                 })
@@ -585,6 +589,9 @@ pub fn settings_view(
                 .style(|s| s.flex_col().size_full()),
         ))
         .style(|s| s.absolute().size_full())
+        .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
+            settings_width.set(e.new_box.width());
+        })
         .debug_name("Settings")
         .on_cleanup(move || {
             editors.remove(search_editor_id);
