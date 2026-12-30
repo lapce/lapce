@@ -795,6 +795,7 @@ impl WindowTabData {
             });
         }
         window_tab_data.review.follow_asked(cx);
+        window_tab_data.review.follow_front(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -1676,6 +1677,7 @@ impl WindowTabData {
             ReviewChooseBase => {
                 self.palette.run(PaletteKind::ReviewBase);
             }
+            ReviewToggleTree => self.review.toggle_tree(),
             ReviewNextFile => self.review_step(Step::Next),
             ReviewPreviousFile => self.review_step(Step::Previous),
             DiffSideBySide => self.show_diffs_as(|_| DiffView::SideBySide),

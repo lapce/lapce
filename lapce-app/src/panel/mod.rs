@@ -11,6 +11,7 @@ pub mod plugin_view;
 pub mod position;
 pub mod problem_view;
 pub mod references_view;
+mod review_folder;
 pub mod review_view;
 pub mod source_control_view;
 pub mod style;

@@ -152,6 +152,7 @@ impl HeadlessLapce {
         }
         self.app_data.comments.flush();
         self.app_data.marks.flush();
+        self.app_data.folds.flush();
         LapceDb::global().write_all();
     }
 }

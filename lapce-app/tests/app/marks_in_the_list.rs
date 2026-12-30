@@ -433,7 +433,7 @@ pub fn the_number_of_reviewed_files_is_never_cut() {
     }
 }
 
-/// The base, the box for all, and the files; between these the comments, if there are any.
+/// The base, the button for the tree, the box for all, and the files; between these the comments, if there are any.
 pub fn tab_goes_through_the_head_to_the_files() {
     let mut lapce = listed(&["a.txt", "b.txt"]);
     let has_keys = |lapce: &mut Lapce, node: &str| {
@@ -444,6 +444,7 @@ pub fn tab_goes_through_the_head_to_the_files() {
     let stops = [
         "ListBox \"Changed files\"",
         "CheckBox \"All files, not reviewed\"",
+        "Button \"Show as Tree\"",
         "Button \"Base\"",
     ];
     for stop in &stops[1..] {
@@ -451,7 +452,7 @@ pub fn tab_goes_through_the_head_to_the_files() {
         lapce.settle();
         has_keys(&mut lapce, stop);
     }
-    for stop in stops[..2].iter().rev() {
+    for stop in stops[..3].iter().rev() {
         lapce.press_key("Tab", &[]);
         lapce.settle();
         has_keys(&mut lapce, stop);
@@ -473,11 +474,11 @@ pub fn tab_goes_through_the_head_to_the_files() {
     };
     assert!(is_at(&lapce), "the first is open");
     for key in ["Enter", " "] {
-        for _ in 0..2 {
+        for _ in 0..3 {
             lapce.press_key("Tab", &["shift"]);
         }
         lapce.settle();
-        has_keys(&mut lapce, stops[2]);
+        has_keys(&mut lapce, stops[3]);
         press(&mut lapce, key);
         let has_picker = |lapce: &Lapce| {
             read_first_tab(lapce, |tab| {
