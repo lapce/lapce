@@ -91,7 +91,7 @@ impl CleansUp {
     ) -> Result<()> {
         self.has(of.app.clone());
         let done = self.with(workspace, at_github, core_rpc, |cleaner| {
-            let mut note = cleaner.begin(to_go)?;
+            let mut note = cleaner.begin(of, to_go)?;
             begun(note.line());
             cleaner.run(&mut note, of, to_go);
             Ok(())

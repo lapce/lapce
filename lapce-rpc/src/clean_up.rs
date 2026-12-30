@@ -215,6 +215,8 @@ pub enum Reason {
     HasDisk,
     /// The folder of the worktree is not there.
     NoFolder,
+    /// A link stands at the place of the worktree, and leads to it.
+    IsLink,
     /// A program that runs in the folder.
     Runs(String),
     /// Files that git says are not changed, as the filter of this name takes the difference out.
@@ -274,6 +276,7 @@ impl Reason {
             Self::HasDisk => "has a mounted disk in it".to_string(),
             Self::NoAccess(_) => "can't read all of it".to_string(),
             Self::Locked(_) => "has a locked file in it".to_string(),
+            Self::IsLink => "its folder is a link".to_string(),
             Self::NoFolder => "folder not found".to_string(),
             Self::Runs(program) => format!("{program} runs in it"),
             Self::Filtered { .. } => "a filter hides changes".to_string(),

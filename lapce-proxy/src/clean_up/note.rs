@@ -28,6 +28,10 @@ pub(super) struct Noted {
     /// The full name.
     pub(super) branch: String,
     pub(super) commit: String,
+    /// The last commit of its pull request, as GitHub told it.
+    pub(super) last_at_github: Option<String>,
+    /// Whether it goes although only other commits have what it changes.
+    pub(super) is_as_others: bool,
     pub(super) step: Step,
     pub(super) tree: Option<Tree>,
 }

@@ -302,6 +302,10 @@ impl<'a> Looks<'a> {
             reasons.push(Reason::NoFolder);
             return Ok(());
         }
+        // git would delete the link or the folder, and not both.
+        if known.folder.is_symlink() {
+            reasons.push(Reason::IsLink);
+        }
         let is_within = |of: &PathBuf| of != folder && of.starts_with(folder);
         let others = self.worktrees.iter().map(|other| &other.folder);
         if others.chain(&self.main).any(is_within) {

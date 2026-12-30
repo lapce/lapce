@@ -32,6 +32,7 @@ use crate::{
     dispatch::{WorkspaceRepository, git_message},
     github::Bases,
     new_worktree::{Known, outlive_lapce, real},
+    review::all_default_branches,
 };
 
 /// As long as git keeps in its logs what nothing else leads to.
@@ -122,6 +123,11 @@ fn is_there(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
+/// git writes the real path of a worktree down as it moves it, and one above it can be a link.
+fn is_same(one: &Path, other: &Path) -> bool {
+    real(one) == real(other)
+}
+
 fn short_of(branch: &str) -> &str {
     branch.strip_prefix("refs/heads/").unwrap_or(branch)
 }
@@ -161,7 +167,7 @@ impl<'a> Cleaner<'a> {
     }
 
     /// Writes down what goes, and keeps its commits. Nothing is deleted before both are done.
-    pub(super) fn begin(&self, to_go: &[ToGo]) -> Result<Note> {
+    pub(super) fn begin(&self, what: &WhatCanGo, to_go: &[ToGo]) -> Result<Note> {
         let since = self.outside.now().duration_since(UNIX_EPOCH)?;
         let last = self.notes.all().last().map_or(0, |note| note.number);
         let number = (since.as_millis() as u64).max(last + 1);
@@ -204,6 +210,13 @@ impl<'a> Cleaner<'a> {
                 },
                 branch: branch.clone(),
                 commit: commit.clone(),
+                last_at_github: what
+                    .work
+                    .iter()
+                    .find(|work| work.id == *id)
+                    .and_then(|work| work.pull_request.as_ref())
+                    .map(|of| of.head_commit.clone()),
+                is_as_others: to_go.can_go.reasons.contains(&Reason::MergedAsOthers),
                 step: Step::Waits,
                 tree: tree.transpose()?,
             })
@@ -306,7 +319,8 @@ impl<'a> Cleaner<'a> {
                 Err(err) => failed(err),
             });
         }
-        self.remove_branch(&note.pieces[n]).map_err(Why::Failed)
+        self.remove_branch(note.number, &note.pieces[n])
+            .map_err(Why::Failed)
     }
 
     /// Whether what stands against it is nothing but what a person was shown. `tree` is for one that
@@ -341,7 +355,11 @@ impl<'a> Cleaner<'a> {
             return Ok(false);
         };
         let place = tree.map(|tree| &tree.aside).or(of.worktree.as_ref());
-        if now.commit != of.commit || now.worktree.as_ref() != place {
+        let is_its = match (&now.worktree, place) {
+            (Some(now), Some(place)) => is_same(now, place),
+            (now, place) => now.is_none() && place.is_none(),
+        };
+        if now.commit != of.commit || !is_its {
             return Ok(false);
         }
         let folder = now.worktree.as_ref().filter(|folder| folder.exists());
@@ -446,7 +464,9 @@ impl<'a> Cleaner<'a> {
         };
         let is_it = |known: &Known| {
             known.own == tree.own
-                && [&tree.place, &tree.aside].contains(&&known.folder)
+                && [&tree.place, &tree.aside]
+                    .into_iter()
+                    .any(|of| is_same(of, &known.folder))
                 && is_checked_out(&known.own, &noted.branch)
         };
         Known::all(&self.common).iter().any(is_it)
@@ -470,17 +490,42 @@ impl<'a> Cleaner<'a> {
         Ok(found)
     }
 
-    /// If it cannot be, its worktree is made again.
-    fn remove_branch(&self, noted: &Noted) -> Result<(), String> {
-        self.outside.at(At::Unnames);
-        let removed = match self.is_in_use(&noted.branch) {
-            true => Err(anyhow!("It is checked out in another worktree")),
-            false => {
-                let args = ["update-ref", "--no-deref", "-d"];
-                let args = [&args[..], &[&noted.branch, &noted.commit]].concat();
-                git(&self.common, &args)
-            }
+    /// Whether the commits of the branch are where they were found to be, and kept by Lapce too. By the
+    /// history alone, so that a mistake in what is told of the branch loses none.
+    fn is_somewhere_else(&self, number: u64, noted: &Noted) -> Result<bool> {
+        let repo = Repository::open(&self.common)?;
+        let tip = Oid::from_str(&noted.commit)?;
+        let has = |last: Oid| {
+            last == tip || repo.graph_descendant_of(last, tip).unwrap_or(false)
         };
+        let kept = repo.refname_to_id(&format!("{UNDO}{number}"));
+        if !kept.is_ok_and(has) {
+            return Ok(false);
+        }
+        let at_github = noted.last_at_github.as_deref().map(Oid::from_str);
+        Ok(noted.is_as_others
+            || matches!(at_github, Some(Ok(last)) if has(last))
+            || all_default_branches(&repo)?
+                .iter()
+                .any(|(name, _, last)| *name != noted.branch && has(*last)))
+    }
+
+    fn unname(&self, number: u64, noted: &Noted) -> Result<()> {
+        if self.is_in_use(&noted.branch) {
+            bail!("It is checked out in another worktree");
+        }
+        if !self.is_somewhere_else(number, noted)? {
+            bail!("Its commits are nowhere else any more");
+        }
+        let args = ["update-ref", "--no-deref", "-d"];
+        let args = [&args[..], &[&noted.branch, &noted.commit]].concat();
+        git(&self.common, &args)
+    }
+
+    /// If it cannot be, its worktree is made again.
+    fn remove_branch(&self, number: u64, noted: &Noted) -> Result<(), String> {
+        self.outside.at(At::Unnames);
+        let removed = self.unname(number, noted);
         self.outside.at(At::HasUnnamed);
         let is_gone = self.commit_of(&noted.branch);
         let is_gone = is_gone.is_ok_and(|commit| commit.is_none());
@@ -580,7 +625,8 @@ impl<'a> Cleaner<'a> {
         self.outside.at(At::MakesAgain);
         let worktrees = Known::all(&self.common);
         let begun = worktrees.iter().find(|known| {
-            known.folder == tree.place && is_checked_out(&known.own, &noted.branch)
+            is_same(&known.folder, &tree.place)
+                && is_checked_out(&known.own, &noted.branch)
         });
         let is_whole = begun.is_some_and(|known| known.own.join("index").exists());
         if begun.is_none() {
@@ -788,7 +834,7 @@ impl Cleaner<'_> {
             }
         }
         let noted = &note.pieces[n];
-        Some(match self.remove_branch(noted) {
+        Some(match self.remove_branch(note.number, noted) {
             Ok(()) => How::Gone,
             Err(words) => How::Stays(Why::Failed(words)),
         })
@@ -988,7 +1034,12 @@ mod tests {
     };
 
     use anyhow::{Result, bail};
-    use lapce_rpc::clean_up::{AppHas, CleanedUp, DoneWork, How, Tick, ToGo, Why};
+    use lapce_rpc::{
+        clean_up::{
+            AppHas, CleanedUp, DoneWork, How, ItsPullRequest, Tick, ToGo, Why,
+        },
+        github::PullRequestState,
+    };
 
     use super::{At, Cleaner, Outside, is_being_cleaned_up};
     use crate::{
@@ -998,6 +1049,7 @@ mod tests {
             walk::walk,
         },
         github::Bases,
+        new_worktree::real,
         piece_of_work::tests::contents,
     };
 
@@ -1126,9 +1178,17 @@ mod tests {
 
         /// Those that a person could tick, as they are shown.
         fn shown(&mut self, branches: &[&str]) -> Vec<ToGo> {
+            self.shown_as(branches, |_| None)
+        }
+
+        fn shown_as(
+            &mut self,
+            branches: &[&str],
+            pull_request: impl Fn(&str) -> Option<ItsPullRequest>,
+        ) -> Vec<ToGo> {
             let done = |branch: &&str| DoneWork {
                 id: id(branch),
-                pull_request: None,
+                pull_request: pull_request(branch),
             };
             self.setup.of.work = branches.iter().map(done).collect();
             let of = &self.setup.of;
@@ -1153,7 +1213,7 @@ mod tests {
         fn delete_shown(&self, shown: &[ToGo]) -> Option<CleanedUp> {
             let deletes = || {
                 let cleaner = self.cleaner();
-                let mut note = cleaner.begin(shown).unwrap();
+                let mut note = cleaner.begin(&self.setup.of, shown).unwrap();
                 cleaner.run(&mut note, &self.setup.of, shown);
                 note.line()
             };
@@ -1193,7 +1253,11 @@ mod tests {
                 .filter(|entry| !entry.file_type().is_dir())
                 .map(|entry| {
                     let name = entry.path().strip_prefix(above).unwrap();
-                    (name.to_path_buf(), fs::read(entry.path()).unwrap())
+                    let text = match fs::read_link(entry.path()) {
+                        Ok(to) => to.display().to_string().into_bytes(),
+                        Err(_) => fs::read(entry.path()).unwrap(),
+                    };
+                    (name.to_path_buf(), text)
                 })
                 .collect()
         }
@@ -1263,7 +1327,8 @@ mod tests {
 
         let beside = test.rig.moved().unwrap();
         let left_out = beside.join("1-in");
-        assert_eq!(line.pieces[0].left_out.as_ref(), Some(&left_out));
+        let told = line.pieces[0].left_out.as_ref().unwrap();
+        assert_eq!(real(told), real(&left_out));
         assert_eq!(line.pieces[0].left_over, None);
         assert!(line.pieces[0].size > 0);
         assert_eq!(
@@ -1455,6 +1520,252 @@ mod tests {
         }
     }
 
+    /// Whatever was found out of it before.
+    #[test]
+    fn a_branch_goes_only_while_something_else_has_its_commits() {
+        fn sets_back(rig: &Rig) {
+            let repo = git2::Repository::open(&rig.root).unwrap();
+            let main = repo.revparse_single("main~2").unwrap().id();
+            repo.reference("refs/heads/main", main, true, "").unwrap();
+        }
+        fn forgets(rig: &Rig) {
+            let repo = git2::Repository::open(&rig.root).unwrap();
+            for name in repo.references_glob("refs/lapce/*").unwrap() {
+                name.unwrap().delete().unwrap();
+            }
+        }
+        for changes in [sets_back, forgets] {
+            for is_killed in [false, true] {
+                let mut test = two();
+                test.git("checkout -q --detach");
+                let (files, tip) = (test.files(), test.setup.tip("in"));
+                let shown = test.shown(&["in"]);
+                test.rig.at(At::Unnames, move |rig| {
+                    changes(rig);
+                    if is_killed {
+                        panic_any(Killed);
+                    }
+                });
+                let line = test.delete_shown(&shown);
+                assert_eq!(line.is_none(), is_killed);
+                let line = line.unwrap_or_else(|| test.start().remove(0));
+                assert!(matches!(hows(&line)[..], [How::Stays(_)]), "{line:?}");
+                assert_eq!(test.setup.tip("in"), tip);
+                assert_eq!(test.files(), files);
+            }
+        }
+    }
+
+    /// The commits of the first are at GitHub alone, and those of the second in the default branch as
+    /// others.
+    #[test]
+    fn what_came_in_as_other_commits_can_go_and_come_back() {
+        for is_killed in [false, true] {
+            let mut setup = Setup::new();
+            for name in ["squashed", "copied"] {
+                setup.branch(name);
+            }
+            setup.repo.git("cherry-pick -x copied");
+            let head_commit = setup.tip("squashed");
+            let mut test = Test::of(setup);
+            let (files, refs) = (test.files(), test.refs());
+            let mut shown = test.shown_as(&["squashed", "copied"], |name| {
+                (name == "squashed").then(|| ItsPullRequest {
+                    number: 7,
+                    state: PullRequestState::Merged,
+                    head_commit: head_commit.clone(),
+                })
+            });
+            if is_killed {
+                shown.reverse();
+                test.rig.kill_at(At::Unnames);
+            }
+            let line = test.delete_shown(&shown);
+            let line = line.unwrap_or_else(|| test.start().remove(0));
+            let gone = hows(&line).iter().filter(|how| ***how == How::Gone).count();
+            assert_eq!(gone, if is_killed { 1 } else { 2 }, "{line:?}");
+            test.undo(&line);
+            assert_eq!((test.files(), test.refs()), (files, refs));
+        }
+    }
+
+    #[test]
+    fn what_only_a_worktree_leads_to_is_kept() {
+        let mut test = two();
+        let folder = test.setup.beside("in");
+        let own = test.setup.repo.root.join(".git/worktrees/in");
+        let mut commit = |name: &str| {
+            let repo = &mut test.setup.repo;
+            repo.git_in(&folder, "checkout -q --detach");
+            repo.git_in(&folder, &format!("commit -q --allow-empty -m {name}"));
+            repo.git_in(&folder, "rev-parse HEAD")
+        };
+        let of_log = commit("log");
+        let of_name = commit("name");
+        let of_last = commit("last");
+        let repo = &mut test.setup.repo;
+        repo.git_in(&folder, &format!("update-ref refs/worktree/mine {of_name}"));
+        repo.git_in(&folder, "checkout -q in");
+        fs::write(own.join("ORIG_HEAD"), format!("{of_last}\n")).unwrap();
+        let log = fs::read_to_string(own.join("logs/HEAD")).unwrap();
+        let left = log
+            .lines()
+            .filter(|line| !line.contains(&of_name) && !line.contains(&of_last));
+        let left: String = left.map(|line| format!("{line}\n")).collect();
+        assert!(left.contains(&of_log));
+        fs::write(own.join("logs/HEAD"), left).unwrap();
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        let kept = test.commits("--all");
+        for (commit, name) in [(of_log, "log"), (of_name, "name"), (of_last, "last")]
+        {
+            assert!(kept.contains(&commit), "{name}");
+        }
+    }
+
+    /// The commit of an earlier one goes before that of this one.
+    #[test]
+    fn each_keeps_what_it_deletes_for_its_own_time() {
+        let mut test = two();
+        let folder = test.setup.beside("in");
+        let lost = test.git("rev-parse in@{1}");
+        let first = test.delete(&["in"]);
+        assert_eq!(hows(&test.undo(&first)), [&How::CameBack]);
+        for to in [&lost[..], "HEAD~1"] {
+            let reset = format!("reset -q --hard {to}");
+            test.setup.repo.git_in(&folder, &reset);
+        }
+        *test.rig.now.borrow_mut() += DAY * 20;
+        let second = test.delete(&["in"]);
+        assert_eq!(hows(&second), [&How::Gone]);
+        *test.rig.now.borrow_mut() += DAY * 15;
+        test.start();
+        assert!(!test.all_refs().contains(&first.number.to_string()));
+        assert!(test.commits("--all").contains(&lost));
+    }
+
+    #[test]
+    fn a_worktree_by_a_link_stays_and_one_below_a_link_goes() {
+        let mut setup = Setup::new();
+        fs::create_dir(setup.beside("real")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(setup.beside("real"), setup.beside("link"))
+            .unwrap();
+        #[cfg(windows)]
+        fs::create_dir(setup.beside("link")).unwrap();
+        let folder = setup.merged("in");
+        setup.repo.git("worktree move ../in ../link/in");
+        // git writes the real path down, and a person can have the other.
+        let file = setup.beside("link").join("in/.git").display().to_string();
+        let gitdir = setup.repo.root.join(".git/worktrees/in/gitdir");
+        fs::write(
+            &gitdir,
+            format!(
+                "{file}
+"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            setup.beside("link").join("in/.env"),
+            "KEY=1
+",
+        )
+        .unwrap();
+        let mut test = Test::of(setup);
+        let files = test.files();
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        assert!(!test.setup.beside("real/in").exists());
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        assert_eq!(test.files(), files);
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(test.setup.beside("real/in"), &folder)
+                .unwrap();
+            let file = folder.join(".git").display().to_string();
+            fs::write(
+                &gitdir,
+                format!(
+                    "{file}
+"
+                ),
+            )
+            .unwrap();
+            let told = test.setup.told("in", None);
+            assert_eq!(told.0, Tick::Never);
+            assert_eq!(told.1[0], "its folder is a link");
+        }
+        let _ = folder;
+    }
+
+    #[test]
+    fn a_folder_of_lapce_is_nothing_new_to_git() {
+        let mut test = two();
+        test.git("worktree move ../in ./its");
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        let beside = format!(".lapce-{}", line.number);
+        assert!(test.setup.repo.root.join(beside).exists());
+        assert_eq!(test.git("status --porcelain"), "");
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        assert_eq!(test.git("status --porcelain"), "?? its/");
+    }
+
+    #[test]
+    fn a_branch_that_comes_into_use_stays() {
+        let mut test = two();
+        let shown = test.shown(&["bare"]);
+        test.rig.at(At::Kept, |rig| {
+            rig.app.borrow_mut().shown.push(id("bare"));
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(hows(&line), [&How::Stays(Why::ChangedSince)]);
+        test.rig.app.borrow_mut().shown.clear();
+        for name in ["in", "bare"] {
+            let shown = test.shown(&[name]);
+            test.rig.at(At::Unnames, move |rig| {
+                // As git makes one, by its files alone.
+                let own = rig.root.join(".git/worktrees/other");
+                fs::create_dir_all(&own).unwrap();
+                fs::create_dir_all(rig.beside("other")).unwrap();
+                let file = rig.beside("other").join(".git");
+                fs::write(&file, format!("gitdir: {}\n", own.display())).unwrap();
+                fs::write(own.join("gitdir"), format!("{}\n", file.display()))
+                    .unwrap();
+                fs::write(own.join("commondir"), "../..\n").unwrap();
+                let head = format!("ref: refs/heads/{name}\n");
+                fs::write(own.join("HEAD"), head).unwrap();
+            });
+            let line = test.delete_shown(&shown).unwrap();
+            assert!(matches!(hows(&line)[..], [How::Stays(_)]), "{line:?}");
+            test.setup.tip(name);
+            let own = test.setup.repo.root.join(".git/worktrees/other");
+            fs::remove_dir_all(own).unwrap();
+            fs::remove_dir_all(test.setup.beside("other")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_disk_that_is_away_is_waited_for() {
+        let mut test = two();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        fs::create_dir(&disk).unwrap();
+        test.git("worktree move ../in ../disk/in");
+        let (files, refs) = (test.files(), test.refs());
+        let shown = test.shown(&["in"]);
+        test.rig.kill_at(At::TookOut);
+        assert_eq!(test.delete_shown(&shown), None);
+        fs::rename(&disk, &away).unwrap();
+        for _ in 0..2 {
+            assert!(test.start().remove(0).is_going_on());
+        }
+        fs::rename(&away, &disk).unwrap();
+        assert_eq!(hows(&test.start()[0]), [&How::Stays(Why::Ended)]);
+        assert_eq!((test.files(), test.refs()), (files, refs));
+    }
+
     #[test]
     fn a_kill_at_any_step_loses_nothing() {
         for step in EACH {
@@ -1530,7 +1841,8 @@ mod tests {
                 fs::remove_file(folder.join(name)).unwrap();
             }
         };
-        let all: [(&str, At, Vec<fn(&Rig)>, How); 5] = [
+        type Broken = (&'static str, At, Vec<fn(&Rig)>, How);
+        let all: [Broken; 5] = [
             ("move", At::Moves, vec![moves], How::Stays(Why::Ended)),
             (
                 "move and prune",
@@ -1678,8 +1990,11 @@ mod tests {
         else {
             panic!("{undone:?}");
         };
-        let words = format!("Something else is at {} now", folder.display());
-        assert_eq!(*of_in, words);
+        let is_it = |words: &str| {
+            let place = words.strip_prefix("Something else is at ")?;
+            Some(real(Path::new(place.strip_suffix(" now")?)))
+        };
+        assert_eq!(is_it(of_in), Some(real(&folder)), "{of_in}");
         assert_eq!(of_bare, "There is another branch bare now");
         assert_eq!(test.setup.tip("bare"), theirs);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
@@ -1743,8 +2058,10 @@ mod tests {
             assert_eq!(moved.is_some(), step == At::Removes, "it cannot go back");
             fs::remove_file(test.rig.root.join(".git/worktrees/in/locked")).unwrap();
             if let Some(moved) = moved {
+                let (_, place) = words.split_once("Its worktree is at ").unwrap();
+                let place = place.strip_suffix(" now").unwrap();
+                assert_eq!(real(Path::new(place)), real(&moved));
                 let moved = moved.display().to_string();
-                assert!(words.contains(&moved), "{words}");
                 test.git(&format!("worktree move {moved} ../in"));
                 fs::remove_dir_all(test.rig.moved().unwrap()).unwrap();
                 fs::write(test.setup.beside("in/.env"), "KEY=1\n").unwrap();
@@ -1777,19 +2094,19 @@ mod tests {
         let (files, refs) = (test.files(), test.refs());
         let mut shown = test.shown(&["in"]);
         shown[0].can_go.commit = "0123456789012345678901234567890123456789".into();
-        assert!(test.cleaner().begin(&shown).is_err());
+        assert!(test.cleaner().begin(&test.setup.of, &shown).is_err());
         assert_eq!(test.start(), [], "no note stays");
         let shown = test.shown(&["in"]);
         let cleaner = test.cleaner();
         fs::remove_dir_all(test.rig.data()).unwrap();
         fs::write(test.rig.data(), "a file").unwrap();
-        assert!(cleaner.begin(&shown).is_err());
+        assert!(cleaner.begin(&test.setup.of, &shown).is_err());
         drop(cleaner);
         fs::remove_file(test.rig.data()).unwrap();
         // Or none later, as on a full disk.
         let line = {
             let cleaner = test.cleaner();
-            let mut note = cleaner.begin(&shown).unwrap();
+            let mut note = cleaner.begin(&test.setup.of, &shown).unwrap();
             let data = test.rig.data();
             fs::remove_dir_all(&data).unwrap();
             fs::write(&data, "a file").unwrap();
@@ -1814,7 +2131,7 @@ mod tests {
         let other = Cleaner::new(root, &data, Bases::default(), &test.rig);
         assert!(other.unwrap().is_none());
         assert!(!is_it(&folder));
-        let mut note = cleaner.begin(&shown).unwrap();
+        let mut note = cleaner.begin(&test.setup.of, &shown).unwrap();
         assert!(is_it(&folder) && is_it(&folder.join("a")) && !is_it(&main));
         let is_moved = Rc::new(RefCell::new(false));
         let told = is_moved.clone();
