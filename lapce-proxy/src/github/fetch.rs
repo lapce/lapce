@@ -259,10 +259,12 @@ mod tests {
     use lapce_rpc::github::{
         Checks, GithubRepository, PullRequest, PullRequestState,
     };
+    use lapce_rpc::source_control::{NewWorktree, WorktreeOf};
 
     use super::{branch_for, fetch_by};
     use crate::{
-        dispatch::git_without_upkeep, github::gh::Gh, piece_of_work::tests::Repo,
+        dispatch::git_without_upkeep, github::gh::Gh, new_worktree,
+        piece_of_work::tests::Repo,
     };
 
     fn lapce() -> GithubRepository {
@@ -493,6 +495,9 @@ mod tests {
         let mut setup = Setup::new(&[ORIGIN]);
         let git = setup.at_files();
         let theirs = pull_request(7, "patch-1");
+        let tag = format!("update-ref refs/tags/of-7 {}", setup.head);
+        let github = setup.beside.path().join("lapce/lapce.git");
+        setup.repo.git_in(&github, &tag);
         assert_eq!(setup.fetch(&git, &theirs).as_deref(), Ok("patch-1"));
         assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
         assert_eq!(setup.follows("patch-1"), ["origin", "refs/pull/7/head"]);
@@ -516,6 +521,13 @@ mod tests {
         assert_eq!(setup.repo.git("rev-parse own"), own);
         assert_eq!(setup.follows("own"), ["origin", "refs/heads/own"]);
         assert_eq!(setup.repo.git("rev-parse own@{upstream}"), own);
+
+        // Git would take this for two names.
+        let mut odd = pull_request(7, "own:refs/heads/main");
+        odd.head_repository = Some("lapce/lapce".to_string());
+        assert_eq!(setup.fetch(&git, &odd).as_deref(), Ok("pull-7"));
+        assert_eq!(setup.follows("pull-7"), ["origin", "refs/pull/7/head"]);
+        assert_eq!(setup.repo.git("tag"), "");
 
         // Of a clone of one's own, whose pull request is at one that is no remote here.
         let mut setup = Setup::new(&[("mine", "https://github.com/me/lapce")]);
@@ -594,10 +606,15 @@ mod tests {
     fn the_login_of_gh_is_the_second_way_and_no_other_helper_is_told_it() {
         let mut setup = Setup::new(&[ORIGIN]);
         let address = serve(setup.beside.path().to_path_buf());
+        setup.program("window", "touch \"$(dirname \"$0\")/opened\"\n");
+        let window = setup.beside.path().join("window");
+        let window = format!("config core.askPass {}", window.display());
+        setup.repo.git(&window);
         let git = setup.git(&address);
         let pr = pull_request(7, "patch-1");
         let (words, host) = setup.fetch(&git, &pr).unwrap_err();
         assert!(words.starts_with("fatal: "), "{words}");
+        assert!(!setup.beside.path().join("opened").exists(), "no question");
         assert_eq!(host.as_deref(), Some("github.com"));
         assert_eq!(setup.read("asked"), "", "nobody is signed in");
         let told = setup.read("told");
@@ -625,6 +642,35 @@ mod tests {
         let (words, host) = setup.fetch(&git, &none).unwrap_err();
         assert!(words.contains("refs/pull/9/head"), "{words}");
         assert_eq!(host, None, "somebody is signed in");
+    }
+
+    #[test]
+    fn no_branch_stays_where_git_makes_no_worktree() {
+        let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
+        let github = setup.beside.path().join("lapce/lapce.git");
+        let ssh = format!("git-upload-pack '{}' #", github.display());
+        for (name, value) in [("ssh.variant", "simple"), ("core.sshCommand", &ssh)] {
+            let opened = Repository::open(&setup.repo.root).unwrap();
+            opened.config().unwrap().set_str(name, value).unwrap();
+        }
+        let taken = setup.beside.path().join("taken");
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("a"), "").unwrap();
+        let of =
+            WorktreeOf::PullRequest(lapce(), Box::new(pull_request(7, "patch-1")));
+        let mut new = NewWorktree {
+            branch: "refs/heads/patch-1".to_string(),
+            folder: taken,
+            shown: String::new(),
+            within: setup.beside.path().to_path_buf(),
+        };
+        let root = setup.repo.root.clone();
+        let words = new_worktree::make(&root, &of, &new).unwrap_err().words;
+        assert!(words.contains("already exists"), "{words}");
+        assert_eq!(setup.repo.git("branch --list patch-1"), "");
+        new.folder = setup.beside.path().join("free");
+        assert!(new_worktree::make(&root, &of, &new).is_ok());
+        assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
     }
 
     #[test]
