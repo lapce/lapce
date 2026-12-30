@@ -1215,6 +1215,13 @@ pub fn a_shell_where_the_agent_was_has_another_agent_asked_for() {
 fn answer_late(meanwhile: impl FnOnce(&mut Lapce)) -> (Lapce, PathBuf) {
     let mut lapce = with_a_comment();
     new_tab(&mut lapce);
+    answer_late_in(lapce, meanwhile)
+}
+
+fn answer_late_in(
+    mut lapce: Lapce,
+    meanwhile: impl FnOnce(&mut Lapce),
+) -> (Lapce, PathBuf) {
     let id = terminals(&lapce, 1)[0];
     let out = start_agent(&mut lapce, 1, id, "got");
     shift_p(&mut lapce);
@@ -1313,6 +1320,54 @@ pub fn a_late_answer_takes_no_keys_from_another_file() {
     assert_eq!(active_tab(&lapce), 0);
     assert_eq!(focus(&lapce, 0), Focus::Workbench);
     assert_eq!(messages(&lapce, 0), [SENT]);
+}
+
+/// Nothing moves, and a message says where they are.
+#[track_caller]
+fn assert_stays(lapce: &Lapce, at: Focus) {
+    assert_eq!(active_tab(lapce), 0);
+    assert_eq!(focus(lapce, 0), at);
+    assert_eq!(messages(lapce, 0), [SENT]);
+}
+
+pub fn a_late_answer_takes_no_keys_from_another_terminal() {
+    let (lapce, _) = answer_late(|lapce| {
+        in_tab(lapce, 0, |tab| tab.show_panel(PanelKind::Terminal));
+    });
+    assert_stays(&lapce, IN_TERMINAL);
+}
+
+pub fn a_late_answer_takes_no_keys_from_a_dialog() {
+    let (lapce, _) = answer_late(|lapce| {
+        in_tab(lapce, 0, |tab| tab.alert_data.active.set(true));
+    });
+    assert_stays(&lapce, Focus::Workbench);
+}
+
+pub fn a_late_answer_takes_no_keys_from_the_find_bar() {
+    let (lapce, _) = answer_late(|lapce| {
+        in_tab(lapce, 0, |tab| {
+            tab.common.find.visual.set(true);
+            let editor = tab.main_split.key_editor().unwrap();
+            editor.find_focus.set(true);
+        });
+    });
+    assert_stays(&lapce, Focus::Workbench);
+}
+
+/// The window that the person comes back to does not show the terminal.
+pub fn a_late_answer_in_a_window_behind_is_told_in_the_one_in_front() {
+    let (lapce, _) = answer_late_in(with_two_windows(), |lapce| {
+        for tab in [0, 1] {
+            in_tab(lapce, tab, |tab| {
+                tab.common.window_common.is_in_front.set(false)
+            });
+        }
+    });
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert_eq!(messages(&lapce, 0), [SENT]);
+    assert_eq!(focus(&lapce, 1), IN_TERMINAL);
+    assert_eq!(messages(&lapce, 1), [""; 0]);
 }
 
 pub fn a_late_answer_takes_no_keys_from_another_window_tab() {

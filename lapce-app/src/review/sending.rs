@@ -724,15 +724,19 @@ impl ReviewData {
             all.push(WorkWent { work, to });
             sending.went.patch(all);
         }
-        if let Some(tab) = sending.tab_in_front()
-            && !place.is_still_at(&tab)
-        {
+        let tell = |tab: &WindowTabData| {
             let comments = if count == 1 { "comment" } else { "comments" };
             let message = ShowMessageParams {
                 typ: MessageType::INFO,
                 message: format!("Sent {count} {comments} to {name}."),
             };
-            return tab.show_message("Review Comments", &message);
+            tab.show_message("Review Comments", &message);
+        };
+        let in_front = sending.tab_in_front();
+        if let Some(tab) = &in_front
+            && !place.is_still_at(tab)
+        {
+            return tell(tab);
         }
         there.data.go_to_input();
         there.tab.show_panel(PanelKind::Terminal);
@@ -742,6 +746,10 @@ impl ReviewData {
             sending.bring_forward(there.window, there.index);
         } else {
             sending.show_tab(there.window, there.index);
+            let is_seen = sending.in_front.get_untracked() == there.window;
+            if let Some(tab) = in_front.filter(|_| !is_seen) {
+                tell(&tab);
+            }
         }
         *sending.way_back.borrow_mut() = Some(WayBack {
             from: (there.tab.window_tab_id, term_id),

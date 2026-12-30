@@ -1465,6 +1465,14 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_late_answer_takes_no_keys_from_another_file", crate::send_comments::a_late_answer_takes_no_keys_from_another_file),
     #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_another_terminal", crate::send_comments::a_late_answer_takes_no_keys_from_another_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_a_dialog", crate::send_comments::a_late_answer_takes_no_keys_from_a_dialog),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_the_find_bar", crate::send_comments::a_late_answer_takes_no_keys_from_the_find_bar),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_in_a_window_behind_is_told_in_the_one_in_front", crate::send_comments::a_late_answer_in_a_window_behind_is_told_in_the_one_in_front),
+    #[cfg(unix)]
     Test::headless_only("a_late_answer_takes_no_keys_from_another_window_tab", crate::send_comments::a_late_answer_takes_no_keys_from_another_window_tab),
     #[cfg(unix)]
     Test::headless_only("the_words_are_of_the_terminal_that_the_last_went_to", crate::send_comments::the_words_are_of_the_terminal_that_the_last_went_to),
