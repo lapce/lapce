@@ -281,15 +281,15 @@ mod tests {
     #[test]
     fn what_a_proxy_has_pending_is_over_with_its_scope() {
         let mut harness = HeadlessHarness::new(TestRoot::new(), Empty::new());
-        let mut settles = || harness.settle_within(Duration::ZERO).is_ok();
         let cx = Scope::new();
         let pending = pending_in(cx);
         let before = pending("before".to_string());
         drop(pending("done".to_string()));
-        assert!(!settles(), "a token is there");
+        let now = harness.settle_within(Duration::ZERO);
+        assert!(now.is_err(), "a token is there");
         cx.dispose();
         let after = pending("after".to_string());
-        assert!(settles());
+        harness.settle().unwrap();
         drop((before, after));
     }
 

@@ -494,7 +494,9 @@ impl IntoView for WorkList {
                         .on_open(move || {
                             it.wanted.set(Some(Item::Work(of_open.clone())));
                             // It can go to a tab that has something else here.
-                            it.tab.common.window_common.done_click.is_done();
+                            let window = &it.tab.common.window_common;
+                            let view = window.app_view_id.get_untracked();
+                            window.done_click.is_done(view);
                             it.open(&of_open, false);
                         })
                         .on_menu(move || {
@@ -694,6 +696,8 @@ impl Place {
 enum CheckState {
     Passed,
     Failed,
+    /// None has failed, and still not all can pass.
+    Cancelled,
     Running,
 }
 
@@ -702,6 +706,7 @@ impl CheckState {
     fn of(checks: &Checks) -> Option<Self> {
         match checks {
             Checks { failed: 1.., .. } => Some(Self::Failed),
+            Checks { cancelled: 1.., .. } => Some(Self::Cancelled),
             Checks { running: 1.., .. } => Some(Self::Running),
             Checks { passed: 1.., .. } => Some(Self::Passed),
             _ => None,
@@ -712,6 +717,7 @@ impl CheckState {
         match self {
             Self::Passed => "Checks passed",
             Self::Failed => "Checks failed",
+            Self::Cancelled => "Checks not passed",
             Self::Running => "Checks running",
         }
     }
@@ -722,7 +728,9 @@ impl CheckState {
             Self::Passed => {
                 (LapceIcons::CHECKS_PASSED, LapceColor::SOURCE_CONTROL_ADDED)
             }
-            Self::Failed => (LapceIcons::CHECKS_FAILED, LapceColor::LAPCE_ERROR),
+            Self::Failed | Self::Cancelled => {
+                (LapceIcons::CHECKS_FAILED, LapceColor::LAPCE_ERROR)
+            }
             Self::Running => {
                 (LapceIcons::CHECKS_RUNNING, LapceColor::PANEL_FOREGROUND)
             }
@@ -737,6 +745,8 @@ struct PrWords {
     state: PullRequestState,
     is_draft: bool,
     checks: Option<CheckState>,
+    /// How many of them were cancelled and did not run again.
+    cancelled: usize,
     /// How many commits of the branch the checks do not cover.
     not_pushed: usize,
 }
@@ -749,6 +759,7 @@ impl PrWords {
             state: pr.of.state,
             is_draft: pr.of.is_draft && is_open,
             checks: CheckState::of(&pr.of.checks).filter(|_| is_open),
+            cancelled: pr.of.checks.cancelled,
             not_pushed: pr.not_pushed.unwrap_or(0),
         }
     }
@@ -772,11 +783,14 @@ impl PrWords {
         }
     }
 
-    /// "Checks passed, 1 commit not pushed".
+    /// "Checks failed, 1 cancelled, 1 commit not pushed".
     fn of_checks(&self) -> Option<String> {
-        let words = self.checks?.words();
+        let mut words = self.checks?.words().to_string();
+        if self.cancelled > 0 {
+            words = format!("{words}, {} cancelled", self.cancelled);
+        }
         Some(match self.not_pushed {
-            0 => words.to_string(),
+            0 => words,
             1 => format!("{words}, 1 commit not pushed"),
             count => format!("{words}, {count} commits not pushed"),
         })
@@ -1352,6 +1366,7 @@ mod tests {
     };
     use crate::{
         all_work::{PullRequestOfRow, RowId, WorkRow},
+        config::icon::LapceIcons,
         panel::review_view::{Kind, Said},
     };
 
@@ -1614,22 +1629,34 @@ mod tests {
 
     #[test]
     fn the_checks_have_failed_as_soon_as_one_has() {
-        let of = |failed, running, passed, state| {
+        let of = |[failed, cancelled, running, passed]: [usize; 4], state| {
             let mut pr = pull_request();
+            pr.not_pushed = None;
             pr.of.checks = Checks {
                 failed,
+                cancelled,
                 running,
                 passed,
             };
             pr.of.state = state;
-            PrWords::of(&pr).checks
+            let words = PrWords::of(&pr);
+            let icon = words.checks.map(|checks| checks.sign().0);
+            Some((icon?, words.of_checks()?))
         };
         let open = PullRequestState::Open;
-        assert_eq!(of(0, 0, 0, open), None);
-        assert_eq!(of(0, 0, 5, open), Some(CheckState::Passed));
-        assert_eq!(of(0, 1, 5, open), Some(CheckState::Running));
-        assert_eq!(of(1, 1, 5, open), Some(CheckState::Failed));
-        assert_eq!(of(1, 0, 0, PullRequestState::Closed), None);
+        let said = |icon, words: &str| Some((icon, words.to_string()));
+        let failed = LapceIcons::CHECKS_FAILED;
+        assert_eq!(of([0, 0, 0, 0], open), None);
+        let passed = said(LapceIcons::CHECKS_PASSED, "Checks passed");
+        assert_eq!(of([0, 0, 0, 5], open), passed);
+        let running = said(LapceIcons::CHECKS_RUNNING, "Checks running");
+        assert_eq!(of([0, 0, 1, 5], open), running);
+        assert_eq!(of([1, 0, 1, 5], open), said(failed, "Checks failed"));
+        let not_passed = said(failed, "Checks not passed, 1 cancelled");
+        assert_eq!(of([0, 1, 1, 5], open), not_passed);
+        let both = said(failed, "Checks failed, 2 cancelled");
+        assert_eq!(of([1, 2, 0, 5], open), both);
+        assert_eq!(of([1, 0, 0, 0], PullRequestState::Closed), None);
     }
 
     #[test]
