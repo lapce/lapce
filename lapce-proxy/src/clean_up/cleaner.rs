@@ -644,15 +644,30 @@ impl<'a> Cleaner<'a> {
         }
     }
 
-    /// Whether the disk that it was on is not there now. A person can have deleted the folder
-    /// instead: that is so only if the disk is there without it.
+    /// Whether the disk that it was on is not there now. The folder where that is mounted can be
+    /// there without it, and a person can have deleted the folder while the disk is there.
     fn is_away(&self, tree: &Tree) -> bool {
-        let is_deleted = |above: &Above| {
-            let folder = above.folder.symlink_metadata();
-            folder.is_err_and(|err| err.kind() == ErrorKind::NotFound)
-                && self.outside.is_mounted(&above.disk)
+        let Some(above) = &tree.above else {
+            return !has_folder(tree);
         };
-        !has_folder(tree) && !tree.above.as_ref().is_some_and(is_deleted)
+        if !self.outside.is_mounted(&above.disk) {
+            return !is_there(tree.beside());
+        }
+        let folder = above.folder.symlink_metadata();
+        let is_deleted = folder.is_err_and(|err| err.kind() == ErrorKind::NotFound);
+        !has_folder(tree) && !is_deleted
+    }
+
+    /// git would make the folders above it, and on another disk.
+    fn has_its_folder(&self, tree: &Tree) -> Result<()> {
+        if !has_folder(tree) {
+            let above = tree.place.parent().unwrap_or(&tree.place);
+            bail!("{} is not there now", above.display());
+        }
+        if self.is_away(tree) {
+            bail!(on_no_disk(tree));
+        }
+        Ok(())
     }
 
     /// The worktree of git that has this mark for `tree`.
@@ -807,7 +822,7 @@ impl<'a> Cleaner<'a> {
 
     /// It goes by what is there, so that it can go on with one that was begun.
     fn move_back(&self, noted: &Noted, tree: &Tree) -> Result<()> {
-        has_its_folder(tree)?;
+        self.has_its_folder(tree)?;
         let known = self.marked(MOVES, tree);
         if !is_there(&tree.aside) {
             is_not_elsewhere(known.as_ref(), tree)?;
@@ -929,7 +944,7 @@ impl<'a> Cleaner<'a> {
     /// Makes the worktree from its branch, with what git had left out. It goes on with one that was
     /// begun, and no file that is there is written over.
     fn make_worktree(&self, noted: &Noted, tree: &Tree) -> Result<()> {
-        has_its_folder(tree)?;
+        self.has_its_folder(tree)?;
         self.outside.at(At::MakesAgain);
         // One that was added, and not marked yet.
         let its = |known: &Known| {
@@ -1083,9 +1098,7 @@ impl Cleaner<'_> {
             noted.step != Step::Ended || is_away && noted.waits
         };
         if let Some(noted) = note.pieces.iter().find(waits) {
-            let place = noted.tree.as_ref().map(|tree| tree.place.display());
-            let place = place.map(|place| place.to_string()).unwrap_or_default();
-            bail!("{place} is on a disk that is not there now");
+            bail!(noted.tree.as_ref().map(on_no_disk).unwrap_or_default());
         }
         for noted in &mut note.pieces {
             let Some(tree) = &noted.tree else {
@@ -1400,13 +1413,11 @@ fn set_up(own: &Path, tree: &Tree) -> Result<()> {
     Ok(())
 }
 
-/// git would make the folders above it.
-fn has_its_folder(tree: &Tree) -> Result<()> {
-    if !has_folder(tree) {
-        let above = tree.place.parent().unwrap_or(&tree.place);
-        bail!("{} is not there now", above.display());
-    }
-    Ok(())
+fn on_no_disk(tree: &Tree) -> String {
+    format!(
+        "{} is on a disk that is not there now",
+        tree.place.display()
+    )
 }
 
 /// Whether git looks for it where Lapce has moved it to.
@@ -1550,7 +1561,7 @@ pub(crate) fn is_being_cleaned_up(data: &Path, folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::{BTreeMap, HashSet},
         fs,
         panic::{AssertUnwindSafe, catch_unwind, panic_any},
@@ -1625,6 +1636,7 @@ mod tests {
         told: RefCell<Vec<CleanedUp>>,
         /// Where a disk is mounted while that is there. None is known of all else.
         disk: Option<PathBuf>,
+        is_off: Cell<bool>,
     }
 
     impl Outside for Rig {
@@ -1660,7 +1672,8 @@ mod tests {
         }
 
         fn is_mounted(&self, disk: &Path) -> bool {
-            self.disk.as_deref() == Some(disk) && disk.exists()
+            let is_it = self.disk.as_deref() == Some(disk) && disk.exists();
+            is_it && !self.is_off.get()
         }
 
         fn at(&self, at: At) {
@@ -1690,6 +1703,7 @@ mod tests {
                 has_trash: RefCell::new(true),
                 told: RefCell::new(Vec::new()),
                 disk: None,
+                is_off: Cell::new(false),
             }
         }
 
@@ -3258,6 +3272,52 @@ mod tests {
                 assert_eq!(test.start(), []);
                 assert!(test.rig.beside("trash/1-in/.env").exists());
             }
+        }
+    }
+
+    /// As one that is mounted by the system at a folder which is always there.
+    #[test]
+    fn a_disk_that_leaves_an_empty_folder_is_away() {
+        for step in [None, Some(At::TookOut)] {
+            let mut test = two();
+            let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+            fs::create_dir(&disk).unwrap();
+            test.git("worktree move ../in ../disk/in");
+            test.rig.disk = Some(real(&disk));
+            let (mut files, refs) = (test.files(), test.refs());
+            let shown = test.shown(&["in"]);
+            if let Some(step) = step {
+                test.rig.kill_at(step);
+            }
+            let line = test.delete_shown(&shown);
+            fs::rename(&disk, &away).unwrap();
+            fs::create_dir(&disk).unwrap();
+            test.rig.is_off.set(true);
+            *test.rig.now.borrow_mut() += DAY * 31;
+            let told = test.start().remove(0);
+            assert_eq!(told.is_going_on(), step.is_some(), "{told:?}");
+            if let Some(line) = &line {
+                assert_eq!(told.pieces[0].left_out, line.pieces[0].left_out);
+                let undone = test.undo(line);
+                let words = cannot_come_back(&undone, 0);
+                assert!(
+                    words.ends_with("on a disk that is not there now"),
+                    "{words}"
+                );
+                assert_eq!(undone.pieces[0].left_out, line.pieces[0].left_out);
+            }
+            assert!(test.cleaner().close(told.number).is_err());
+            assert_eq!(fs::read_dir(&disk).unwrap().count(), 0);
+            fs::remove_dir(&disk).unwrap();
+            fs::rename(&away, &disk).unwrap();
+            test.rig.is_off.set(false);
+            if let Some(line) = &line {
+                assert_eq!(hows(&test.undo(line)), [&How::CameBack]);
+                files.retain(|name, _| !name.starts_with("disk/in/target"));
+            } else {
+                test.start();
+            }
+            assert_eq!((test.files(), test.refs()), (files, refs));
         }
     }
 
