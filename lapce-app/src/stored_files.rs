@@ -536,6 +536,12 @@ impl Files {
     /// Does the next thing there is, or says that there is none.
     fn do_next(&self, writing: &MutexGuard<()>) -> Option<Result<()>> {
         let queue = self.waiting.lock();
+        // Lists can be put again and again, and what waited for one would wait for them all.
+        let first = queue.steps.iter().position(|one| !one.has_failed);
+        if first.is_some_and(|first| queue.is_ready(first)) {
+            drop(queue);
+            return self.do_next_step(writing);
+        }
         let for_list = queue.lists.iter().find_map(|list| {
             let next = (!list.has_failed).then(|| list.next()).flatten()?;
             Some((list.path.clone(), list.turn, next))
@@ -1091,6 +1097,34 @@ mod tests {
         assert_eq!(names(folder.path()), ["1", "2", "list"]);
         fs::remove_dir(&one).unwrap();
         fs::write(&one, "typed").unwrap();
+        files.write_all().unwrap();
+        assert_eq!(names(folder.path()), ["2", "list"]);
+    }
+
+    /// Else a list that was taken over stays for as long as somebody types.
+    #[test]
+    fn what_waited_for_a_list_is_done_before_the_next_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let in_it = |name: &str| folder.path().join(name);
+        let [list, taken] = ["list", "taken"].map(in_it);
+        fs::write(&taken, "").unwrap();
+        let files = StoredFiles::new();
+        let writing = files.hold_writing();
+        let put = |name: &str| {
+            let texts = vec![(in_it(name), "typed".into())];
+            files.put_list(list.clone(), 1, texts);
+        };
+        put("1");
+        files.remove(taken.clone(), std::slice::from_ref(&list));
+        let next = || files.files.do_next(&writing).unwrap().unwrap();
+        while !list.exists() {
+            next();
+            assert!(taken.exists());
+        }
+        put("2");
+        next();
+        assert!(!taken.exists());
+        drop(writing);
         files.write_all().unwrap();
         assert_eq!(names(folder.path()), ["2", "list"]);
     }
