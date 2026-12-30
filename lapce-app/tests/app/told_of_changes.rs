@@ -61,10 +61,18 @@ pub fn open_files_are_read_again_as_others_open() {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    lapce.wait_until_app("all are read again", |lapce| {
-        let is_read = |path: &PathBuf| {
-            text_of(lapce, path.clone()).as_deref() == Some("after\n")
-        };
-        files.iter().all(is_read)
-    });
+    let unread = |lapce: &Lapce| {
+        let texts = files
+            .iter()
+            .map(|path| (path, text_of(lapce, path.clone())));
+        let unread = texts.filter(|(_, text)| text.as_deref() != Some("after\n"));
+        unread
+            .map(|unread| format!("{unread:?}"))
+            .collect::<Vec<_>>()
+    };
+    lapce.wait_until_app_or_tell(
+        "all are read again",
+        |lapce| unread(lapce).is_empty(),
+        |lapce| unread(lapce).join("\n"),
+    );
 }
