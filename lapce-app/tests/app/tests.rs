@@ -1383,6 +1383,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_icons_of_the_panels_stand_closer_where_there_is_no_room", branches_panel::the_icons_of_the_panels_stand_closer_where_there_is_no_room),
     Test::headless_only("github_is_asked_only_while_the_panel_is_seen", crate::github::github_is_asked_only_while_the_panel_is_seen),
     Test::headless_only("a_repository_without_a_remote_does_not_start_gh", crate::github::a_repository_without_a_remote_does_not_start_gh),
+    Test::headless_only("a_pull_request_is_in_the_row_of_its_branch", crate::github::a_pull_request_is_in_the_row_of_its_branch),
+    Test::headless_only("the_number_of_a_pull_request_is_never_cut", crate::github::the_number_of_a_pull_request_is_never_cut),
+    Test::headless_only("a_pull_request_opens_its_page", crate::github::a_pull_request_opens_its_page),
     Test::headless_only("without_a_login_the_list_is_as_before", crate::github::without_a_login_the_list_is_as_before),
     Test::headless_only("the_work_is_looked_for_only_while_it_is_seen", branches_panel::the_work_is_looked_for_only_while_it_is_seen),
     Test::headless_only("the_work_has_the_base_of_review_and_its_times_go_on", branches_panel::the_work_has_the_base_of_review_and_its_times_go_on),
@@ -6901,6 +6904,7 @@ fn popups_keep_tab_inside() {
         "Discord",
         "Matrix",
         "Codicons (CC-BY-4.0)",
+        "Octicons (MIT)",
     ];
     let mut reached = Vec::new();
     for _ in 0..2 * links.len() {

@@ -2,16 +2,15 @@
 
 use chrono::DateTime;
 use lapce_rpc::{
-    github::{Checks, GithubError, GithubRepository, PullRequest, PullRequestState},
+    github::{
+        Checks, GithubError, GithubRepository, PullRequest, PullRequestState, clean,
+    },
     source_control::ChangedLines,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use super::{
-    gh::{Answer, clean},
-    remotes::number_of,
-};
+use super::{checks::counted, gh::Answer, remotes::number_of};
 
 /// What GitHub tells at once. What it has to work out is in the other one, for those that are open.
 const FIELDS: &str = "fragment Fields on PullRequest { \
@@ -312,30 +311,12 @@ fn pull_request(host: &str, node: Value) -> Option<PullRequest> {
             .ok()?
             .timestamp(),
         checks: match node.state.as_str() {
-            "OPEN" => commits.last().map(checks_of).unwrap_or_default(),
+            "OPEN" => commits.last().map(counted).unwrap_or_default(),
             _ => Checks::default(),
         },
         asks_review: false,
         is_reviewed: false,
     })
-}
-
-/// As `gh pr checks` has them.
-fn checks_of(commit: &Value) -> Checks {
-    let contexts = &commit["commit"]["statusCheckRollup"]["contexts"];
-    let lists = ["checkRunCountsByState", "statusContextCountsByState"];
-    let counts = lists.iter().filter_map(|list| contexts[*list].as_array());
-    let mut checks = Checks::default();
-    for of in counts.flatten() {
-        let count = of["count"].as_u64().unwrap_or(0) as usize;
-        match of["state"].as_str().unwrap_or("") {
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.passed += count,
-            "ERROR" | "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED"
-            | "STARTUP_FAILURE" => checks.failed += count,
-            _ => checks.running += count,
-        }
-    }
-    checks
 }
 
 #[cfg(test)]
@@ -373,30 +354,6 @@ mod tests {
             node["url"] = json!(url);
             assert_eq!(pull_request(HOST, node.clone()), None);
         }
-    }
-
-    #[test]
-    fn checks_are_counted_by_what_became_of_them() {
-        let mut node = node();
-        let of = |states: &[&str]| {
-            let states = states.iter().map(|of| json!({"state": of, "count": 2}));
-            states.collect::<Vec<_>>()
-        };
-        let contexts = json!({
-            "checkRunCountsByState": of(&[
-                "SUCCESS", "NEUTRAL", "SKIPPED", "FAILURE", "TIMED_OUT",
-                "CANCELLED", "IN_PROGRESS", "QUEUED",
-            ]),
-            "statusContextCountsByState": of(&["SUCCESS", "ERROR", "PENDING"]),
-        });
-        let commit = &mut node["commits"]["nodes"][0]["commit"];
-        *commit = json!({"statusCheckRollup": {"contexts": contexts}});
-        let counted = Checks {
-            failed: 8,
-            running: 6,
-            passed: 8,
-        };
-        assert_eq!(pull_request(HOST, node).unwrap().checks, counted);
     }
 
     #[test]

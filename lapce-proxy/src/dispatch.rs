@@ -80,7 +80,7 @@ pub struct Dispatcher {
     last_diff: Arc<Mutex<DiffInfo>>,
     reviews: Arc<Reviews>,
     all_work: Arc<TellsAllWork>,
-    github: AsksGithub,
+    github: Arc<AsksGithub>,
     window_id: usize,
     tab_id: usize,
 }
@@ -107,6 +107,7 @@ impl ProxyHandler for Dispatcher {
                     self.last_diff.clone(),
                     self.reviews.clone(),
                     self.all_work.clone(),
+                    self.github.clone(),
                 ));
                 self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -1518,10 +1519,11 @@ impl Dispatcher {
         let core_rpc = self.core_rpc.clone();
         let last_diff = self.last_diff.clone();
         let reviews = self.reviews.clone();
-        let all_work = self.all_work.clone();
+        let (all_work, github) = (self.all_work.clone(), self.github.clone());
         thread::spawn(move || {
             report_git_changes(&workspace, &core_rpc, &last_diff);
             all_work.has_news();
+            github.has_news();
             reviews.look(&workspace, &core_rpc);
         });
     }
@@ -1780,6 +1782,7 @@ struct FileWatchNotifier {
     last_diff: Arc<Mutex<DiffInfo>>,
     reviews: Arc<Reviews>,
     all_work: Arc<TellsAllWork>,
+    github: Arc<AsksGithub>,
 }
 
 impl Notify for FileWatchNotifier {
@@ -1796,6 +1799,7 @@ impl FileWatchNotifier {
         last_diff: Arc<Mutex<DiffInfo>>,
         reviews: Arc<Reviews>,
         all_work: Arc<TellsAllWork>,
+        github: Arc<AsksGithub>,
     ) -> Self {
         let found = workspace
             .as_deref()
@@ -1818,6 +1822,7 @@ impl FileWatchNotifier {
             last_diff,
             reviews,
             all_work,
+            github,
         }
     }
 
@@ -1942,7 +1947,7 @@ impl FileWatchNotifier {
         let core_rpc = self.core_rpc.clone();
         let last_diff = self.last_diff.clone();
         let reviews = self.reviews.clone();
-        let all_work = self.all_work.clone();
+        let (all_work, github) = (self.all_work.clone(), self.github.clone());
         let copies_that_stay = self.copies_that_stay.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
@@ -1981,6 +1986,7 @@ impl FileWatchNotifier {
             if git_change {
                 report_git_changes(&workspace, &core_rpc, &last_diff);
                 all_work.has_news();
+                github.has_news();
                 reviews.look(&workspace, &core_rpc);
             }
         });
@@ -3374,6 +3380,7 @@ mod tests {
                 Some(folder.path().to_path_buf()),
                 core_rpc.clone(),
                 ProxyRpcHandler::new(),
+                Default::default(),
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -5097,6 +5104,7 @@ mod tests {
                     Default::default(),
                     Default::default(),
                     Default::default(),
+                    Default::default(),
                 );
                 let kind = notify::EventKind::Modify(notify::event::ModifyKind::Any);
                 let mut event = notify::Event::new(kind);
@@ -5153,6 +5161,7 @@ mod tests {
             last_diff.clone(),
             Default::default(),
             Default::default(),
+            Default::default(),
         ));
         watch_workspace(&mut watcher, folder);
         let looked_within = |time| {
@@ -5196,6 +5205,7 @@ mod tests {
             ProxyRpcHandler::new(),
             Default::default(),
             reviews.clone(),
+            Default::default(),
             Default::default(),
         ));
         watch_workspace(&mut watcher, &folder);
@@ -5275,6 +5285,7 @@ mod tests {
             Default::default(),
             Default::default(),
             dispatcher.all_work.clone(),
+            Default::default(),
         ));
         watch_workspace(&mut dispatcher.file_watcher, &folder);
         dispatcher.handle_notification(ProxyNotification::ListWork {
@@ -5354,6 +5365,7 @@ mod tests {
                     Default::default(),
                     Default::default(),
                     Default::default(),
+                    Default::default(),
                 );
                 let event = Event::new(kind).add_path(path.to_path_buf());
                 notifier.notify(vec![(token, event)]);
@@ -5414,6 +5426,7 @@ mod tests {
             Some(folder.path().to_path_buf()),
             core_rpc.clone(),
             ProxyRpcHandler::new(),
+            Default::default(),
             Default::default(),
             Default::default(),
             Default::default(),

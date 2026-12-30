@@ -54,6 +54,14 @@ impl LapceIcons {
     pub const BRANCHES: &'static str = "branches.icon";
     pub const BRANCH: &'static str = "branches.branch";
     pub const WORKTREE: &'static str = "branches.worktree";
+    pub const NOT_HERE: &'static str = "branches.not_here";
+    pub const PULL_REQUEST: &'static str = "pull_request.open";
+    pub const PULL_REQUEST_DRAFT: &'static str = "pull_request.draft";
+    pub const PULL_REQUEST_MERGED: &'static str = "pull_request.merged";
+    pub const PULL_REQUEST_CLOSED: &'static str = "pull_request.closed";
+    pub const CHECKS_PASSED: &'static str = "checks.passed";
+    pub const CHECKS_FAILED: &'static str = "checks.failed";
+    pub const CHECKS_RUNNING: &'static str = "checks.running";
     pub const REVIEW: &'static str = "review.icon";
     pub const COMMENT: &'static str = "comment.icon";
     pub const COMMENT_NEW: &'static str = "comment.new";

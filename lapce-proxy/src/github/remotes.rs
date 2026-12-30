@@ -166,6 +166,10 @@ pub(super) struct Head {
 /// A branch that is here.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Branch {
+    /// Its full name.
+    pub name: String,
+    /// The branch of a repository that it follows.
+    pub follows: Option<(GithubRepository, String)>,
     /// What it is asked by where it is known already. One that was never pushed has none: its name
     /// can say what nobody is to hear yet.
     pub heads: Vec<Head>,
@@ -188,8 +192,8 @@ impl Branch {
     }
 }
 
-/// Those that a host has, but for the default ones, that with the latest commit first. `found` are
-/// the repositories of the remotes.
+/// All but the default ones, that with the latest commit first. `found` are the repositories of the
+/// remotes.
 pub(super) fn branches(
     repo: &Repository,
     found: &[Found],
@@ -215,20 +219,37 @@ pub(super) fn branches(
         let Ok(commit) = branch.get().peel_to_commit() else {
             continue;
         };
-        let (mut heads, of) = heads(repo, found, &config, own, ssh);
+        let Heads {
+            mut heads,
+            of,
+            follows,
+        } = heads(repo, found, &config, own, ssh);
         heads.retain(|head| {
             let name = head.name.strip_prefix("refs/heads/");
             !name.is_some_and(is_default)
         });
-        if heads.is_empty() {
+        if heads.is_empty() && is_default(own) {
             continue;
         }
         let time = commit.time().seconds();
         let commit = commit.id().to_string();
-        all.push((time, Branch { heads, of, commit }));
+        let branch = Branch {
+            name: format!("refs/heads/{own}"),
+            follows,
+            heads,
+            of,
+            commit,
+        };
+        all.push((time, branch));
     }
     all.sort_by_key(|(time, _)| Reverse(*time));
     Ok(all.into_iter().map(|(_, branch)| branch).collect())
+}
+
+struct Heads {
+    heads: Vec<Head>,
+    of: Option<GithubRepository>,
+    follows: Option<(GithubRepository, String)>,
 }
 
 /// The pull request or the branch that the branch `own` follows by the config, whose own ref can be
@@ -239,24 +260,29 @@ fn heads(
     config: &Config,
     own: &str,
     ssh: &mut SshHosts,
-) -> (Vec<Head>, Option<GithubRepository>) {
+) -> Heads {
     let of_branch = |key: &str| {
         let found = config.get_string(&format!("branch.{own}.{key}"));
         found.unwrap_or_default()
     };
     let (remote, merge) = (of_branch("remote"), of_branch("merge"));
     let mut heads: Vec<Head> = Vec::new();
+    let mut follows = None;
     let is_number = number_of(&merge).is_some();
     if (is_number || merge.starts_with("refs/heads/"))
         && let Some(of) = of_remote(repo, &remote, ssh)
     {
-        heads.push(Head {
-            host: of.host.clone(),
-            name: merge,
-        });
+        let host = of.host.clone();
         if is_number {
-            return (heads, Some(of));
+            let name = merge;
+            return Heads {
+                heads: vec![Head { host, name }],
+                of: Some(of),
+                follows: None,
+            };
         }
+        follows = Some((of, merge["refs/heads/".len()..].to_string()));
+        heads.push(Head { host, name: merge });
     }
     for of in found {
         let mut remotes = of.remotes.iter();
@@ -272,7 +298,11 @@ fn heads(
             heads.push(head);
         }
     }
-    (heads, None)
+    Heads {
+        heads,
+        of: None,
+        follows,
+    }
 }
 
 /// Of "refs/pull/5/head", if GitHub can be asked for it.

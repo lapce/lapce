@@ -22,7 +22,7 @@ use crate::{
     },
     disk::DiskStamp,
     file::PathObject,
-    github::FromGithub,
+    github::{FromGithub, OfBranch},
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
     source_control::{
@@ -147,6 +147,7 @@ pub enum CoreNotification {
     /// What GitHub has told of the repositories that this one has remotes of, all of them each time.
     FromGithub {
         repositories: Vec<FromGithub>,
+        branches: Vec<OfBranch>,
     },
     UpdateTerminal {
         term_id: TermId,

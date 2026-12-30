@@ -10,6 +10,8 @@ use crate::config::LOGO;
 
 const CODICONS_ICONS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/../icons/codicons");
+const OCTICONS_ICONS_DIR: Dir =
+    include_dir!("$CARGO_MANIFEST_DIR/../icons/octicons");
 const LAPCE_ICONS_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/../icons/lapce");
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ impl SvgStore {
             } else {
                 CODICONS_ICONS_DIR
                     .get_file(name)
+                    .or_else(|| OCTICONS_ICONS_DIR.get_file(name))
                     .unwrap_or_else(|| panic!("Failed to unwrap {name}"))
             };
             let content = file.contents_utf8().unwrap();

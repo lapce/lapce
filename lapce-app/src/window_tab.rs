@@ -2406,8 +2406,11 @@ impl WindowTabData {
             CoreNotification::AllWork { all, now } => {
                 self.all_work.receive(all, *now);
             }
-            CoreNotification::FromGithub { repositories } => {
-                self.all_work.receive_from_github(repositories);
+            CoreNotification::FromGithub {
+                repositories,
+                branches,
+            } => {
+                self.all_work.receive_from_github(repositories, branches);
             }
             CoreNotification::WorkChanged { changed, gone, now } => {
                 self.all_work.receive_changes(changed, gone, *now);

@@ -151,6 +151,8 @@ pub struct ListedWork {
     pub changed: i64,
     /// Whether the default branch has it, as far as that was found out.
     pub is_merged: bool,
+    /// Whether its worktree has changes that are not committed.
+    pub has_changes: bool,
     /// None till they are counted.
     pub lines: Option<ChangedLines>,
 }

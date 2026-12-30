@@ -1,6 +1,6 @@
 //! The panel of all the work there is in the repository.
 
-use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use floem::{
     IntoView, ParentView, View,
@@ -16,8 +16,11 @@ use floem::{
     window::Window,
 };
 use floem_store::Store;
-use lapce_rpc::source_control::{
-    ChangedLines, ListedWork, ReviewBase, ReviewError, WorkId, WorkName,
+use lapce_rpc::{
+    github::{Checks, PullRequestState, clean},
+    source_control::{
+        ChangedLines, ListedWork, ReviewBase, ReviewError, WorkId, WorkName,
+    },
 };
 
 use super::{
@@ -28,8 +31,9 @@ use super::{
     },
 };
 use crate::{
-    all_work::WorkRow,
+    all_work::{PullRequestOfRow, RowId, WorkRow},
     app::tooltip_label,
+    command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::focused_by_a_press,
     review::{Step, comment_list::bar_of_keys},
@@ -149,7 +153,8 @@ fn in_place_of_list(
         None => None,
         Some(Ok(_)) if !is_empty => return None,
         Some(Ok(_)) => Some(plain("No branches yet.").more(
-            "A branch or a worktree is listed here once it changes something.",
+            "A branch, a worktree or a pull request is listed here once it changes \
+             something.",
         )),
         Some(Err(ReviewError::Git(why))) => {
             Some(Said::new(Kind::Error, "git can't list the branches.").more(why))
@@ -164,21 +169,18 @@ fn in_place_of_list(
 /// The rows by where they stand.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Order {
-    list: Vec<WorkId>,
-    /// Those under the row that opens and closes.
-    merged: Vec<WorkId>,
+    list: Vec<RowId>,
+    /// Those under the row that opens and closes, which are merged or closed.
+    done: Vec<RowId>,
 }
 
 impl Order {
     /// The work of the window stands in the list, merged or not.
-    fn of(rows: &[WorkRow], own: Option<&WorkId>) -> Self {
+    fn of(rows: &[WorkRow], own: Option<&RowId>) -> Self {
         let mut order = Self::default();
         for row in rows {
-            let Some(git) = &row.git else {
-                continue;
-            };
-            match git.is_merged && own != Some(&row.id) {
-                true => order.merged.push(row.id.clone()),
+            match row.is_done() && own != Some(&row.id) {
+                true => order.done.push(row.id.clone()),
                 false => order.list.push(row.id.clone()),
             }
         }
@@ -187,36 +189,36 @@ impl Order {
 
     /// The rows of `self` where they stood in `before`, and the new ones at the end.
     fn keep_places_of(self, before: &Order) -> Self {
-        let has = |order: &Order, id: &WorkId| {
-            order.list.contains(id) || order.merged.contains(id)
+        let has = |order: &Order, id: &RowId| {
+            order.list.contains(id) || order.done.contains(id)
         };
-        let stay = |of: &[WorkId]| {
+        let stay = |of: &[RowId]| {
             let stay = of.iter().filter(|id| has(&self, id));
             stay.cloned().collect::<Vec<_>>()
         };
         let mut order = Self {
             list: stay(&before.list),
-            merged: stay(&before.merged),
+            done: stay(&before.done),
         };
-        let is_new = |id: &WorkId| !has(before, id);
+        let is_new = |id: &RowId| !has(before, id);
         order.list.extend(self.list.into_iter().filter(is_new));
-        order.merged.extend(self.merged.into_iter().filter(is_new));
+        order.done.extend(self.done.into_iter().filter(is_new));
         order
     }
 
-    fn items(&self, is_open: bool, own: Option<&WorkId>) -> Rc<[Item]> {
-        let work = |id: &WorkId| Item::Work(id.clone());
+    fn items(&self, is_open: bool, own: Option<&RowId>) -> Rc<[Item]> {
+        let work = |id: &RowId| Item::Work(id.clone());
         let mut items: Vec<_> = self.list.iter().map(work).collect();
         if !is_open {
             // It became the window's while the order stood still.
-            let own = self.merged.iter().filter(|id| Some(*id) == own);
+            let own = self.done.iter().filter(|id| Some(*id) == own);
             items.extend(own.map(work));
         }
-        if !self.merged.is_empty() {
-            items.push(Item::Merged);
+        if !self.done.is_empty() {
+            items.push(Item::Done);
         }
         if is_open {
-            items.extend(self.merged.iter().map(work));
+            items.extend(self.done.iter().map(work));
         }
         items.into()
     }
@@ -224,9 +226,9 @@ impl Order {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Item {
-    Work(WorkId),
-    /// The row that opens and closes what is merged.
-    Merged,
+    Work(RowId),
+    /// The row that opens and closes what is merged or closed.
+    Done,
 }
 
 struct Items(Rc<[Item]>);
@@ -247,7 +249,7 @@ fn at(
     items: &[Item],
     before: Option<&(usize, Item)>,
     wanted: Option<&Item>,
-    own: Option<&WorkId>,
+    own: Option<&RowId>,
 ) -> Option<(usize, Item)> {
     let place = |of: &Item| items.iter().position(|item| item == of);
     let last = items.len().checked_sub(1)?;
@@ -268,7 +270,7 @@ fn at(
 struct WorkList {
     tab: Rc<WindowTabData>,
     panel_width: RwSignal<f64>,
-    /// Whether what is merged is listed.
+    /// Whether what is merged or closed is listed.
     is_open: RwSignal<bool>,
     wanted: RwSignal<Option<Item>>,
     has_keys: RwSignal<bool>,
@@ -297,34 +299,62 @@ impl WorkList {
         self
     }
 
-    fn work(&self, id: &WorkId) -> Option<ListedWork> {
-        let git = self.tab.all_work.rows.by_key(id.clone()).git();
-        git.try_get_untracked().flatten()
+    fn row(&self, id: &RowId) -> Option<WorkRow> {
+        self.tab
+            .all_work
+            .rows
+            .by_key(id.clone())
+            .try_get_untracked()
     }
 
-    fn open(&self, id: &WorkId, in_new_window: bool) {
-        if let Some(work) = self.work(id) {
-            self.tab.open_work(&work, in_new_window);
+    fn open(&self, id: &RowId, in_new_window: bool) {
+        match self.row(id) {
+            Some(WorkRow {
+                git: Some(work), ..
+            }) => self.tab.open_work(&work, in_new_window),
+            Some(row) => self.view_on_github(&row),
+            None => {}
         }
     }
 
-    fn menu(&self, id: &WorkId) -> Menu {
-        let work = self.work(id);
+    fn view_on_github(&self, row: &WorkRow) {
+        if let Some(pr) = &row.pull_request {
+            let uri = pr.of.url.clone();
+            let command = self.tab.common.internal_command;
+            command.send(InternalCommand::OpenWebUri { uri });
+        }
+    }
+
+    fn menu(&self, id: &RowId) -> Menu {
+        let row = self.row(id);
+        let (work, pr) = match &row {
+            Some(row) => (row.git.clone(), row.pull_request.is_some()),
+            None => (None, false),
+        };
         let has_folder = work.as_ref().is_some_and(|work| work.worktree.is_some());
-        let can_have_one = matches!(id, WorkId::Branch(_)) && work.is_some();
+        let can_have_one = work
+            .as_ref()
+            .is_some_and(|work| matches!(work.id, WorkId::Branch(_)));
         let is_elsewhere = work.is_some_and(|work| !work.is_this_windows);
         let open = |in_new_window| {
             let (it, id) = (self.clone(), id.clone());
             move || it.open(&id, in_new_window)
         };
-        Menu::new()
+        let menu = Menu::new()
             .item("Open", |item| {
                 let can_open = has_folder || can_have_one;
                 item.enabled(can_open).action(open(false))
             })
             .item("Open in New Window", |item| {
                 item.enabled(has_folder && is_elsewhere).action(open(true))
-            })
+            });
+        let Some(row) = row.filter(|_| pr) else {
+            return menu;
+        };
+        let it = self.clone();
+        menu.separator().item("View on GitHub", |item| {
+            item.action(move || it.view_on_github(&row))
+        })
     }
 
     fn toggle(&self) {
@@ -349,10 +379,10 @@ impl WorkList {
             _ => None,
         };
         if let Some(opens) = arrow.filter(|_| modifiers.is_empty()) {
-            let merged = items.iter().position(|item| *item == Item::Merged);
-            match merged {
-                Some(merged) if at == merged => self.is_open.set(opens),
-                Some(merged) if at > merged && !opens => go(merged),
+            let done = items.iter().position(|item| *item == Item::Done);
+            match done {
+                Some(done) if at == done => self.is_open.set(opens),
+                Some(done) if at > done && !opens => go(done),
                 _ => return EventPropagation::Continue,
             }
             return EventPropagation::Stop;
@@ -366,7 +396,7 @@ impl WorkList {
                 go(at);
                 match &item {
                     Item::Work(id) => self.open(id, false),
-                    Item::Merged => self.toggle(),
+                    Item::Done => self.toggle(),
                 }
             }
             ListKey::Waits => {}
@@ -406,16 +436,18 @@ impl IntoView for WorkList {
             let own = own.get();
             order.with(|order| order.items(is_open.get(), own.as_ref()))
         });
-        let merged = Memo::new(move |_| {
-            let merged = order.with(|order| order.merged.len());
-            let is_open = is_open.get();
+        let done = Memo::new(move |_| {
             let own = own.get();
             // The window's stands in the list while the row is closed.
-            let is_out = |order: &Order| {
-                let is_it = |id| Some(id) == own.as_ref();
-                !is_open && order.merged.iter().any(is_it)
-            };
-            merged - usize::from(order.with(is_out))
+            let is_out = |id: &RowId| !is_open.get() && Some(id) == own.as_ref();
+            let done = order.with(|order| order.done.clone());
+            let done: HashSet<_> =
+                done.into_iter().filter(|id| !is_out(id)).collect();
+            rows.with(|rows| {
+                let done = rows.iter().filter(|row| done.contains(&row.id));
+                let closed = done.clone().filter(|row| row.is_closed()).count();
+                (done.count() - closed, closed)
+            })
         });
         let wanted = self.wanted;
         let at = Memo::new(move |before: Option<&Option<(usize, Item)>>| {
@@ -430,10 +462,10 @@ impl IntoView for WorkList {
         let row = {
             let it = self.clone();
             move |item: Item| match &item {
-                Item::Merged => {
+                Item::Done => {
                     let it = it.clone();
                     let of_it = item.clone();
-                    MergedRow::new(move || merged.get(), config)
+                    DoneRow::new(move || done.get(), config)
                         .open(move || is_open.get())
                         .has_keys(move || is_at(&item))
                         .on_press(move || {
@@ -445,7 +477,7 @@ impl IntoView for WorkList {
                 }
                 Item::Work(id) => {
                     let id = id.clone();
-                    let [of_open, of_own, of_merged] =
+                    let [of_open, of_own, of_done] =
                         [id.clone(), id.clone(), id.clone()];
                     let (it, of_menu) = (it.clone(), (it.clone(), id.clone()));
                     WorkRowView::new(id, rows, it.tab.all_work.now, config)
@@ -453,9 +485,9 @@ impl IntoView for WorkList {
                         .selected(move || {
                             own.with(|own| own.as_ref() == Some(&of_own))
                         })
-                        .under_merged(move || {
+                        .under_done(move || {
                             let is_under =
-                                |order: &Order| order.merged.contains(&of_merged);
+                                |order: &Order| order.done.contains(&of_done);
                             is_open.get() && order.with(is_under)
                         })
                         .has_keys(move || is_at(&item))
@@ -479,7 +511,7 @@ impl IntoView for WorkList {
         let list = VirtualStack::full(move || Items(items.get()), Item::clone, row)
             .item_size_fn(move |item| match item {
                 Item::Work(_) => row_height(&config.get()),
-                Item::Merged => line_height.get(),
+                Item::Done => line_height.get(),
             })
             .scroll_to_item(move || {
                 let at = at.get().filter(|_| has_keys.get());
@@ -526,17 +558,17 @@ impl IntoView for WorkList {
     }
 }
 
-/// How many are merged, which opens and closes them.
-struct MergedRow {
-    count: Rc<dyn Fn() -> usize>,
+/// How many are merged and how many closed, which opens and closes them.
+struct DoneRow {
+    count: Rc<dyn Fn() -> (usize, usize)>,
     is_open: Rc<dyn Fn() -> bool>,
     has_keys: Box<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
     config: Config,
 }
 
-impl MergedRow {
-    fn new(count: impl Fn() -> usize + 'static, config: Config) -> Self {
+impl DoneRow {
+    fn new(count: impl Fn() -> (usize, usize) + 'static, config: Config) -> Self {
         Self {
             count: Rc::new(count),
             is_open: Rc::new(|| false),
@@ -562,7 +594,7 @@ impl MergedRow {
     }
 }
 
-impl IntoView for MergedRow {
+impl IntoView for DoneRow {
     type V = Stack;
     type Intermediate = Stack;
 
@@ -574,7 +606,11 @@ impl IntoView for MergedRow {
             on_press,
             config,
         } = self;
-        let words = move || format!("{} merged", count());
+        let words = move || match count() {
+            (merged, 0) => format!("{merged} merged"),
+            (0, closed) => format!("{closed} closed"),
+            (merged, closed) => format!("{} merged or closed", merged + closed),
+        };
         let (label, chevron) = (words.clone(), is_open.clone());
         Stack::horizontal()
             .children((
@@ -627,25 +663,184 @@ fn row_style(s: Style, config: &LapceConfig, is_filled: bool) -> Style {
         .hover(|s| s.background(config.color(LapceColor::PANEL_HOVERED_BACKGROUND)))
 }
 
+/// Where the branch of a row is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Place {
+    Worktree,
+    #[default]
+    Branch,
+    /// At GitHub alone.
+    NotHere,
+}
+
+impl Place {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Worktree => LapceIcons::WORKTREE,
+            Self::Branch => LapceIcons::BRANCH,
+            Self::NotHere => LapceIcons::NOT_HERE,
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            Self::Worktree => "Worktree",
+            Self::Branch => "Branch without a worktree",
+            Self::NotHere => "View on GitHub",
+        }
+    }
+}
+
+/// What came of the checks of an open pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckState {
+    Passed,
+    Failed,
+    /// None has failed, and still not all can pass.
+    Cancelled,
+    Running,
+}
+
+impl CheckState {
+    /// They have failed as soon as one has, though others still run.
+    fn of(checks: &Checks) -> Option<Self> {
+        match checks {
+            Checks { failed: 1.., .. } => Some(Self::Failed),
+            Checks { cancelled: 1.., .. } => Some(Self::Cancelled),
+            Checks { running: 1.., .. } => Some(Self::Running),
+            Checks { passed: 1.., .. } => Some(Self::Passed),
+            _ => None,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::Passed => "Checks passed",
+            Self::Failed => "Checks failed",
+            Self::Cancelled => "Checks not passed",
+            Self::Running => "Checks running",
+        }
+    }
+
+    /// The icon and its color.
+    fn sign(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Passed => {
+                (LapceIcons::CHECKS_PASSED, LapceColor::SOURCE_CONTROL_ADDED)
+            }
+            Self::Failed | Self::Cancelled => {
+                (LapceIcons::CHECKS_FAILED, LapceColor::LAPCE_ERROR)
+            }
+            Self::Running => {
+                (LapceIcons::CHECKS_RUNNING, LapceColor::PANEL_FOREGROUND)
+            }
+        }
+    }
+}
+
+/// What a row says of its pull request.
+#[derive(Clone, Debug, PartialEq)]
+struct PrWords {
+    number: u64,
+    state: PullRequestState,
+    is_draft: bool,
+    checks: Option<CheckState>,
+    /// How many of them were cancelled and did not run again.
+    cancelled: usize,
+    /// How many commits of the branch the checks do not cover.
+    not_pushed: usize,
+}
+
+impl PrWords {
+    fn of(pr: &PullRequestOfRow) -> Self {
+        let is_open = pr.of.state == PullRequestState::Open;
+        Self {
+            number: pr.of.number,
+            state: pr.of.state,
+            is_draft: pr.of.is_draft && is_open,
+            checks: CheckState::of(&pr.of.checks).filter(|_| is_open),
+            cancelled: pr.of.checks.cancelled,
+            not_pushed: pr.not_pushed.unwrap_or(0),
+        }
+    }
+
+    fn icon(&self) -> &'static str {
+        match self.state {
+            PullRequestState::Merged => LapceIcons::PULL_REQUEST_MERGED,
+            PullRequestState::Closed => LapceIcons::PULL_REQUEST_CLOSED,
+            PullRequestState::Open if self.is_draft => {
+                LapceIcons::PULL_REQUEST_DRAFT
+            }
+            PullRequestState::Open => LapceIcons::PULL_REQUEST,
+        }
+    }
+
+    fn state(&self) -> Option<&'static str> {
+        match self.state {
+            PullRequestState::Merged => Some("merged"),
+            PullRequestState::Closed => Some("closed"),
+            PullRequestState::Open => self.is_draft.then_some("draft"),
+        }
+    }
+
+    /// "Checks failed, 1 cancelled, 1 commit not pushed".
+    fn of_checks(&self) -> Option<String> {
+        let mut words = self.checks?.words().to_string();
+        if self.cancelled > 0 {
+            words = format!("{words}, {} cancelled", self.cancelled);
+        }
+        Some(match self.not_pushed {
+            0 => words,
+            1 => format!("{words}, 1 commit not pushed"),
+            count => format!("{words}, {count} commits not pushed"),
+        })
+    }
+}
+
 /// What a row says, but for its time.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Words {
+    pr: Option<PrWords>,
     first: String,
     /// Under the first line, unless that is it.
     branch: Option<String>,
+    /// Who has made the pull request, in the place of the branch, if that is another person.
+    by: Option<String>,
     has_no_branch: bool,
-    has_worktree: bool,
+    place: Place,
     /// The branch that it stands on.
     on: Option<String>,
     is_merged: bool,
-    /// Not where the row that it is under says it.
+    /// Not where the row that it is under or its pull request says it.
     shows_merged: bool,
     is_here: bool,
     lines: Option<ChangedLines>,
 }
 
 impl Words {
-    fn of(work: &ListedWork) -> Self {
+    fn of(row: &WorkRow) -> Self {
+        let mut words = row.git.as_ref().map(Self::of_git).unwrap_or_default();
+        let Some(pr) = &row.pull_request else {
+            return words;
+        };
+        words.pr = Some(PrWords::of(pr));
+        if row.git.is_none() {
+            (words.place, words.branch) = match &pr.branch {
+                Some(name) => (Place::Branch, Some(clean(name))),
+                None => (Place::NotHere, Some(clean(&pr.of.head))),
+            };
+            words.on = pr.is_on_another.then(|| clean(&pr.of.base));
+            words.lines = pr.of.lines;
+        } else if words.branch.is_none() {
+            words.branch = Some(words.first.clone());
+        }
+        words.first = pr.of.title.clone();
+        words.shows_merged = false;
+        words.by = pr.of.author.clone().filter(|_| !pr.is_own);
+        words
+    }
+
+    fn of_git(work: &ListedWork) -> Self {
         let ListedWork {
             title,
             short,
@@ -658,10 +853,15 @@ impl Words {
             ReviewBase::Named(name) if name.starts_with("refs/heads/")
         );
         Self {
+            pr: None,
             branch: title.is_some().then(|| short.clone()),
             first: title.unwrap_or_else(|| short.clone()),
+            by: None,
             has_no_branch: matches!(work.name, WorkName::Commit(_)),
-            has_worktree: work.worktree.is_some(),
+            place: match work.worktree {
+                Some(_) => Place::Worktree,
+                None => Place::Branch,
+            },
             on: is_on_a_branch.then(|| stands_on.short.clone()),
             is_merged: work.is_merged,
             shows_merged: work.is_merged,
@@ -674,30 +874,67 @@ impl Words {
     fn while_made(self) -> Self {
         Self {
             branch: Some("Making a worktree...".to_string()),
+            by: None,
             on: None,
             ..self
         }
     }
 
-    /// After the branch and what it stands on.
-    fn after(&self) -> impl Iterator<Item = &'static str> {
-        [(self.shows_merged, "merged"), (self.is_here, "here")]
-            .into_iter()
-            .filter_map(|(is, word)| is.then_some(word))
+    /// Under the first line: the branch, or whose it is.
+    fn under(&self) -> Option<String> {
+        let by = self.by.as_ref().map(|by| format!("by {by}"));
+        by.or_else(|| self.branch.clone())
     }
 
-    /// For a screen reader, after the first line.
+    /// Beside the branch and not beside a name.
+    fn on(&self) -> Option<String> {
+        let on = self.on.as_ref().filter(|_| self.by.is_none());
+        on.map(|on| format!("on {on}"))
+    }
+
+    fn is_draft(&self) -> bool {
+        self.pr.as_ref().is_some_and(|pr| pr.is_draft)
+    }
+
+    /// After the branch and what it stands on.
+    fn after(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.shows_merged, "merged"),
+            (self.is_here, "here"),
+            (self.is_draft(), "draft"),
+        ]
+        .into_iter()
+        .filter_map(|(is, word)| is.then_some(word))
+    }
+
+    /// For a screen reader.
+    fn title(&self) -> String {
+        match &self.pr {
+            Some(pr) => format!("Pull request {}, {}", pr.number, self.first),
+            None => self.first.clone(),
+        }
+    }
+
+    /// For a screen reader, after the title.
     fn told(&self, ago: &str) -> String {
-        let mut parts: Vec<String> = self.branch.iter().cloned().collect();
+        let mut parts = Vec::new();
+        let state = self.pr.as_ref().and_then(PrWords::state);
+        parts.extend(state.map(str::to_string));
+        parts.extend(self.pr.as_ref().and_then(PrWords::of_checks));
+        parts.extend(self.by.as_ref().map(|by| format!("by {by}")));
+        parts.extend(self.branch.clone());
         if self.has_no_branch {
             parts.push("no branch".to_string());
         }
         parts.extend(self.on.as_ref().map(|on| format!("on {on}")));
-        if self.is_merged {
+        if self.is_merged && state != Some("merged") {
             parts.push("merged".to_string());
         }
         if self.is_here {
             parts.push("This window".to_string());
+        }
+        if self.place == Place::NotHere {
+            parts.push("pull request only".to_string());
         }
         parts.extend(self.lines.map(|lines| {
             format!("{} added, {} removed", lines.added, lines.removed)
@@ -738,7 +975,7 @@ impl Fits {
                 end_that_fits(&words.first, room, &width)
             }
         };
-        let branch = words.branch.as_deref().unwrap_or_default();
+        let branch = words.under().unwrap_or_default();
         let no_branch = words.has_no_branch.then(|| beside("no branch"));
         let counts = words.lines.filter(|_| lines);
         let taken = 3.0 * icon
@@ -749,12 +986,12 @@ impl Fits {
         let of_branch = if branch.is_empty() {
             0.0
         } else {
-            width(branch)
+            width(&branch)
         };
-        let on = words.on.as_ref().map(|on| beside(&format!("on {on}")));
+        let on = words.on().map(|on| beside(&on));
         Self {
             first: first.to_string(),
-            branch: end_that_fits(branch, room, &width).to_string(),
+            branch: end_that_fits(&branch, room, &width).to_string(),
             on: on.is_some_and(|on| of_branch + on <= room),
             lines,
         }
@@ -779,12 +1016,12 @@ fn ago(seconds: i64) -> (String, String) {
 
 /// One piece of work in two lines.
 struct WorkRowView {
-    id: WorkId,
+    id: RowId,
     rows: Store<Vec<WorkRow>>,
     now: RwSignal<i64>,
     panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
-    is_under_merged: Box<dyn Fn() -> bool>,
+    is_under_done: Box<dyn Fn() -> bool>,
     has_keys: Box<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
     on_menu: Box<dyn Fn()>,
@@ -793,7 +1030,7 @@ struct WorkRowView {
 
 impl WorkRowView {
     fn new(
-        id: WorkId,
+        id: RowId,
         rows: Store<Vec<WorkRow>>,
         now: RwSignal<i64>,
         config: Config,
@@ -804,7 +1041,7 @@ impl WorkRowView {
             now,
             panel_width: RwSignal::new(f64::INFINITY),
             selected: Rc::new(|| false),
-            is_under_merged: Box::new(|| false),
+            is_under_done: Box::new(|| false),
             has_keys: Box::new(|| false),
             on_open: Box::new(|| {}),
             on_menu: Box::new(|| {}),
@@ -817,9 +1054,9 @@ impl WorkRowView {
         self
     }
 
-    /// Whether it is listed under the row that says how many are merged.
-    fn under_merged(mut self, is_under: impl Fn() -> bool + 'static) -> Self {
-        self.is_under_merged = Box::new(is_under);
+    /// Whether it is listed under the row that says how many are merged or closed.
+    fn under_done(mut self, is_under: impl Fn() -> bool + 'static) -> Self {
+        self.is_under_done = Box::new(is_under);
         self
     }
 
@@ -856,7 +1093,7 @@ impl IntoView for WorkRowView {
             now,
             panel_width,
             selected,
-            is_under_merged,
+            is_under_done,
             has_keys,
             on_open,
             on_menu,
@@ -864,19 +1101,21 @@ impl IntoView for WorkRowView {
         } = self;
         let [of_words, of_time] = [rows.by_key(id.clone()), rows.by_key(id)];
         // The row is drawn once more after its work has gone.
-        let (git, makes) = (of_words.git(), of_words.makes_worktree());
         let words = Memo::new(move |_| {
-            let words = git.try_with(|git| git?.as_ref().map(Words::of));
+            let words = of_words.try_with(|row| {
+                let row = row?;
+                let words = Words::of(row);
+                Some(match row.makes_worktree {
+                    true => words.while_made(),
+                    false => words,
+                })
+            });
             let mut words = words.unwrap_or_default();
-            if makes.try_get() == Some(true) {
-                words = words.while_made();
-            }
-            words.shows_merged &= !is_under_merged();
+            words.shows_merged &= !is_under_done();
             words
         });
-        let git = of_time.git();
         let time = Memo::new(move |_| {
-            let changed = git.try_with(|git| Some(git?.as_ref()?.changed));
+            let changed = of_time.try_with(|row| row?.changed());
             ago(changed.map_or(0, |changed| now.get() - changed))
         });
         let fits = Memo::new(move |_| {
@@ -899,6 +1138,11 @@ impl IntoView for WorkRowView {
         .style(|s| s.flex_grow(1.0f32).flex_basis(0.0).min_width(0.0));
         let first_line = Stack::horizontal()
             .children((
+                ChecksSign::new(
+                    move || words.with(|words| words.pr.clone()),
+                    config,
+                ),
+                PrNumber::new(words, config),
                 first,
                 Label::new(move || time.with(|(shown, _)| shown.clone())).style(
                     move |s| {
@@ -910,13 +1154,9 @@ impl IntoView for WorkRowView {
                 ),
             ))
             .style(move |s| {
-                let config = config.get();
-                // The room of a sign.
-                let icon = config.ui.icon_size() as f64;
                 s.width_full()
-                    .height(line_height(&config))
+                    .height(line_height(&config.get()))
                     .items_center()
-                    .padding_left(icon + AFTER_ICON)
             });
         let word = move |of: fn(&Words) -> Option<String>| {
             let text = Memo::new(move |_| words.with(of));
@@ -925,31 +1165,29 @@ impl IntoView for WorkRowView {
                     .apply_if(text.with(Option::is_none), |s| s.hide())
             })
         };
-        let is_named = move || words.with(|words| words.branch.is_some());
+        let is_named = move || words.with(|words| words.under().is_some());
         let branch = Label::new(move || fits.with(|fits| fits.branch.clone()))
             .style(|s| s.width_full().text_ellipsis());
         let branch = tooltip_label(config, branch, move || {
             words.with_untracked(|words| {
-                let branch = words.branch.clone().unwrap_or_default();
-                match &words.on {
-                    Some(on) => format!("{branch} on {on}"),
-                    None => branch,
-                }
+                let parts = [
+                    words.by.as_ref().map(|by| format!("by {by}")),
+                    words.branch.clone(),
+                    words.on.as_ref().map(|on| format!("on {on}")),
+                ];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
             })
         })
         .style(move |s| s.min_width(0.0).apply_if(!is_named(), |s| s.hide()));
-        let has_worktree = move || words.with(|words| words.has_worktree);
         // The gap is only between those that are shown.
         let of_words = Stack::horizontal()
             .children((
                 branch,
                 word(|words| words.has_no_branch.then(|| "no branch".to_string()))
                     .style(dim),
-                word(|words| words.on.as_ref().map(|on| format!("on {on}"))).style(
-                    move |s| {
-                        dim(s).apply_if(!fits.with(|fits| fits.on), |s| s.hide())
-                    },
-                ),
+                word(Words::on).style(move |s| {
+                    dim(s).apply_if(!fits.with(|fits| fits.on), |s| s.hide())
+                }),
                 word(|words| words.shows_merged.then(|| "merged".to_string())),
             ))
             .style(|s| {
@@ -959,19 +1197,19 @@ impl IntoView for WorkRowView {
                     .flex_basis(0.0)
                     .min_width(0.0)
             });
+        let place = Svg::new(move || {
+            config.get().ui_svg(words.with(|words| words.place.icon()))
+        })
+        .style(move |s| icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND));
         let second_line = Stack::horizontal()
             .children((
-                Svg::new(move || {
-                    config.get().ui_svg(match has_worktree() {
-                        true => LapceIcons::WORKTREE,
-                        false => LapceIcons::BRANCH,
-                    })
-                })
-                .style(move |s| {
-                    icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND)
+                tooltip_label(config, place, move || {
+                    words.with_untracked(|words| words.place.tip())
                 }),
                 of_words,
                 word(|words| words.is_here.then(|| "here".to_string()))
+                    .style(|s| s.margin_left(GAP)),
+                word(|words| words.is_draft().then(|| "draft".to_string()))
                     .style(|s| s.margin_left(GAP)),
                 Counts::new(
                     move || {
@@ -997,7 +1235,7 @@ impl IntoView for WorkRowView {
             .on_event_stop(listener::SecondaryClick, move |_, _| on_menu())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
-                node.set_label(words.with(|words| words.first.clone()));
+                node.set_label(words.with(Words::title));
                 let told = time.with(|(_, ago)| words.with(|words| words.told(ago)));
                 node.set_description(told);
                 node.set_selected(selected());
@@ -1008,26 +1246,147 @@ impl IntoView for WorkRowView {
     }
 }
 
+/// What came of the checks, in the room that is there for it in each row.
+struct ChecksSign {
+    pr: Memo<Option<PrWords>>,
+    config: Config,
+}
+
+impl ChecksSign {
+    fn new(pr: impl Fn() -> Option<PrWords> + 'static, config: Config) -> Self {
+        Self {
+            pr: Memo::new(move |_| pr()),
+            config,
+        }
+    }
+}
+
+impl IntoView for ChecksSign {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self { pr, config } = self;
+        let sign = move || pr.with(|pr| Some(pr.as_ref()?.checks?.sign()));
+        let icon = Svg::new(move || {
+            let (icon, _) = sign().unwrap_or((LapceIcons::CHECKS_PASSED, ""));
+            config.get().ui_svg(icon)
+        })
+        .style(move |s| {
+            let config = config.get();
+            let Some((_, color)) = sign() else {
+                return s.hide();
+            };
+            icon_style(s, &config, color).margin_right(0.0)
+        });
+        let words = move || {
+            pr.with_untracked(|pr| pr.as_ref()?.of_checks())
+                .unwrap_or_default()
+        };
+        let icon = tooltip_label(config, icon, words)
+            .style(move |s| s.apply_if(sign().is_none(), |s| s.hide()));
+        Stack::horizontal().children(icon).style(move |s| {
+            let width = config.get().ui.icon_size() as f64 + AFTER_ICON;
+            s.width(width).flex_shrink(0.0f32)
+        })
+    }
+}
+
+/// The icon and the number of a pull request, which a row with one begins with.
+struct PrNumber {
+    words: Memo<Words>,
+    config: Config,
+}
+
+impl PrNumber {
+    fn new(words: Memo<Words>, config: Config) -> Self {
+        Self { words, config }
+    }
+}
+
+impl IntoView for PrNumber {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self { words, config } = self;
+        let pr = Memo::new(move |_| words.with(|words| words.pr.clone()));
+        let icon = move || {
+            let icon = pr.with(|pr| pr.as_ref().map(PrWords::icon));
+            config
+                .get()
+                .ui_svg(icon.unwrap_or(LapceIcons::PULL_REQUEST))
+        };
+        let number = move || {
+            let number = pr.with(|pr| pr.as_ref().map(|pr| pr.number));
+            number
+                .map(|number| format!("#{number}"))
+                .unwrap_or_default()
+        };
+        let of_both = Stack::horizontal()
+            .children((
+                Svg::new(icon).style(move |s| {
+                    icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND)
+                }),
+                Label::new(number).style(move |s| {
+                    s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                }),
+            ))
+            .style(|s| s.items_center());
+        let told = move || {
+            words.with_untracked(|words| {
+                let state = words.pr.as_ref().and_then(PrWords::state);
+                let state = state.map(|state| format!(", {state}"));
+                let number = words.pr.as_ref().map_or(0, |pr| pr.number);
+                let state = state.unwrap_or_default();
+                format!("Pull request #{number}{state}: {}", words.first)
+            })
+        };
+        Stack::new()
+            .children(tooltip_label(config, of_both, told))
+            .style(move |s| {
+                s.flex_shrink(0.0f32)
+                    .margin_right(GAP)
+                    .apply_if(pr.with(Option::is_none), |s| s.hide())
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use lapce_rpc::source_control::{
-        ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn, WorkId,
-        WorkName,
+    use lapce_rpc::{
+        github::{Checks, PullRequest, PullRequestState},
+        source_control::{
+            ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn, WorkId,
+            WorkName,
+        },
     };
 
-    use super::{Fits, Item, Order, Words, ago, at, in_place_of_list};
+    use super::{
+        Fits, Item, Order, Place, PrWords, Words, ago, at, in_place_of_list,
+    };
     use crate::{
-        all_work::WorkRow,
+        all_work::{PullRequestOfRow, RowId, WorkRow},
+        config::icon::LapceIcons,
         panel::review_view::{Kind, Said},
     };
 
-    fn id(name: &str) -> WorkId {
-        WorkId::Branch(format!("refs/heads/{name}"))
+    fn id(name: &str) -> RowId {
+        RowId::Work(WorkId::Branch(format!("refs/heads/{name}")))
+    }
+
+    fn row(git: ListedWork) -> WorkRow {
+        WorkRow {
+            id: RowId::Work(git.id.clone()),
+            git: Some(git),
+            pull_request: None,
+            makes_worktree: false,
+        }
     }
 
     fn work(name: &str) -> ListedWork {
         ListedWork {
-            id: id(name),
+            id: WorkId::Branch(format!("refs/heads/{name}")),
             name: WorkName::Branch(format!("refs/heads/{name}")),
             short: name.to_string(),
             worktree: None,
@@ -1040,6 +1399,7 @@ mod tests {
             },
             changed: 0,
             is_merged: false,
+            has_changes: false,
             lines: Some(ChangedLines {
                 added: 39,
                 removed: 18,
@@ -1053,26 +1413,22 @@ mod tests {
             let is_merged = name.starts_with('-');
             let mut git = work(name.trim_start_matches('-'));
             git.is_merged = is_merged;
-            WorkRow {
-                id: git.id.clone(),
-                git: Some(git),
-                makes_worktree: false,
-            }
+            self::row(git)
         };
         names.split_whitespace().map(row).collect()
     }
 
-    fn name(id: &WorkId) -> &str {
+    fn name(id: &RowId) -> &str {
         match id {
-            WorkId::Branch(name) => name.rsplit('/').next().unwrap(),
-            WorkId::Worktree(_) => unreachable!(),
+            RowId::Work(WorkId::Branch(name)) => name.rsplit('/').next().unwrap(),
+            _ => unreachable!(),
         }
     }
 
     fn shown(items: &[Item]) -> String {
         let name = |item: &Item| match item {
             Item::Work(id) => name(id).to_string(),
-            Item::Merged => "|".to_string(),
+            Item::Done => "|".to_string(),
         };
         items.iter().map(name).collect::<Vec<_>>().join(" ")
     }
@@ -1140,7 +1496,7 @@ mod tests {
         let of = |change: fn(&mut ListedWork)| {
             let mut work = work("b");
             change(&mut work);
-            let words = Words::of(&work);
+            let words = Words::of(&row(work));
             (words.first.clone(), words.told("2 days ago"))
         };
         let both = |first: &str, told: &str| (first.to_string(), told.to_string());
@@ -1165,12 +1521,158 @@ mod tests {
         assert_eq!(on_a_commit, both("Title of b", &format!("b, {lines}")));
     }
 
+    fn pull_request() -> PullRequestOfRow {
+        PullRequestOfRow {
+            of: PullRequest {
+                number: 12,
+                url: String::new(),
+                title: "Its title".to_string(),
+                state: PullRequestState::Open,
+                is_draft: false,
+                author: Some("ann".to_string()),
+                head: "its\u{202e}/head".to_string(),
+                head_commit: String::new(),
+                head_repository: None,
+                head_owner: None,
+                base: "base".to_string(),
+                base_commit: String::new(),
+                is_from_another: false,
+                lines: Some(ChangedLines {
+                    added: 1,
+                    removed: 2,
+                }),
+                updated: 0,
+                checks: Checks::default(),
+                asks_review: false,
+                is_reviewed: false,
+            },
+            is_own: true,
+            is_on_another: false,
+            not_pushed: Some(0),
+            branch: None,
+        }
+    }
+
+    #[test]
+    fn a_row_with_a_pull_request_begins_with_that() {
+        let of = |git: Option<ListedWork>, change: fn(&mut PullRequestOfRow)| {
+            let mut pr = pull_request();
+            change(&mut pr);
+            let words = Words::of(&WorkRow {
+                id: id("any"),
+                git,
+                pull_request: Some(pr),
+                makes_worktree: false,
+            });
+            assert_eq!(words.title(), "Pull request 12, Its title");
+            let under = [words.under(), words.on()];
+            let under = under
+                .into_iter()
+                .flatten()
+                .chain(words.after().map(Into::into));
+            (under.collect::<Vec<_>>().join(" "), words.told("now"))
+        };
+        let both = |shown: &str, told: &str| (shown.to_string(), told.to_string());
+        let mut git = work("b");
+        let lines = "39 added, 18 removed, now";
+        let plain = of(Some(git.clone()), |_| {});
+        assert_eq!(
+            plain,
+            both("b", &format!("b, {lines}")),
+            "the branch's lines"
+        );
+        git.title = None;
+        assert_eq!(of(Some(git.clone()), |_| {}), plain, "without a commit");
+        let draft = of(Some(git.clone()), |pr| {
+            pr.of.is_draft = true;
+            pr.of.checks.running = 1;
+            pr.not_pushed = Some(2);
+        });
+        let told =
+            format!("draft, Checks running, 2 commits not pushed, b, {lines}");
+        assert_eq!(draft, both("b draft", &told));
+        let theirs = of(Some(git.clone()), |pr| pr.is_own = false);
+        assert_eq!(theirs, both("by ann", &format!("by ann, b, {lines}")));
+        git.is_merged = true;
+        git.is_this_windows = true;
+        let merged = of(Some(git), |pr| {
+            pr.of.state = PullRequestState::Merged;
+            pr.of.is_draft = true;
+            pr.of.checks.passed = 1;
+        });
+        let told = format!("merged, b, This window, {lines}");
+        assert_eq!(merged, both("b here", &told), "its icon says merged");
+        let alone = of(None, |pr| {
+            pr.is_on_another = true;
+            pr.of.checks.passed = 3;
+        });
+        let told = "Checks passed, its/head, on base, pull request only, \
+                    1 added, 2 removed, now";
+        assert_eq!(alone, both("its/head on base", told));
+        let theirs = of(None, |pr| {
+            pr.is_on_another = true;
+            pr.is_own = false;
+        });
+        let told = "by ann, its/head, on base, pull request only, 1 added, \
+                    2 removed, now";
+        assert_eq!(theirs, both("by ann", told));
+    }
+
+    #[test]
+    fn the_place_of_a_branch_has_a_sign() {
+        let mut row = row(work("b"));
+        assert_eq!(Words::of(&row).place, Place::Branch);
+        row.git.as_mut().unwrap().worktree = Some("/b".into());
+        row.pull_request = Some(pull_request());
+        assert_eq!(Words::of(&row).place, Place::Worktree);
+        row.git = None;
+        assert_eq!(Words::of(&row).place, Place::NotHere);
+        // Git lists no branch without commits of its own.
+        row.pull_request.as_mut().unwrap().branch = Some("mine".to_string());
+        let words = Words::of(&row);
+        assert_eq!(words.place, Place::Branch);
+        assert_eq!(words.under().as_deref(), Some("mine"));
+        assert!(!words.told("now").contains("pull request only"));
+    }
+
+    #[test]
+    fn the_checks_have_failed_as_soon_as_one_has() {
+        let of = |[failed, cancelled, running, passed]: [usize; 4], state| {
+            let mut pr = pull_request();
+            pr.not_pushed = None;
+            pr.of.checks = Checks {
+                failed,
+                cancelled,
+                running,
+                passed,
+            };
+            pr.of.state = state;
+            let words = PrWords::of(&pr);
+            let icon = words.checks.map(|checks| checks.sign().0);
+            Some((icon?, words.of_checks()?))
+        };
+        let open = PullRequestState::Open;
+        let said = |icon, words: &str| Some((icon, words.to_string()));
+        let failed = LapceIcons::CHECKS_FAILED;
+        assert_eq!(of([0, 0, 0, 0], open), None);
+        let passed = said(LapceIcons::CHECKS_PASSED, "Checks passed");
+        assert_eq!(of([0, 0, 0, 5], open), passed);
+        let running = said(LapceIcons::CHECKS_RUNNING, "Checks running");
+        assert_eq!(of([0, 0, 1, 5], open), running);
+        assert_eq!(of([1, 0, 1, 5], open), said(failed, "Checks failed"));
+        let not_passed = said(failed, "Checks not passed, 1 cancelled");
+        assert_eq!(of([0, 1, 1, 5], open), not_passed);
+        let both = said(failed, "Checks failed, 2 cancelled");
+        assert_eq!(of([1, 2, 0, 5], open), both);
+        assert_eq!(of([1, 0, 0, 0], PullRequestState::Closed), None);
+    }
+
     #[test]
     fn a_narrow_panel_leaves_out_the_lines_and_then_the_name_after_on() {
         let mut work = work("review");
         work.stands_on.base = ReviewBase::Named("refs/heads/panel".into());
         work.stands_on.short = "panel".into();
-        let words = Words::of(&work);
+        let words = Words::of(&row(work));
         // Ten points for each letter.
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
@@ -1194,7 +1696,7 @@ mod tests {
         work.lines = None;
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |work: &ListedWork, panel| {
-            Fits::of(&Words::of(work), "2d", 13.0, panel, width)
+            Fits::of(&Words::of(&row(work.clone())), "2d", 13.0, panel, width)
         };
         let of_branch = |panel| {
             let fits = fits(&work, panel);
@@ -1244,7 +1746,8 @@ mod tests {
         assert_eq!(
             in_place_of_list(true, Some(&repository), true),
             Some(Some(plain("No branches yet.").more(
-                "A branch or a worktree is listed here once it changes something."
+                "A branch, a worktree or a pull request is listed here once it \
+                 changes something."
             )))
         );
         assert_eq!(

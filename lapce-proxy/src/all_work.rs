@@ -522,7 +522,7 @@ fn was_at(
         if !commits.contains(&entry.new) {
             continue;
         }
-        let first = (entry.at, came_to(&entry.words));
+        let first = (entry.at, came_to(entry));
         if let Some(known) = found.get_mut(&entry.new) {
             *known = first.min(*known);
             continue;
@@ -596,10 +596,13 @@ impl Began {
     }
 }
 
-fn came_to(words: &str) -> bool {
-    let words = words.to_lowercase();
-    let made_elsewhere = ["branch: created", "branch: reset", "reset:"];
-    made_elsewhere.iter().any(|start| words.starts_with(start))
+/// Whether the commit was there before the branch was at it.
+fn came_to(entry: &Entry) -> bool {
+    let words = entry.words.to_lowercase();
+    let made_elsewhere = ["branch: reset", "reset:"];
+    // The first entry can be that of a fetch, which has "storing head".
+    entry.old.is_zero()
+        || made_elsewhere.iter().any(|start| words.starts_with(start))
         || words.trim_end().ends_with("fast-forward")
 }
 
@@ -761,6 +764,7 @@ impl Looker {
                     .max(looked.and_then(|looked| looked.newest))
                     .unwrap_or_default(),
                 is_merged: self.is_in_default(row) && !has_changes,
+                has_changes,
                 lines,
             })
         };
@@ -1073,7 +1077,7 @@ impl Looker {
                 short: short_of(name).to_string(),
                 worktree: tree.map(|tree| tree.folder.clone()),
                 is_this_windows: tree.is_some_and(|tree| tree.is_this_windows),
-                title: has_commits.then(|| title_of(&commit)).flatten(),
+                title: None,
                 time: Some(commit.time().seconds()),
                 head: Some(head),
                 has_commits,
@@ -1117,7 +1121,7 @@ impl Looker {
                 short,
                 worktree: Some(tree.folder.clone()),
                 is_this_windows: tree.is_this_windows,
-                title: commit.as_ref().filter(|_| has_commits).and_then(title_of),
+                title: None,
                 time: commit.as_ref().map(|commit| commit.time().seconds()),
                 head: tree.head,
                 has_commits,
@@ -1160,6 +1164,11 @@ impl Looker {
                     row.base = base.clone();
                     row.base_short = short_of(name).to_string();
                 }
+            }
+        }
+        for (row, parted) in rows.iter_mut().zip(&partings) {
+            if row.has_commits {
+                row.title = title_of_own(repo, row, parted.as_ref())?;
             }
         }
         rows.sort_by_key(|row| Reverse(row.time));
@@ -1791,6 +1800,47 @@ fn walk(
     Ok(walk)
 }
 
+/// That of the last commit that `row` has beside those of what it stands on. What others have taken
+/// in tells nothing of the work, so no merge has one.
+fn title_of_own(
+    repo: &Repository,
+    row: &Row,
+    parted: Option<&Parted>,
+) -> Result<Option<String>> {
+    let Some(head) = row.head else {
+        return Ok(None);
+    };
+    let Some(parted) = parted.filter(|parted| !parted.own.is_empty()) else {
+        // Of one that is merged only the last commit is known.
+        let commit = repo.find_commit(head)?;
+        let is_merge = commit.parent_count() > 1;
+        return Ok(title_of(&commit).filter(|_| !is_merge));
+    };
+    let of_base = row.commit.map(|commit| parted.from.of(commit));
+    let of_base = of_base.unwrap_or_default();
+    let mut left = BinaryHeap::new();
+    let mut seen = HashSet::new();
+    let mut add = |left: &mut BinaryHeap<_>, commit: Oid| -> Result<()> {
+        let is_own = parted.own.contains(&commit) && !of_base.contains(&commit);
+        if is_own && seen.insert(commit) {
+            let time = repo.find_commit(commit)?.time().seconds();
+            left.push((time, commit));
+        }
+        Ok(())
+    };
+    add(&mut left, head)?;
+    while let Some((_, commit)) = left.pop() {
+        let parents = &parted.from.commits[&commit];
+        if parents.len() <= 1 {
+            return Ok(title_of(&repo.find_commit(commit)?));
+        }
+        for parent in parents {
+            add(&mut left, *parent)?;
+        }
+    }
+    Ok(None)
+}
+
 fn title_of(commit: &Commit) -> Option<String> {
     let title = String::from_utf8_lossy(commit.summary_bytes()?).into_owned();
     (!title.is_empty()).then_some(title)
@@ -2138,6 +2188,68 @@ mod tests {
         repo.git("branch -q -D gone");
         let same = ["one on main +1 -0", "two on main +1 -0"];
         assert_eq!(told(&repo), same, "two at one commit");
+    }
+
+    /// Nothing says then that one was made of the other.
+    #[test]
+    fn branches_that_came_from_another_clone_do_not_stand_on_each_other() {
+        let mut other = Repo::new();
+        other.git("checkout -q -b work");
+        other.add("work", 1);
+        other.git("branch a-copy");
+        let mut repo = Repo::new();
+        let from = other.root.display().to_string().replace('\\', "/");
+        let heads = "refs/heads/work:refs/heads/work";
+        repo.git(&format!("fetch -q {from} main {heads}"));
+        repo.git("reset -q --hard FETCH_HEAD");
+        repo.git(&format!(
+            "fetch -q {from} refs/heads/a-copy:refs/heads/a-copy"
+        ));
+        let same = ["a-copy on main +1 -0", "work on main +1 -0"];
+        assert_eq!(told(&repo), same);
+        repo.git("branch -q made work");
+        let has_it = |of: &String| of.starts_with("made on ");
+        assert!(told(&repo).iter().any(has_it), "{:?}", told(&repo));
+    }
+
+    #[test]
+    fn the_title_is_that_of_the_last_commit_of_its_own_that_is_no_merge() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b low");
+        repo.add("low", 1);
+        repo.git("checkout -q main");
+        repo.add("in-main", 1);
+        repo.git("checkout -q -b high low");
+        let title = |repo: &Repo, name: &str| {
+            seen(repo, &repo.root)[name]
+                .title
+                .clone()
+                .unwrap_or_default()
+        };
+        assert_eq!(title(&repo, "high"), "", "it has none");
+        repo.add("high", 1);
+        repo.git("merge -q --no-edit main");
+        assert_eq!(title(&repo, "high"), "high");
+        repo.git("checkout -q low");
+        repo.add("lower", 1);
+        repo.git("checkout -q high");
+        repo.git("merge -q --no-edit low");
+        assert_eq!(title(&repo, "high"), "high", "not the lower one's");
+        repo.git("checkout -q -b merges low");
+        repo.git("merge -q --no-ff --no-edit main");
+        assert_eq!(title(&repo, "merges"), "", "nothing but a merge");
+        repo.add("after", 1);
+        assert_eq!(title(&repo, "merges"), "after");
+        // Without a branch, and then as one that main has.
+        repo.git("checkout -q --detach high");
+        repo.add("loose", 1);
+        repo.git("merge -q --no-ff --no-edit merges");
+        let list = seen(&repo, &repo.root);
+        let own = list.values().find(|work| work.is_this_windows).unwrap();
+        assert_eq!(own.title.as_deref(), Some("loose"));
+        repo.git("checkout -q main");
+        repo.git("merge -q --no-ff --no-edit high");
+        assert_eq!(title(&repo, "high"), "", "of main it has none");
     }
 
     #[test]
@@ -2551,6 +2663,7 @@ mod tests {
         let now = |repo: &Repo| seen(repo, &repo.root).remove("work");
         assert_eq!(now(&repo), None);
         fs::write(folder.join("new"), "1\n2\n").unwrap();
+        assert!(now(&repo).unwrap().has_changes);
         let time = |time| {
             let file = fs::File::options().write(true).open(folder.join("new"));
             let time = std::time::UNIX_EPOCH + Duration::from_secs(time);

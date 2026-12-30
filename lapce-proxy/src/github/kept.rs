@@ -18,6 +18,7 @@ use lapce_rpc::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    checks::{answer_of_last_checks, is_doubtful, of_last_checks, without_doubtful},
     gh::Gh,
     question::{About, about, answer_of_heads, of_heads},
     remotes::{Branch, Found},
@@ -29,6 +30,9 @@ const YOUNG: Duration = Duration::from_secs(10);
 /// How many branches are asked for in one question, and in all.
 const IN_ONE: usize = 100;
 const AT_MOST: usize = 300;
+
+/// Of how many pull requests the checks are asked for in one question.
+const CHECKS_IN_ONE: usize = 20;
 
 /// How long the answer for a branch stays that is not here.
 const STAYS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -139,6 +143,8 @@ impl Kept {
         let mut on_disk = self.read(of);
         let mut login = on_disk.last.clone();
         let mut known = on_disk.by_login.remove(&login).unwrap_or_default();
+        // Those whose checks are as GitHub has counted them.
+        let mut counted = Vec::new();
         if !is_younger(known.asked, self.young) {
             let answer = gh.ask(&of.host, &about(of));
             match answer.and_then(|answer| About::of(&of.host, answer)) {
@@ -156,6 +162,7 @@ impl Kept {
                         return known.told(found, branches, &login, error);
                     }
                     known.said = [error, None];
+                    counted.clone_from(&known.listed);
                 }
                 Err(err) => {
                     return known.told(found, branches, &login, Some(err));
@@ -198,9 +205,11 @@ impl Kept {
                 break;
             };
             for of in answers.into_iter().flat_map(|(_, list)| list) {
+                counted.push(of.number);
                 known.put(of);
             }
         }
+        known.ask_for_last_checks(gh, of, &counted);
         known.said[1] = error;
         known.forget(of, branches);
         let told = known.told(found, branches, &login, known.said());
@@ -301,6 +310,38 @@ impl Known {
                 };
             }
             None => self.pull_requests.push(new),
+        }
+    }
+
+    /// Has the checks of `counted` by the last of each, or says only what the counts can tell.
+    fn ask_for_last_checks(
+        &mut self,
+        gh: &Gh,
+        of: &GithubRepository,
+        counted: &[u64],
+    ) {
+        let mut doubtful: Vec<_> = self
+            .pull_requests
+            .iter_mut()
+            .filter(|of| counted.contains(&of.number) && is_doubtful(&of.checks))
+            .collect();
+        let mut is_reached = true;
+        for some in doubtful.chunks_mut(CHECKS_IN_ONE) {
+            let mut last = HashMap::new();
+            if is_reached {
+                let numbers: Vec<_> = some.iter().map(|of| of.number).collect();
+                match gh.ask(&of.host, &of_last_checks(of, &numbers)) {
+                    Ok(answer) => last = answer_of_last_checks(&answer),
+                    Err(err) => {
+                        tracing::error!("{err:?}");
+                        is_reached = false;
+                    }
+                }
+            }
+            for of in some {
+                let known = last.remove(&of.number);
+                of.checks = known.unwrap_or_else(|| without_doubtful(&of.checks));
+            }
         }
     }
 

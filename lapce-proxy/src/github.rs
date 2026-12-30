@@ -7,68 +7,132 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
-    github::FromGithub,
+    github::{FromGithub, OfBranch},
 };
 use parking_lot::Mutex;
 
 use self::{
     gh::{GITHUB, Gh},
     kept::Kept,
+    matched::matched,
     remotes::{Found, SshHosts, branches, repositories},
 };
 use crate::dispatch::WorkspaceRepository;
 
+mod checks;
 mod gh;
 mod kept;
+mod matched;
 mod question;
 mod remotes;
+
+enum News {
+    /// The app wants what is new at GitHub.
+    Asked,
+    /// Something in the repository is another.
+    Git,
+}
 
 /// Asks GitHub each time that the app wants it, on a thread of its own that ends with this.
 #[derive(Default)]
 pub struct AsksGithub {
-    thread: Mutex<Option<Sender<()>>>,
+    thread: Mutex<Option<Sender<News>>>,
 }
 
 impl AsksGithub {
     pub fn ask(&self, workspace: &Path, core_rpc: &CoreRpcHandler) {
         let mut thread = self.thread.lock();
         let sender = thread.get_or_insert_with(|| {
-            let (sender, asked) = unbounded();
+            let (sender, news) = unbounded();
             let workspace = workspace.to_path_buf();
             let core_rpc = core_rpc.clone();
-            thread::spawn(move || run(&workspace, asked, &core_rpc));
+            thread::spawn(move || run(&workspace, news, &core_rpc));
             sender
         });
-        if let Err(err) = sender.send(()) {
+        if let Err(err) = sender.send(News::Asked) {
+            tracing::error!("{err:?}");
+        }
+    }
+
+    /// Something in the workspace's repository is another, as a branch that has new commits.
+    pub fn has_news(&self) {
+        if let Some(sender) = &*self.thread.lock()
+            && let Err(err) = sender.send(News::Git)
+        {
             tracing::error!("{err:?}");
         }
     }
 }
 
-fn run(workspace: &Path, asked: Receiver<()>, core_rpc: &CoreRpcHandler) {
+/// What the app has.
+#[derive(Default)]
+struct Told {
+    repositories: Vec<FromGithub>,
+    branches: Vec<OfBranch>,
+}
+
+impl Told {
+    fn tell(
+        &mut self,
+        repositories: Vec<FromGithub>,
+        branches: Vec<OfBranch>,
+        core_rpc: &CoreRpcHandler,
+    ) {
+        if self.repositories == repositories && self.branches == branches {
+            return;
+        }
+        *self = Self {
+            repositories,
+            branches,
+        };
+        core_rpc.notification(CoreNotification::FromGithub {
+            repositories: self.repositories.clone(),
+            branches: self.branches.clone(),
+        });
+    }
+}
+
+fn run(workspace: &Path, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
     let Some(folder) = Directory::cache_directory() else {
         return;
     };
     let kept = Kept::new(folder.join("github"));
-    let mut told = Vec::new();
-    while asked.recv().is_ok() {
+    let mut told = Told::default();
+    while let Ok(first) = news.recv() {
         // Those that came while it was asking want one answer.
-        while asked.try_recv().is_ok() {}
-        let ssh = SshHosts::default();
-        let before = told.clone();
-        let mut tell = |all: &[FromGithub]| {
-            if told != all {
-                told = all.to_vec();
-                core_rpc.notification(CoreNotification::FromGithub {
-                    repositories: told.clone(),
-                });
+        let all: Vec<_> = [first].into_iter().chain(news.try_iter()).collect();
+        let is_asked = all.iter().any(|news| matches!(news, News::Asked));
+        let done = match is_asked {
+            true => {
+                let before = told.repositories.clone();
+                let mut tell = |all: &[FromGithub], branches: Vec<OfBranch>| {
+                    told.tell(all.to_vec(), branches, core_rpc);
+                };
+                let ssh = SshHosts::default();
+                ask(&Gh::default(), &kept, workspace, ssh, before, &mut tell)
             }
+            false => matched_again(workspace, &mut told, core_rpc),
         };
-        let gh = Gh::default();
-        if let Err(err) = ask(&gh, &kept, workspace, ssh, before, &mut tell) {
+        if let Err(err) = done {
             tracing::error!("{err:?}");
         }
     }
+}
+
+/// Without asking GitHub.
+fn matched_again(
+    workspace: &Path,
+    told: &mut Told,
+    core_rpc: &CoreRpcHandler,
+) -> Result<()> {
+    if told.repositories.is_empty() {
+        return Ok(());
+    }
+    let files = WorkspaceRepository::of(workspace)?;
+    let branches = branches(&files.repo, &[], &mut SshHosts::default())?;
+    let matched = matched(&files.repo, &branches, &told.repositories);
+    told.tell(told.repositories.clone(), matched, core_rpc);
+    Ok(())
 }
 
 /// Tells what is kept if nothing was told `before`, and then what is new.
@@ -78,10 +142,10 @@ fn ask(
     workspace: &Path,
     mut ssh: SshHosts,
     before: Vec<FromGithub>,
-    tell: &mut dyn FnMut(&[FromGithub]),
+    tell: &mut dyn FnMut(&[FromGithub], Vec<OfBranch>),
 ) -> Result<()> {
     let Ok(files) = WorkspaceRepository::of(workspace) else {
-        tell(&[]);
+        tell(&[], Vec::new());
         return Ok(());
     };
     let repo = &files.repo;
@@ -94,10 +158,11 @@ fn ask(
         host == GITHUB || login.is_ok()
     });
     if found.is_empty() {
-        tell(&[]);
+        tell(&[], Vec::new());
         return Ok(());
     }
     let branches = branches(repo, &found, &mut ssh)?;
+    let mut tell = |all: &[FromGithub]| tell(all, matched(repo, &branches, all));
     let mut all = before;
     if all.is_empty() {
         all = with_parents(&found, &|found| kept.told(found, &branches));
@@ -166,7 +231,7 @@ mod tests {
     };
 
     use lapce_core::process::Start;
-    use lapce_rpc::github::{FromGithub, GithubError, PullRequestState};
+    use lapce_rpc::github::{Checks, FromGithub, GithubError, PullRequestState};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -191,9 +256,16 @@ case "$1 $2" in
     exit 0
     ;;
 esac
+question=$(cat)
+kind=asked
+case "$question" in *LastChecks*) kind=checks ;; esac
 n=1
-while ! mkdir "asked-$n" 2>/dev/null; do n=$((n + 1)); done
-cat > "asked-$n/question"
+while ! mkdir "$kind-$n" 2>/dev/null; do n=$((n + 1)); done
+printf '%s' "$question" > "$kind-$n/question"
+if [ $kind = checks ]; then
+    cat checks
+    exit
+fi
 [ -e slow ] && sleep 0.5
 [ -e hangs ] && exec sleep 100
 [ -e floods ] && . ./floods
@@ -268,7 +340,11 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         }
 
         fn questions(&self) -> Vec<Value> {
-            let read = |n: usize| self.read(&format!("asked-{n}/question"));
+            self.questions_of("asked")
+        }
+
+        fn questions_of(&self, kind: &str) -> Vec<Value> {
+            let read = |n: usize| self.read(&format!("{kind}-{n}/question"));
             let all = (1..).map(read).take_while(|text| !text.is_empty());
             all.map(|text| serde_json::from_str(&text).unwrap())
                 .collect()
@@ -286,7 +362,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         /// All that is told.
         fn ask_with(&self, gh: &Gh) -> Vec<Vec<FromGithub>> {
             let mut told = Vec::new();
-            let mut tell = |all: &[FromGithub]| told.push(all.to_vec());
+            let mut tell = |all: &[FromGithub], _| told.push(all.to_vec());
             let ssh = SshHosts::default();
             let (kept, root) = (self.kept(), &self.repo.root);
             ask(gh, &kept, root, ssh, Vec::new(), &mut tell).unwrap();
@@ -494,7 +570,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
                 let root = &setup.repo.root;
                 scope.spawn(move || {
                     let mut last = Vec::new();
-                    let mut tell = |all: &[FromGithub]| last = all.to_vec();
+                    let mut tell = |all: &[FromGithub], _| last = all.to_vec();
                     let ssh = SshHosts::default();
                     ask(&gh, &kept, root, ssh, Vec::new(), &mut tell).unwrap();
                     last
@@ -514,6 +590,64 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         assert_eq!(questions.len(), 3);
         assert_eq!(questions[2]["variables"]["h0"], "other");
         assert_eq!(questions[2]["variables"]["h1"], Value::Null);
+    }
+
+    #[test]
+    fn a_check_that_ran_again_counts_as_it_was_last() {
+        let setup = Setup::of_lapce();
+        let of = |setup: &Setup, number: u64| {
+            let mut all = setup.ask_one().pull_requests.into_iter();
+            all.find(|of| of.number == number).unwrap().checks
+        };
+        // Without an answer the ones that were cancelled say nothing.
+        let running = Checks {
+            running: 1,
+            ..Checks::default()
+        };
+        setup.answers(2, &about(&[]));
+        assert_eq!(of(&setup, 4304), running);
+        assert_eq!(setup.ask_one().error, None);
+        let passed = Checks {
+            passed: 8,
+            ..Checks::default()
+        };
+        setup.put(
+            "checks",
+            &whole(include_str!("github/recorded/checks.json")),
+        );
+        let counts = "/data/own/nodes/0/commits/nodes/0/commit/statusCheckRollup\
+            /contexts/checkRunCountsByState";
+        let one_failed = json!([{"state": "FAILURE", "count": 1}]);
+        setup.answers(3, &about(&[(counts, one_failed)]));
+        assert_eq!(of(&setup, 4304), passed);
+        let questions = setup.questions_of("checks");
+        assert_eq!(questions.len(), 3);
+        assert_eq!(questions[2]["variables"]["h0"], 4304);
+        assert_eq!(questions[2]["variables"]["h1"], Value::Null, "no other one");
+
+        // One that is known by its branch alone.
+        let mut setup = setup;
+        setup.repo.git("branch work");
+        setup.pushed("work");
+        let mut node: Value = serde_json::from_str(&about(&[])).unwrap();
+        let mut node = node.pointer_mut("/data/own/nodes/0").unwrap().take();
+        let none = ("/data/own/nodes", json!([]));
+        setup.answers(4, &about(&[none]));
+        let worked_out = json!({"data": {"repository": {"h0": node.clone()}}});
+        for name in ["additions", "deletions", "commits"] {
+            node.as_object_mut().unwrap().remove(name);
+        }
+        let head = json!({"data": {"repository": {"h0": {"nodes": [node]}}}});
+        setup.answers(5, &head.to_string());
+        setup.answers(6, &worked_out.to_string());
+        assert_eq!(of(&setup, 4304), passed);
+        assert_eq!(setup.questions().len(), 6);
+        assert_eq!(setup.questions_of("checks").len(), 4);
+        // Who asks right after another is told the same, without a question.
+        setup.young = Duration::from_secs(100);
+        assert_eq!(of(&setup, 4304), passed);
+        assert_eq!(setup.questions().len(), 6);
+        assert_eq!(setup.questions_of("checks").len(), 4);
     }
 
     #[test]
@@ -717,8 +851,9 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         assert_eq!(questions[1]["variables"]["h4"], "-f");
         let query = questions[1]["query"].as_str().unwrap();
         assert!(!query.contains("a;x"), "{query}");
+        assert_eq!(setup.questions_of("checks").len(), 1);
         let ask = "api graphql --hostname github.com --include --input -\n";
-        let calls = format!("auth token --hostname github.com\n{}", ask.repeat(4));
+        let calls = format!("auth token --hostname github.com\n{}", ask.repeat(5));
         assert_eq!(setup.read("calls"), calls);
     }
 
