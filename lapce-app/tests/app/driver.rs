@@ -205,7 +205,18 @@ impl Fixture {
             opens: Some(std::path::PathBuf::new()),
         };
         fixture.write_settings();
+        // Most tests are of the files alone.
+        let db = fixture.profile.path().join("config").join("db");
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::write(db.join("review_tree"), "false").unwrap();
         fixture
+    }
+
+    /// The files of a review are under their folders, as at the first start.
+    pub fn with_review_tree(self) -> Fixture {
+        let db = self.profile.path().join("config").join("db");
+        std::fs::remove_file(db.join("review_tree")).unwrap();
+        self
     }
 
     /// Installs a plugin in the profile: `volt.toml` and its files, by name.

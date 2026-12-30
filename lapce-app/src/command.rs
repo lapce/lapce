@@ -696,6 +696,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "review_choose_base")]
     ReviewChooseBase,
 
+    #[strum(message = "Review: Toggle Tree")]
+    #[strum(serialize = "review_toggle_tree")]
+    ReviewToggleTree,
+
     #[strum(message = "Review: Next File")]
     #[strum(serialize = "review_next_file")]
     ReviewNextFile,
@@ -971,6 +975,7 @@ impl LapceWorkbenchCommand {
             | SourceControlCopyActiveFileRemoteUrl
             | ToggleReview
             | ReviewChooseBase
+            | ReviewToggleTree
             | ReviewNextFile
             | ReviewPreviousFile
             | OtherSideOfDiff

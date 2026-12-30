@@ -117,7 +117,10 @@ use crate::{
     plugin::{PluginData, plugin_info_view},
     pointer::{DoneClick, keep_back_clicks},
     quit::Leaving,
-    review::{all_comments::AllComments, all_marks::AllMarks, sending::Sending},
+    review::{
+        all_comments::AllComments, all_marks::AllMarks, folds::AllFolds,
+        sending::Sending,
+    },
     settings::{settings_view, theme_color_settings_view},
     status::status,
     tab_name::{self, TabName, TabNameView},
@@ -240,6 +243,7 @@ pub struct AppData {
     pub comments: AllComments,
     pub marks: AllMarks,
     pub sending: Sending,
+    pub folds: AllFolds,
 }
 
 impl AppData {
@@ -315,6 +319,7 @@ impl AppData {
                 active_window.read_only(),
                 app_command,
             ),
+            folds: AllFolds::new(db.comments_folder()),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -501,6 +506,7 @@ impl AppData {
         }
         self.comments.flush();
         self.marks.flush();
+        self.folds.flush();
         self.end_compositions();
         if let Err(err) = LapceDb::global().save_app_now(self) {
             tracing::error!("{:?}", err);
@@ -592,6 +598,7 @@ impl AppData {
                 if is_last {
                     self.comments.flush();
                     self.marks.flush();
+                    self.folds.flush();
                     if let Err(err) = db.save_app_now(self) {
                         tracing::error!("{:?}", err);
                     }
@@ -795,6 +802,7 @@ impl AppData {
             self.comments.clone(),
             self.marks.clone(),
             self.sending.clone(),
+            self.folds.clone(),
         );
 
         {

@@ -818,9 +818,13 @@ fn has_an_icon(lapce: &mut Lapce, text: &str, expected: bool) {
 /// Holds that the text that begins with `text` takes more than one line and stays in the panel.
 #[track_caller]
 fn assert_whole(lapce: &mut Lapce, text: &str) {
-    let (panel_x, _, panel_width, _) = lapce.node_bounds("Button \"Base\"");
+    // Where the list is shown the button for the tree is beside that of the base.
+    let o = lapce.snapshot();
+    let last = ["Button \"Show as Tree\"", "Button \"Base\""];
+    let last = last.iter().find_map(|name| find_node(&o, name));
+    let (last, _, last_width, _) = bounds(last.unwrap()).unwrap();
     let (x, _, width, height) = lapce.node_bounds(&format!("Label value=\"{text}"));
-    assert!(x + width <= panel_x + panel_width, "{text}: {x} {width}");
+    assert!(x + width <= last + last_width, "{text}: {x} {width}");
     assert!(height > 30.0, "{text}: {height}");
 }
 
