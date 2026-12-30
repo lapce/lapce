@@ -15,9 +15,9 @@ use super::{Watchee, mode_from_bool};
 
 type Begin = dyn FnMut(&Path, bool) -> Result<RecommendedWatcher> + Send;
 
-/// A stream of FSEvents for each path, and a look at the time of each file that gets none. One
-/// for all is ended and begun anew as paths come and go, and loses reports on the way. notify gives
-/// only so many in a process, as beyond that macOS closes files of the process.
+/// A stream of FSEvents for each folder, and a look at the time of each file that is in none of
+/// them. One stream for all is ended and begun anew as paths come and go, and loses reports on the
+/// way. A file gets none, as macOS has 1024 for all programs together.
 pub(super) struct Inner {
     sender: Sender<Result<Event>>,
     begin: Box<Begin>,
@@ -25,6 +25,7 @@ pub(super) struct Inner {
     streams: HashMap<PathBuf, (bool, RecommendedWatcher)>,
     looks: Option<PollWatcher>,
     looked_at: HashSet<PathBuf>,
+    look_every: Duration,
 }
 
 impl Inner {
@@ -45,6 +46,7 @@ impl Inner {
             streams: HashMap::new(),
             looks: None,
             looked_at: HashSet::new(),
+            look_every: Duration::from_secs(1),
         }
     }
 
@@ -64,12 +66,9 @@ impl Inner {
         }
         let mut in_order: Vec<_> =
             wanted.iter().map(|(of, all)| (*of, *all)).collect();
-        // Folders first, as a file in one needs no stream of its own.
+        // Those with all that is in them first, as what is in one needs nothing of its own.
         in_order.sort_by_key(|(path, recursive)| (Reverse(*recursive), *path));
-        // The files' ones make room. A folder's goes once the files in it have their own.
-        self.streams
-            .retain(|path, (all, _)| *all || wanted.contains_key(path.as_path()));
-        let mut rest = HashSet::new();
+        let mut files = HashSet::new();
         for (path, recursive) in in_order {
             let is_there = self
                 .streams
@@ -78,22 +77,24 @@ impl Inner {
             if is_there || self.is_in_a_stream(path, &wanted) {
                 continue;
             }
+            // One that is looked at can be gone for a while.
+            if self.looked_at.contains(path) || !path.is_dir() {
+                files.insert(path.to_path_buf());
+                continue;
+            }
             match (self.begin)(path, recursive) {
                 Ok(stream) => {
                     self.streams.insert(path.to_path_buf(), (recursive, stream));
                 }
+                // A look at all that is in it would take too long.
                 Err(err) => {
-                    tracing::error!("{} is not watched: {:?}", path.display(), err);
-                    // A look at all that is in a folder takes too long.
-                    if path.is_file() {
-                        rest.insert(path.to_path_buf());
-                    }
+                    tracing::error!("{} is not watched: {:?}", path.display(), err)
                 }
             }
         }
+        self.look_at(files, &wanted);
         self.streams
             .retain(|path, _| wanted.contains_key(path.as_path()));
-        self.look_at(rest, &wanted);
     }
 
     /// Whether a folder around `path` that is wanted has a stream with all in it.
@@ -104,7 +105,7 @@ impl Inner {
         })
     }
 
-    /// Looks at `files` each second, and at no others.
+    /// Looks at `files` from now on, and at no others.
     fn look_at(&mut self, files: HashSet<PathBuf>, wanted: &HashMap<&Path, bool>) {
         for path in self.looked_at.difference(&files) {
             if let Some(looks) = &mut self.looks
@@ -141,8 +142,7 @@ impl Inner {
         let looks = match &mut self.looks {
             Some(looks) => looks,
             None => {
-                let config =
-                    Config::default().with_poll_interval(Duration::from_secs(1));
+                let config = Config::default().with_poll_interval(self.look_every);
                 let looks = PollWatcher::new(self.sender.clone(), config)?;
                 self.looks.insert(looks)
             }
@@ -168,7 +168,7 @@ mod tests {
     use super::Inner;
     use crate::watcher::{FileWatcher, WatchToken, tests::Paths};
 
-    /// Three files, a folder, and a watcher that gets as many streams as there is room for.
+    /// Three files, a folder beside them, and a watcher that gets as many streams as there is room for.
     struct Set {
         files: [PathBuf; 3],
         folder: PathBuf,
@@ -260,81 +260,79 @@ mod tests {
     }
 
     #[test]
-    fn a_file_without_a_stream_is_looked_at() {
-        let mut set = Set::new(2);
+    fn a_file_is_looked_at_and_gets_no_stream() {
+        let mut set = Set::new(usize::MAX);
         let [a, b, c] = set.files.clone();
         for path in [&a, &b, &c] {
             set.watch(path, false);
         }
-        assert_eq!(set.watched(), (vec![&*a, &*b], vec![&*c]));
+        let all = vec![&*a, &*b, &*c];
+        assert_eq!(set.watched(), (vec![], all.clone()));
         set.hears_of(&c);
+        std::fs::remove_file(&b).unwrap();
         set.hears_of(&a);
-        set.room.store(1, Relaxed);
-        set.unwatch(&a);
-        assert_eq!(set.watched(), (vec![&*b, &*c], vec![]));
-        set.hears_of(&c);
-        set.unwatch(&c);
-        set.unwatch(&b);
+        let folder = set.folder.clone();
+        set.watch(&folder, false);
+        assert_eq!(set.watched(), (vec![&*folder], all));
+        set.hears_of(&b);
+        for path in [&folder, &a, &b, &c] {
+            set.unwatch(path);
+        }
         assert_eq!(set.watched(), (vec![], vec![]));
     }
 
     #[test]
-    fn what_changes_as_a_file_gets_a_stream_is_reported() {
-        let mut set = Set::new(1);
-        let [a, _, c] = set.files.clone();
-        set.watch(&a, false);
-        set.watch(&c, false);
-        std::thread::sleep(Duration::from_millis(1500));
-        while set.reported.try_recv().is_ok() {}
-        std::fs::write(&c, "after").unwrap();
-        set.room.store(1, Relaxed);
-        set.unwatch(&a);
+    fn what_changes_before_the_folder_of_a_file_gets_a_stream_is_reported() {
+        let mut set = Set::new(usize::MAX);
+        // So that it is never looked at again.
+        set.watcher.inner.look_every = Duration::from_secs(3600);
+        let folder = set.folder.clone();
+        let file = folder.join("inside.txt");
+        std::fs::write(&file, "before").unwrap();
+        set.watch(&file, false);
+        std::fs::write(&file, "after").unwrap();
+        // The new stream would still hear of what is only some milliseconds old.
+        std::thread::sleep(Duration::from_secs(1));
+        set.watcher.watch(&folder, true, WatchToken(2));
+        assert_eq!(set.watched(), (vec![&*folder], vec![]));
         let reported = set.reported.recv_timeout(Duration::from_secs(20));
-        assert_eq!(reported, Ok((1, c)));
+        assert_eq!(reported, Ok((1, file)));
     }
 
     #[test]
     fn a_folder_without_a_stream_is_tried_again() {
-        let mut set = Set::new(1);
+        let mut set = Set::new(0);
         let ([a, ..], folder) = (set.files.clone(), set.folder.clone());
         let inside = folder.join("inside.txt");
         std::fs::write(&inside, "before").unwrap();
-        set.watch(&a, false);
         set.watch(&folder, true);
         set.watch(&inside, false);
-        assert_eq!(set.watched(), (vec![&*a], vec![&*inside]));
+        assert_eq!(set.watched(), (vec![], vec![&*inside]));
         set.room.store(1, Relaxed);
-        set.unwatch(&a);
-        assert_eq!(set.watched(), (vec![&*folder], vec![]));
+        set.watch(&a, false);
+        assert_eq!(set.watched(), (vec![&*folder], vec![&*a]));
         set.hears_of(&folder.join("new.txt"));
         set.hears_of(&inside);
     }
 
     #[test]
-    fn a_file_in_a_watched_folder_has_no_stream_of_its_own() {
+    fn a_file_in_a_watched_folder_is_not_looked_at() {
         let mut set = Set::new(usize::MAX);
         let ([a, ..], folder) = (set.files.clone(), set.folder.clone());
         set.watch(&folder, true);
-        let mut inside = Vec::new();
-        for n in 0..100 {
-            let path = folder.join(format!("{n}.txt"));
-            std::fs::write(&path, "").unwrap();
-            set.watch(&path, false);
-            inside.push(path);
-        }
+        let inside = folder.join("inside.txt");
+        std::fs::write(&inside, "before").unwrap();
+        set.watch(&inside, false);
         assert_eq!(set.watched(), (vec![&*folder], vec![]));
         // It leads out of the folder, whose stream has nothing of it.
         let link = folder.join("link.txt");
         std::os::unix::fs::symlink(&a, &link).unwrap();
         set.watch(&link, false);
-        assert_eq!(set.watched(), (vec![&*a, &*folder], vec![]));
+        assert_eq!(set.watched(), (vec![&*folder], vec![&*a]));
         set.unwatch(&link);
-        for path in inside.split_off(1) {
-            set.unwatch(&path);
-        }
         set.unwatch(&folder);
-        assert_eq!(set.watched(), (vec![&*inside[0]], vec![]));
-        set.hears_of(&inside[0]);
+        assert_eq!(set.watched(), (vec![], vec![&*inside]));
+        set.hears_of(&inside);
     }
 
     #[test]
@@ -343,8 +341,8 @@ mod tests {
         let ([a, ..], folder) = (set.files.clone(), set.folder.clone());
         set.watch(&a, false);
         set.watch(&a, false);
-        set.watch(&folder, false);
         set.watcher.watch(&folder, true, WatchToken(2));
+        set.watch(&folder, false);
         assert_eq!(set.is_whole(&folder), Some(true));
         set.unwatch(&a);
         set.hears_of(&a);
@@ -354,5 +352,15 @@ mod tests {
         set.hears_of(&folder.join("new.txt"));
         set.unwatch(&folder);
         assert_eq!(set.watched(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn an_error_does_not_end_the_reports() {
+        let mut set = Set::new(usize::MAX);
+        let folder = set.folder.clone();
+        set.watch(&folder, true);
+        let error = Error::new(ErrorKind::WatchStartFailed);
+        set.watcher.inner.sender.send(Err(error)).unwrap();
+        set.hears_of(&folder.join("new.txt"));
     }
 }

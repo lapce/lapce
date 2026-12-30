@@ -86,7 +86,7 @@ rev = "167e0f002b4e90656d855ad87eb060344848116c"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 notify = { workspace = true }
 
-# An older one loses what is written while a path begins or ends to be watched.
+# An older one does not say that macOS refuses a stream, and compares times by the second.
 [target.'cfg(target_os = "macos")'.dependencies]
 notify = { version = "9.0.1", features = ["crossbeam-channel", "serde"] }
 
