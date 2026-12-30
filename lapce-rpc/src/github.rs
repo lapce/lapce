@@ -84,6 +84,19 @@ pub struct PullRequest {
     pub is_reviewed: bool,
 }
 
+/// The pull request of a branch that is here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfBranch {
+    /// By its full name, as "refs/heads/work".
+    pub branch: String,
+    /// The one that it is made to.
+    pub repository: GithubRepository,
+    pub number: u64,
+    /// How many commits of the branch the pull request does not have. None if that cannot be told
+    /// without the network.
+    pub not_pushed: Option<usize>,
+}
+
 /// Why GitHub's last answer is not there, not whole or not new.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GithubError {

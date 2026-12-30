@@ -154,6 +154,10 @@ fn own_name(host: &str) -> String {
 /// A branch that is here.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Branch {
+    /// Its full name.
+    pub name: String,
+    /// The branch of a repository that it follows.
+    pub follows: Option<(GithubRepository, String)>,
     /// What it is asked by: "refs/pull/5/head", or the names that it can have where it was pushed
     /// to, as "refs/heads/work". That can be its own though it follows another one.
     pub heads: Vec<String>,
@@ -193,7 +197,11 @@ pub(super) fn branches(
         let Ok(commit) = branch.get().peel_to_commit() else {
             continue;
         };
-        let (mut heads, of) = heads(repo, &config, own, ssh);
+        let Heads {
+            mut heads,
+            of,
+            follows,
+        } = heads(repo, &config, own, ssh);
         heads.retain(|head| {
             let name = head.strip_prefix("refs/heads/");
             !name.is_some_and(is_default)
@@ -203,10 +211,23 @@ pub(super) fn branches(
         }
         let time = commit.time().seconds();
         let commit = commit.id().to_string();
-        all.push((time, Branch { heads, of, commit }));
+        let branch = Branch {
+            name: format!("refs/heads/{own}"),
+            follows,
+            heads,
+            of,
+            commit,
+        };
+        all.push((time, branch));
     }
     all.sort_by_key(|(time, _)| Reverse(*time));
     Ok(all.into_iter().map(|(_, branch)| branch).collect())
+}
+
+struct Heads {
+    heads: Vec<String>,
+    of: Option<GithubRepository>,
+    follows: Option<(GithubRepository, String)>,
 }
 
 /// By the config: the pull request that the branch `own` follows, or else the names that it can have
@@ -216,7 +237,7 @@ fn heads(
     config: &Config,
     own: &str,
     ssh: &mut SshHosts,
-) -> (Vec<String>, Option<GithubRepository>) {
+) -> Heads {
     let of_branch = |key: &str| {
         let found = config.get_string(&format!("branch.{own}.{key}"));
         found.unwrap_or_default()
@@ -225,17 +246,23 @@ fn heads(
     if number_of(&merge).is_some()
         && let Some(of) = of_remote(repo, &remote, ssh)
     {
-        return (vec![merge], Some(of));
+        return Heads {
+            heads: vec![merge],
+            of: Some(of),
+            follows: None,
+        };
     }
     // By "." it follows another branch of this repository.
-    let followed = merge
-        .strip_prefix("refs/heads/")
-        .filter(|name| remote != "." && *name != own);
-    let names = followed.into_iter().chain([own]);
-    (
-        names.map(|name| format!("refs/heads/{name}")).collect(),
-        None,
-    )
+    let followed = merge.strip_prefix("refs/heads/").filter(|_| remote != ".");
+    let other = followed.filter(|name| *name != own);
+    let names = other.into_iter().chain([own]);
+    Heads {
+        heads: names.map(|name| format!("refs/heads/{name}")).collect(),
+        of: None,
+        follows: followed.and_then(|name| {
+            Some((of_remote(repo, &remote, ssh)?, name.to_string()))
+        }),
+    }
 }
 
 /// Of "refs/pull/5/head".
