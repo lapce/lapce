@@ -45,7 +45,7 @@ pub(super) fn matched(
 }
 
 /// The one whose number the branch follows, else that of the branch that it follows, else the one of
-/// its name that it was pushed to or whose last commit it has. An open one goes before the others,
+/// its name that it was pushed to while that is open, or whose last commit it has. An open one goes before the others,
 /// then the latest.
 fn pull_request_of<'a>(
     repo: &Repository,
@@ -69,23 +69,28 @@ fn pull_request_of<'a>(
         });
     }
     let own = branch.name.strip_prefix("refs/heads/")?;
+    // None if the last commit of the pull request is not here.
+    let has_commit_of = |of: &PullRequest| {
+        let [head, tip] = [&of.head_commit, &branch.commit]
+            .map(|commit| Oid::from_str(commit).ok());
+        let (head, tip) = (head?, tip?);
+        Some(head == tip || repo.graph_descendant_of(tip, head).ok()?)
+    };
+    // The name of one that is not open can have been used again since.
+    let is_open = |of: &PullRequest| of.state == PullRequestState::Open;
     let is_followed = |(from, of): &Found| {
-        branch.follows.as_ref().is_some_and(|(repository, name)| {
+        let is_it = branch.follows.as_ref().is_some_and(|(repository, name)| {
             of.head == *name && is_of(from, of, repository)
-        })
+        });
+        is_it && (is_open(of) || has_commit_of(of) != Some(false))
     };
     let was_pushed_to = |(from, of): &Found| {
-        of.head == own && pushed(repo, told, (from, of)).next().is_some()
+        of.head == own
+            && is_open(of)
+            && pushed(repo, told, (from, of)).next().is_some()
     };
-    let has_its_commit = |(_, of): &Found| {
-        let is_in = || {
-            let [head, tip] = [&of.head_commit, &branch.commit]
-                .map(|commit| Oid::from_str(commit).ok());
-            let (head, tip) = (head?, tip?);
-            Some(head == tip || repo.graph_descendant_of(tip, head).ok()?)
-        };
-        of.head == own && is_in() == Some(true)
-    };
+    let has_its_commit =
+        |(_, of): &Found| of.head == own && has_commit_of(of) == Some(true);
     let follows_its_name =
         branch.follows.as_ref().is_some_and(|(_, name)| name == own);
     let followed = || best(&is_followed);
@@ -129,7 +134,7 @@ fn pushed<'a>(
 }
 
 /// By what was pushed as this clone knows it or by the commit that GitHub has. Either can be the
-/// older one.
+/// older one. One that is not open has nothing of what was pushed after.
 fn not_pushed(
     repo: &Repository,
     branch: &Branch,
@@ -138,7 +143,9 @@ fn not_pushed(
 ) -> Option<usize> {
     let tip = Oid::from_str(&branch.commit).ok()?;
     let at_github = Oid::from_str(&found.1.head_commit).ok();
-    let known = pushed(repo, told, found).chain(at_github);
+    let is_open = found.1.state == PullRequestState::Open;
+    let pushed = pushed(repo, told, found).filter(|_| is_open);
+    let known = pushed.chain(at_github);
     let counts = known.filter_map(|commit| {
         let (ahead, _) = repo.graph_ahead_behind(tip, commit).ok()?;
         Some(ahead)
@@ -292,6 +299,64 @@ mod tests {
         assert_eq!(found(&repo, &told(NONE)), ["work #1 Some(1)"], "fetched");
         repo.git("branch -q -m work another");
         assert!(found(&repo, &told(NONE)).is_empty(), "by its name alone");
+    }
+
+    fn merged(number: u64, head: &str, commit: &str) -> PullRequest {
+        PullRequest {
+            state: PullRequestState::Merged,
+            ..of(number, head, commit, "lapce")
+        }
+    }
+
+    #[test]
+    fn a_branch_that_goes_on_after_its_merge_has_what_came_after() {
+        for follows in [false, true] {
+            let mut repo = Repo::new();
+            repo.git(&format!("remote add origin {LAPCE}"));
+            let last = work(&mut repo, "work");
+            repo.git(&format!("update-ref refs/remotes/origin/work {last}"));
+            if follows {
+                follow(&mut repo, "work", "origin", "refs/heads/work");
+            }
+            let told = |commit: &str| {
+                let all = vec![merged(5, "work", commit)];
+                told(&[("origin", "lapce")], all)
+            };
+            assert_eq!(found(&repo, &told(&last)), ["work #5 Some(0)"]);
+            repo.commit();
+            let tip = repo.commit();
+            assert_eq!(found(&repo, &told(&last)), ["work #5 Some(2)"]);
+            repo.git(&format!("update-ref refs/remotes/origin/work {tip}"));
+            assert_eq!(found(&repo, &told(&last)), ["work #5 Some(2)"], "pushed");
+            // Nobody knows what came after a commit that is not here.
+            let expected: &[&str] = if follows { &["work #5 None"] } else { &[] };
+            assert_eq!(found(&repo, &told(NONE)), expected);
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_used_again_is_other_work() {
+        for follows in [false, true] {
+            let mut repo = Repo::new();
+            repo.git(&format!("remote add origin {LAPCE}"));
+            let last = work(&mut repo, "work");
+            repo.git(&format!("update-ref refs/remotes/origin/work {last}"));
+            repo.git("checkout -q main");
+            repo.git("branch -q -D work");
+            work(&mut repo, "work");
+            let tip = repo.commit();
+            if follows {
+                follow(&mut repo, "work", "origin", "refs/heads/work");
+            }
+            let mut all = vec![merged(5, "work", &last)];
+            let told =
+                |all: &Vec<PullRequest>| told(&[("origin", "lapce")], all.clone());
+            assert!(found(&repo, &told(&all)).is_empty(), "{follows}");
+            repo.git("update-ref -d refs/remotes/origin/work");
+            assert!(found(&repo, &told(&all)).is_empty(), "{follows}, pruned");
+            all.push(of(7, "work", &tip, "lapce"));
+            assert_eq!(found(&repo, &told(&all)), ["work #7 Some(0)"]);
+        }
     }
 
     #[test]
