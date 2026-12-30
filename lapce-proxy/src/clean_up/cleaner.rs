@@ -1442,7 +1442,10 @@ mod tests {
                 &[At::Kept, At::HasMoved],
                 Rc::new(|rig, folder| {
                     let folder = folder.canonicalize().unwrap();
+                    #[cfg(unix)]
                     rig.machine.borrow_mut().programs.run(&folder, "cargo");
+                    #[cfg(not(unix))]
+                    let _ = (rig, folder);
                 }),
             ),
             (
@@ -1454,6 +1457,10 @@ mod tests {
             ),
         ];
         for (what, steps, changes) in all {
+            // Windows does not tell in which folder a program runs.
+            if what == "a program" && cfg!(not(unix)) {
+                continue;
+            }
             for step in steps {
                 let mut test = two();
                 let shown = test.shown(&["in", "bare"]);
