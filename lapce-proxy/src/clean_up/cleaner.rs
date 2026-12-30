@@ -1870,6 +1870,35 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn what_a_link_leads_to_is_not_touched() {
+        use std::os::unix::fs::symlink;
+
+        let mut test = two();
+        let folder = test.setup.beside("in");
+        let out = test.setup.beside("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("theirs"), "x").unwrap();
+        // git has the first, leaves out the second, and does not look into the third.
+        symlink(&out, folder.join("known")).unwrap();
+        test.setup.repo.git_in(&folder, "add known");
+        test.setup.repo.git_in(&folder, "commit -q -m link");
+        test.setup.merge("in");
+        fs::remove_file(folder.join(".env")).unwrap();
+        symlink(&out, folder.join(".env")).unwrap();
+        symlink(&out, folder.join("target/link")).unwrap();
+        let before = contents(&out);
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        assert_eq!(contents(&out), before);
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        assert_eq!(contents(&out), before);
+        for name in ["known", ".env"] {
+            assert_eq!(fs::read_link(folder.join(name)).unwrap(), out, "{name}");
+        }
+    }
+
     #[test]
     fn no_other_folder_is_written_into_for_a_worktree() {
         let mut test = two();
