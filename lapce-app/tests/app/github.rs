@@ -113,7 +113,10 @@ pub fn play() -> ! {
                 let pages = std::fs::read_to_string(folder.join("pages")).unwrap();
                 let pages: Value = serde_json::from_str(&pages).unwrap();
                 let page = &pages[after.as_str().unwrap_or("first")];
-                let asked = folder.join(format!("asked-{}", page["next"]));
+                let asked = folder.join(format!(
+                    "asked-{}",
+                    page["next"].as_str().unwrap_or("last")
+                ));
                 std::fs::write(asked, "").unwrap();
                 let open = json!({
                     "nodes": page["nodes"],

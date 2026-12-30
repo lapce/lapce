@@ -193,7 +193,7 @@ pub fn others_are_asked_for_as_one_scrolls() {
     let head = "ListBoxOption \"70 pull requests by others\"";
     let asked = |name: &str| folder.join(format!("asked-{name}")).exists();
     lapce.wait_for("how many", |o| has_node(o, head));
-    assert!(!asked("\"a\""), "nobody wants them yet");
+    assert!(!asked("a"), "nobody wants them yet");
 
     // GitHub is not reached, and then it is.
     put(&folder, "pages", &pages.to_string());
@@ -210,7 +210,7 @@ pub fn others_are_asked_for_as_one_scrolls() {
         "{o}"
     );
     lapce.settle();
-    assert!(!asked("\"b\""), "the last of the first are not in sight");
+    assert!(!asked("b"), "the last of the first are not in sight");
     let known = |lapce: &Lapce| {
         read_first_tab(lapce, |tab| {
             let is_others = |row: &&lapce_app::all_work::WorkRow| row.is_others;
@@ -228,7 +228,7 @@ pub fn others_are_asked_for_as_one_scrolls() {
         lapce.settle();
         assert_eq!(known(&lapce), count);
     }
-    assert!(asked("null"));
+    assert!(asked("last"));
 
     // From the last of them left goes to the row over them, and then closes it.
     for key in ["ArrowUp", "ArrowLeft", "ArrowLeft"] {

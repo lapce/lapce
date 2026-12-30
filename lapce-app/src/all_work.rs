@@ -302,7 +302,9 @@ impl Told {
             Ok(answer) => answer,
             Err(err) => return self.failed = Some(err),
         };
-        let next = answer.next.map_or(Next::None, Next::After);
+        // A server that names the same page again would be asked without end.
+        let next = answer.next.filter(|next| after.as_ref() != Some(next));
+        let next = next.map_or(Next::None, Next::After);
         let known = self.open.iter_mut().find(|open| open.of == of);
         match (known, after) {
             (Some(known), Some(_)) => {
@@ -892,6 +894,14 @@ mod tests {
         assert_eq!(others_of_rows(), [80, 79, 78]);
         comes(None, Ok((&[81, 80], Some("b"))));
         assert_eq!(others_of_rows(), [80, 81], "each where it was");
+        // A page that has none of them is not the last one.
+        data.ask_for_others();
+        comes(Some("b"), Ok((&[2], Some("c"))));
+        assert_eq!(others(), (78, Some(More::ToAsk)));
+        // One that names itself as the next would be asked for without end.
+        data.ask_for_others();
+        comes(Some("c"), Ok((&[], Some("c"))));
+        assert_eq!(others(), (2, None));
         data.receive_from_github(&[], &[], "gh");
         assert_eq!(others(), (0, None));
         assert!(others_of_rows().is_empty());
