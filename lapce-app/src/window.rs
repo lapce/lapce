@@ -21,7 +21,10 @@ use crate::{
     keypress::EventRef,
     listener::Listener,
     pointer::DoneClick,
-    review::{all_comments::AllComments, all_marks::AllMarks, sending::Sending},
+    review::{
+        all_comments::AllComments, all_marks::AllMarks, folds::AllFolds,
+        sending::Sending,
+    },
     typing::Typing,
     update::ReleaseInfo,
     window_tab::WindowTabData,
@@ -78,6 +81,7 @@ pub struct WindowCommonData {
     pub marks: AllMarks,
     /// One for all windows.
     pub sending: Sending,
+    pub folds: AllFolds,
 }
 
 impl WindowCommonData {
@@ -146,6 +150,7 @@ impl WindowData {
         comments: AllComments,
         marks: AllMarks,
         sending: Sending,
+        folds: AllFolds,
     ) -> Self {
         let cx = Scope::new();
         let config =
@@ -192,6 +197,7 @@ impl WindowData {
             comments,
             marks,
             sending,
+            folds,
         });
 
         let mut names = info.tabs.unsaved.into_iter();
