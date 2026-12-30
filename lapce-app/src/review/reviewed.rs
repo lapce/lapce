@@ -37,7 +37,7 @@ use crate::main_split::MainSplitData;
 
 /// How many files are read at once.
 const AT_ONCE: usize = 4;
-/// What is done to all files is told of if it takes longer.
+/// What is done to many files is told of if it takes longer.
 const TOLD_AFTER: Duration = Duration::from_secs(1);
 
 /// A file of the review's list.
@@ -281,7 +281,7 @@ impl AllReviewed {
     }
 }
 
-/// What is being done to all files of the list.
+/// What is being done to all files of the list or of a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OnAll {
     pub what: Whole,
@@ -427,6 +427,17 @@ impl ReviewedFiles {
         known.unwrap_or(Some(Reviewed::None))
     }
 
+    /// As [`Self::reviewed`], of many files. One without a name has no marks.
+    pub fn reviewed_of(&self, files: &[Option<String>]) -> Vec<Option<Reviewed>> {
+        self.states.with(|states| {
+            let known = |file: &Option<String>| states.get(file.as_ref()?).copied();
+            let files = files.iter();
+            files
+                .map(|file| known(file).unwrap_or(Some(Reviewed::None)))
+                .collect()
+        })
+    }
+
     /// How far all of them are reviewed, tracked. None while there is no list.
     pub fn all(&self) -> Option<AllReviewed> {
         let list = self.list.get()?;
@@ -560,19 +571,24 @@ impl ReviewedFiles {
         act.go_on();
     }
 
-    /// As [`Self::act_on_files`], for the whole list. It does nothing while that is still at work.
-    pub fn act_on_all(&self, what: Whole, done: impl FnOnce(FilesMarked) + 'static) {
+    /// As [`Self::act_on_files`], for the whole list or a folder, which is told of if it takes long.
+    /// It does nothing while another one is still at work.
+    pub fn act_together(
+        &self,
+        names: &[String],
+        what: Whole,
+        done: impl FnOnce(FilesMarked) + 'static,
+    ) {
         if self.is_on_all.replace(true) {
             return;
         }
-        let names = self.names();
         let files = names.len();
         let on_all = self.on_all.clone();
         let tell = Timer::after(TOLD_AFTER, move || {
             on_all.set(Some(OnAll { what, files }))
         });
         let (is_on_all, on_all) = (self.is_on_all.clone(), self.on_all.clone());
-        self.act_on_files(&names, what, move |came| {
+        self.act_on_files(names, what, move |came| {
             tell.cancel();
             is_on_all.set(false);
             on_all.set(None);
@@ -580,7 +596,7 @@ impl ReviewedFiles {
         });
     }
 
-    /// What is being done to all files for longer than a second, tracked.
+    /// What is being done to many files for longer than a second, tracked.
     pub fn on_all(&self) -> Option<OnAll> {
         self.on_all.get()
     }
@@ -778,5 +794,29 @@ impl MarkedLines {
     /// None till it is worked out, tracked.
     pub fn judged(&self) -> Option<Judged> {
         self.judged.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AllReviewed, Reviewed};
+
+    #[test]
+    fn a_list_is_reviewed_once_all_of_its_files_are() {
+        for (files, reviewed, in_part, state) in [
+            (0, 0, 0, Reviewed::None),
+            (3, 0, 0, Reviewed::None),
+            (3, 0, 1, Reviewed::Part),
+            (3, 2, 0, Reviewed::Part),
+            (3, 2, 1, Reviewed::Part),
+            (3, 3, 0, Reviewed::All),
+        ] {
+            let all = AllReviewed {
+                files,
+                reviewed,
+                in_part,
+            };
+            assert_eq!(all.state(), state, "{all:?}");
+        }
     }
 }

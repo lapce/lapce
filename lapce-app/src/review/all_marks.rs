@@ -445,6 +445,42 @@ mod tests {
     }
 
     #[test]
+    fn only_marks_that_were_there_come_back_after_a_take_off() {
+        let texts = ["", &*numbered("a", 9)];
+        let new = |of: &FileMarks| {
+            let known = [(shown(texts).texts[NEW].clone().unwrap().id, texts[1])];
+            let known = known.map(|(id, text)| (id, Rope::from(text)));
+            of.judge(&shown(texts).texts, &known.into()).marked[NEW].clone()
+        };
+        let text = |_: &str| Some(Rope::from(texts[1]));
+        let (marked, ..) = mark("a.txt", texts, new_lines(2..5)).on(None, &text);
+        let off = Act::TakeOff(shown(texts), all());
+        let off = MarkChange::new("a.txt".into(), None, off);
+        let (none, back, has_changed) = off.on(Some(&marked), &text);
+        assert!(has_changed);
+        assert_eq!(new(&none), Lines::default());
+        let back = MarkChange::new("a.txt".into(), None, back.unwrap());
+        let (again, _, has_changed) = back.on(Some(&none), &text);
+        assert!(has_changed);
+        assert_eq!(new(&again), Lines::from(2..5));
+        // Nothing was there to be taken off.
+        let (_, back, has_changed) = off.on(Some(&none), &text);
+        assert!(back.is_none() && !has_changed);
+    }
+
+    /// As when the disk has told of it before it is shown.
+    #[test]
+    fn a_mark_that_is_there_already_has_nothing_to_take_back() {
+        let texts = ["", &*numbered("a", 9)];
+        let text = |_: &str| Some(Rope::from(texts[1]));
+        let change = mark("a.txt", texts, new_lines(2..5));
+        let (marked, back, has_changed) = change.on(None, &text);
+        assert!(back.is_some() && has_changed);
+        let (_, back, has_changed) = change.on(Some(&marked), &text);
+        assert!(back.is_none() && !has_changed);
+    }
+
+    #[test]
     fn two_lapces_that_mark_one_file_lose_nothing() {
         let disk = tempfile::tempdir().unwrap();
         let folder = folder_in(disk.path());

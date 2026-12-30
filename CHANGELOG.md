@@ -4,6 +4,7 @@
 
 ### Features/Changes
 - A Review panel lists the files that differ from a branch, a tag or the last commit, whether committed or not, and opens each beside its old text, in each folder first its folders and then its files. "Review: Next File" and "Review: Previous File" go through them, and so do the arrow keys in the panel. Enter or a double click there goes into the text. Unless a base is chosen it is the branch that the work was made of, as the one below in a stack, from where the work began. Of merged work it is what is not committed
+- The Review panel has the files under their folders, or each by itself, by the button beside the base and the command "Review: Toggle Tree". Left and Right, or H and L, close and open a folder, Space marks all files in it or takes their marks off, and a closed one shows what they come to: their comments, their lines and how far they are reviewed. Which folders are closed is remembered for each branch
 - The button "Review Changes" beside Run and Debug, and Ctrl+Alt+R (Cmd+Option+R on macOS), turn review on and off. While it is on, files are read only: a command that would edit says so under the caret, and nothing is formatted on save
 - While review is on, a letter moves as in vim's normal mode, without modal editing too: h j k l, w, b, gg, G, / and the rest, and v to select. With Ctrl, Alt or Cmd every key stays as it is. Shift+J and Shift+K, or ] c and [ c, go to the next and the previous change and on into the next file, and Tab to the other side of a difference
 - Next and Previous Change stop at each function and type of a new file, and of any other run of changed lines, where the syntax of its language is there. The comment and the attributes right above one belong to it
@@ -111,6 +112,7 @@
 - Fix git and other programs that Lapce starts failing now and then with "Broken pipe" after a terminal whose program is not there
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
+- Fix a terminal that now and then did not open on macOS, with "Device not configured", where another one was closed at the same moment
 - A paste of an empty text no longer stops a terminal from taking keys
 - The arrow keys, Home and End work in a terminal's program that asks for its own form of them, as `less` does
 - An input method, such as Pinyin, types into a terminal. What it composed was lost, and with it every letter typed while it was on. It shows at the caret, and the candidates beside it
@@ -157,6 +159,7 @@
 - Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
 - An open file that another program changes is told to language servers as saved, so that the errors of `cargo check` are renewed
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a change by another program that went unseen on macOS when it was written just as Lapce opened a file: in open files, the explorer, the changes of Git and a review
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
@@ -187,6 +190,7 @@
 - Fix the same wait on macOS for every other program that Lapce runs for its answer: `ssh` and `scp` as a remote folder opens, the shell that gives the environment, and what a plugin runs
 - Fix a plugin that waited for ever for its language server, where that had started before the plugin itself was taken in
 - Fix a file open in two splits losing the caret of one of them on a restart
+- Fix the tab of an untitled file standing in italics after a restart, as a preview does that the next file takes the place of, though something was typed in it. After a crash so did that of any file that was typed in just before
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
 - The strip of tabs is scrolled to the tab of a file that opens, and to the tab in front after a restart. With more tabs than fit it stayed where it was
 - Fix the file in front opening at its caret after a restart, and not at the lines that were in view. A file whose lines wrap did so behind another too, and when it was closed and opened again

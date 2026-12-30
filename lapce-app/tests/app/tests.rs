@@ -1437,6 +1437,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_folders_of_a_folder_come_before_its_files", review_panel::the_folders_of_a_folder_come_before_its_files),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    Test::headless_only("open_files_are_read_again_as_others_open", crate::told_of_changes::open_files_are_read_again_as_others_open),
     #[cfg(unix)]
     Test::headless_only("comments_go_to_an_agent_and_ctrl_backtick_leads_back", crate::send_comments::comments_go_to_an_agent_and_ctrl_backtick_leads_back),
     #[cfg(unix)]
@@ -1559,6 +1560,23 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_file_that_changes_as_all_are_marked_is_not", crate::marks_in_the_list::a_file_that_changes_as_all_are_marked_is_not),
     Test::headless_only("the_menu_of_a_row_opens_and_marks_it", crate::marks_in_the_list::the_menu_of_a_row_opens_and_marks_it),
     Test::headless_only("tab_goes_through_the_head_to_the_files", crate::marks_in_the_list::tab_goes_through_the_head_to_the_files),
+    Test::headless_only("the_keys_go_through_the_folders_and_the_files", crate::review_tree::the_keys_go_through_the_folders_and_the_files),
+    Test::headless_only("a_click_closes_a_folder_and_brings_the_keys_there", crate::review_tree::a_click_closes_a_folder_and_brings_the_keys_there),
+    Test::headless_only("space_marks_a_folder", crate::review_tree::space_marks_a_folder),
+    Test::headless_only("space_on_a_folder_leaves_the_file_that_had_its_name", crate::review_tree::space_on_a_folder_leaves_the_file_that_had_its_name),
+    Test::headless_only("what_leads_into_a_closed_folder_opens_it", crate::review_tree::what_leads_into_a_closed_folder_opens_it),
+    Test::headless_only("the_number_at_a_folder_goes_through_the_comments_in_it", crate::review_tree::the_number_at_a_folder_goes_through_the_comments_in_it),
+    Test::headless_only("a_tab_that_comes_to_the_front_brings_the_keys_and_opens_no_folder", crate::review_tree::a_tab_that_comes_to_the_front_brings_the_keys_and_opens_no_folder),
+    Test::headless_only("the_keys_stay_at_their_row_as_files_come_and_go", crate::review_tree::the_keys_stay_at_their_row_as_files_come_and_go),
+    Test::headless_only("a_folder_counts_the_files_that_come", crate::review_tree::a_folder_counts_the_files_that_come),
+    Test::headless_only("keys_that_are_held_are_not_brought_back", crate::review_tree::keys_that_are_held_are_not_brought_back),
+    Test::headless_only("folders_in_folders_are_left_and_opened", crate::review_tree::folders_in_folders_are_left_and_opened),
+    Test::headless_only("the_button_changes_the_rows_and_leaves_the_keys", crate::review_tree::the_button_changes_the_rows_and_leaves_the_keys),
+    Test::headless_only("a_folder_after_a_file_keeps_the_keys", crate::review_tree::a_folder_after_a_file_keeps_the_keys),
+    Test::headless_only("the_list_stays_scrolled_as_files_come", crate::review_tree::the_list_stays_scrolled_as_files_come),
+    Test::headless_only("the_view_and_the_closed_folders_are_there_after_a_restart", crate::review_tree::the_view_and_the_closed_folders_are_there_after_a_restart),
+    Test::headless_only("a_folder_that_is_a_repository_has_the_keys_and_opens_nothing", crate::review_tree::a_folder_that_is_a_repository_has_the_keys_and_opens_nothing),
+    Test::headless_only("the_parts_of_a_folder_stand_under_those_of_its_files", crate::review_tree::the_parts_of_a_folder_stand_under_those_of_its_files),
     Test::headless_only("an_act_is_taken_back_where_its_marks_still_are", crate::marks::an_act_is_taken_back_where_its_marks_still_are),
     Test::headless_only("an_act_is_taken_back_after_its_file_was_renamed", crate::marks::an_act_is_taken_back_after_its_file_was_renamed),
     Test::headless_only("a_file_that_is_deleted_while_it_is_open_can_be_marked", crate::marks::a_file_that_is_deleted_while_it_is_open_can_be_marked),
@@ -2021,6 +2039,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_full_disk_does_not_hold_a_quit_with_nothing_unsaved", crate::kept_texts::a_full_disk_does_not_hold_a_quit_with_nothing_unsaved),
     Test::headless_only("no_text_is_lost_over_many_steps", crate::kept_texts::no_text_is_lost_over_many_steps),
     Test::headless_only("what_is_typed_is_there_after_a_kill", crate::kept_texts::what_is_typed_is_there_after_a_kill),
+    Test::headless_only("a_tab_whose_text_is_kept_is_no_preview_after_a_restart", crate::kept_texts::a_tab_whose_text_is_kept_is_no_preview_after_a_restart),
+    Test::headless_only("a_preview_that_was_typed_in_is_none_after_a_kill", crate::kept_texts::a_preview_that_was_typed_in_is_none_after_a_kill),
+    Test::headless_only("an_untitled_file_without_text_is_the_preview_it_was_after_a_restart", crate::kept_texts::an_untitled_file_without_text_is_the_preview_it_was_after_a_restart),
     Test::headless_only("typing_on_is_kept_every_ten_seconds", crate::kept_texts::typing_on_is_kept_every_ten_seconds),
     Test::headless_only("a_text_that_is_the_disks_is_given_up", crate::kept_texts::a_text_that_is_the_disks_is_given_up),
     Test::headless_only("a_text_of_a_closed_difference_is_given_up", crate::kept_texts::a_text_of_a_closed_difference_is_given_up),
@@ -2068,6 +2089,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_that_quit_was_given", crate::quit::the_menu_bar_has_the_key_that_quit_was_given),
+    Test::headless_only("a_diff_in_italics_whose_text_is_kept_is_no_preview_after_a_restart", unsaved_diff::a_diff_in_italics_whose_text_is_kept_is_no_preview_after_a_restart),
     Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
     Test::headless_only("what_is_typed_after_a_restart_is_there_after_the_next", unsaved_diff::what_is_typed_after_a_restart_is_there_after_the_next),
     Test::headless_only("a_text_saved_after_a_restart_is_not_unsaved_after_the_next", unsaved_diff::a_text_saved_after_a_restart_is_not_unsaved_after_the_next),
@@ -7753,13 +7775,13 @@ fn activate(lapce: &mut Lapce, role_and_name: &str) {
 
 /// The first node starting with `role_and_name`, owned.
 #[track_caller]
-fn node_line(outline: &str, role_and_name: &str) -> String {
+pub fn node_line(outline: &str, role_and_name: &str) -> String {
     find_node(outline, role_and_name)
         .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"))
         .to_string()
 }
 
-fn description_of(node: &str) -> Option<&str> {
+pub fn description_of(node: &str) -> Option<&str> {
     let rest = node.split(" description=\"").nth(1)?;
     rest.split('"').next()
 }

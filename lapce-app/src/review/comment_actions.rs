@@ -295,13 +295,18 @@ impl ReviewData {
 
     /// Goes to the next comment in one file of the list, or to its first one.
     pub fn go_to_next_comment_in(&self, file: &Path) {
-        let listed = self.listed.get_untracked();
-        let name = Effect::untrack(|| self.name_of(file));
-        let (Some(listed), Some(file)) = (listed, name) else {
+        if let Some(file) = Effect::untrack(|| self.name_of(file)) {
+            self.go_to_next_comment_among(|of| of == file);
+        }
+    }
+
+    /// Goes to the next comment in the files that `is_one` tells by their names, or to the first.
+    pub(super) fn go_to_next_comment_among(&self, is_one: impl Fn(&str) -> bool) {
+        let Some(listed) = self.listed.get_untracked() else {
             return;
         };
-        let at = self.place_of_caret().filter(|(of, ..)| *of == file);
-        let of_file = |of: &&ListedComment| of.file == file;
+        let at = self.place_of_caret().filter(|(of, ..)| is_one(of));
+        let of_file = |of: &&ListedComment| is_one(&of.file);
         listed.listed().with_untracked(|all| {
             let next = at.and_then(|(file, is_old, line)| {
                 let is_after = |of: &&ListedComment| {

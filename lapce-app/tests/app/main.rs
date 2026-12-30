@@ -47,6 +47,7 @@ mod review_keys;
 mod review_marks;
 mod review_on;
 mod review_panel;
+mod review_tree;
 #[cfg(unix)]
 mod send_comments;
 mod settings_list;
@@ -54,6 +55,7 @@ mod source_control;
 mod tab_names;
 mod terminal;
 mod tests;
+mod told_of_changes;
 mod typed_shortcut;
 mod unified;
 mod unsaved_diff;

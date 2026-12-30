@@ -29,7 +29,6 @@ lapce-rpc          = { workspace = true }
 floem_rope         = { workspace = true }
 floem_store        = { workspace = true }
 lsp-types          = { workspace = true }
-notify             = { workspace = true }
 once_cell          = { workspace = true }
 parking_lot        = { workspace = true }
 rayon              = { workspace = true }
@@ -70,7 +69,11 @@ percent-encoding = { version = "2.3.1" }
 
 [target.'cfg(target_os="macos")'.dependencies]
 core-foundation-sys = "0.8.6"
+notify = { version = "9.0.1", features = ["serde"] }
 unicode-normalization = "0.1.26"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

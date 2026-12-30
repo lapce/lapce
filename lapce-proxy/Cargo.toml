@@ -21,7 +21,6 @@ git2               = { workspace = true }
 globset            = { workspace = true }
 indexmap           = { workspace = true }
 interprocess       = { workspace = true }
-notify             = { workspace = true }
 parking_lot        = { workspace = true }
 regex              = { workspace = true }
 reqwest            = { workspace = true }
@@ -87,6 +86,13 @@ rev = "167e0f002b4e90656d855ad87eb060344848116c"
 [features]
 # What Lapce's integration tests put in the place of parts of the machine.
 test-support = []
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify = { workspace = true }
+
+# An older one does not say that macOS refuses a stream, and compares times by the second.
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { version = "9.0.1", features = ["crossbeam-channel", "serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies.locale_config]
 git    = "https://github.com/lapce/locale_config.git"

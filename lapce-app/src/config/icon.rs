@@ -64,6 +64,7 @@ impl LapceIcons {
     pub const CHECKS_RUNNING: &'static str = "checks.running";
     pub const REVIEW: &'static str = "review.icon";
     pub const REVIEW_PART: &'static str = "review.part";
+    pub const REVIEW_TREE: &'static str = "review.tree";
     pub const COMMENT: &'static str = "comment.icon";
     pub const COMMENT_NEW: &'static str = "comment.new";
     pub const COMMENT_EDIT: &'static str = "comment.edit";

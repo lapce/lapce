@@ -7,7 +7,7 @@ use std::{
 };
 
 use floem::{
-    IntoView, ParentView, View, ViewId,
+    AnyView, IntoView, ParentView, View, ViewId,
     accesskit::{Live, Role},
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
     menu::Menu,
@@ -33,14 +33,18 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{focused_by_a_press, navigable},
     listener::Listener,
+    panel::review_folder::{DEEPER, FolderRow},
     review::{
         ReviewAnswer, ReviewData, Step, UNCOMMITTED, base_name,
         comment_list::{CommentList, bar_of_keys},
+        file_rows::FileRows,
+        file_tree::{FileRow, RowKey},
         mark::Reviewed,
         mark_boxes::{RowMark, WholeMark, turned, words as words_of},
         reviewed::{OnAll, Whole},
         short_name,
     },
+    tree::TreeRow,
     window_tab::{CommonData, Focus, WindowTabData},
 };
 
@@ -105,7 +109,7 @@ impl IntoView for ReviewPanel {
                 let review = review.clone();
                 move || {
                     if let Some(list) = list_id.get_untracked() {
-                        review.open_at_the_end(true);
+                        review.go_to_the_end(true);
                         list.request_focus();
                     }
                 }
@@ -125,34 +129,54 @@ impl IntoView for ReviewPanel {
             .into_view()
             .style(|s| s.padding(PADDING));
         let active = review.active_file();
-        let first = {
+        let with_keys = {
             let review = review.clone();
-            Memo::new(move |_| review.first_if_none_is_active())
+            Memo::new(move |_| has_keys.get().then(|| review.rows().with_keys())?)
+        };
+        let has_the_keys = move |key: RowKey| {
+            Memo::new(move |_| with_keys.with(|with| with.as_ref() == Some(&key)))
         };
         let row = {
             let review = review.clone();
-            move |file: ReviewFile| {
+            move |row: FileRow| {
+                let file = match row {
+                    FileRow::File(file) => file,
+                    FileRow::Folder(folder) => {
+                        let key = RowKey::Folder(folder.path.clone());
+                        return FolderRow {
+                            review: review.clone(),
+                            folder,
+                            workspace: workspace.clone(),
+                            panel_width: width,
+                            has_keys: has_the_keys(key),
+                            config,
+                        }
+                        .into_view()
+                        .style(move |s| s.height(line_height.get() as f32))
+                        .into_any();
+                    }
+                };
                 let review = review.clone();
                 let path = file.diff.path().clone();
                 let file_path = path.clone();
                 let entered = path.clone();
-                let opened = file.clone();
+                let key = RowKey::File(path.clone());
+                let has_keys = has_the_keys(key.clone());
                 let of_menu = (review.clone(), file.clone());
                 ReviewRow::new(file, config)
                     .workspace(workspace.as_deref())
                     .panel_width(width)
+                    .place({
+                        let (review, key) = (review.clone(), key.clone());
+                        move || match review.rows().is_tree() {
+                            true => review.rows().place(&key),
+                            false => None,
+                        }
+                    })
                     .selected(move || {
                         active.with(|active| active.as_ref() == Some(&path))
                     })
-                    .has_keys({
-                        let path = file_path.clone();
-                        move || {
-                            let is_it =
-                                |of: &Option<PathBuf>| of.as_ref() == Some(&path);
-                            has_keys.get()
-                                && (active.with(is_it) || first.with(is_it))
-                        }
-                    })
+                    .has_keys(move || has_keys.get())
                     .comments({
                         let (review, path) = (review.clone(), file_path.clone());
                         move || review.comments_in(&path)
@@ -171,47 +195,60 @@ impl IntoView for ReviewPanel {
                     })
                     .on_open({
                         let review = review.clone();
-                        move || {
-                            review.open(&opened);
-                        }
+                        move || review.go_to_row(&key)
                     })
-                    .on_enter(move || go_into_text(&review, Some(&entered), focus))
+                    .on_enter(move || review.go_into_text(&entered))
                     .into_view()
                     .style(move |s| s.height(line_height.get() as f32))
+                    .into_any()
             }
         };
-        let files = {
+        let rows = {
             let review = review.clone();
-            move || Files(review.review().and_then(Result::ok))
+            move || {
+                let rows = review.rows();
+                Rows {
+                    len: rows.len(),
+                    is_tree: rows.is_tree(),
+                    rows: rows.clone(),
+                }
+            }
         };
-        let list = VirtualStack::full(files, key_of, row)
+        let list =
+            VirtualStack::full(rows, |(is_tree, row)| key_of(*is_tree, row), {
+                move |(_, of)| row(of)
+            })
             .item_size_fixed(move || line_height.get())
             .scroll_to_item({
                 let review = review.clone();
-                move || review.active_index()
+                move || review.rows().brought_to()
             })
             .style(|s| s.flex_col().width_full());
+        let of_role = review.clone();
         let list = focused_by_a_press(Scroll::new(list))
             .on_event(listener::KeyDown, move |_, key| {
                 if key.code == Code::Space && key.modifiers.is_empty() {
                     had_g.set(false);
-                    // As the bar: a file that is open as itself has no keys here.
-                    let at = first.get_untracked();
-                    let at = at.or_else(|| active.get_untracked());
-                    if let Some(at) = at.filter(|_| !key.repeat) {
-                        review.turn_file(&at);
+                    if !key.repeat {
+                        review.mark_row();
+                    }
+                    return EventPropagation::Stop;
+                }
+                if let Some(is_right) = to_the_side(&key.key, key.modifiers)
+                    && review.rows().is_tree_untracked()
+                {
+                    had_g.set(false);
+                    match is_right {
+                        true => review.go_right(),
+                        false => review.go_left(),
                     }
                     return EventPropagation::Stop;
                 }
                 match list_key(&key.key, key.modifiers, &had_g) {
                     ListKey::Step(step) => review.step_in_the_list(step),
-                    ListKey::End { is_first } => review.open_at_the_end(is_first),
-                    ListKey::Enter => {
-                        if first.with_untracked(Option::is_some) {
-                            review.open_at_the_end(true);
-                        }
-                        go_into_text(&review, None, focus);
-                    }
+                    ListKey::End { is_first } => review.go_to_the_end(is_first),
+                    ListKey::Enter if key.repeat => {}
+                    ListKey::Enter => review.enter_row(),
                     ListKey::Waits => {}
                     ListKey::Other => return EventPropagation::Continue,
                 }
@@ -219,8 +256,11 @@ impl IntoView for ReviewPanel {
             })
             .on_event_cont(listener::FocusGained, move |_, _| has_keys.set(true))
             .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
-            .semantics(|node| {
-                node.set_role(Role::ListBox);
+            .semantics(move |node| {
+                node.set_role(match of_role.rows().is_tree() {
+                    true => Role::Tree,
+                    false => Role::ListBox,
+                });
                 node.set_label("Changed files");
             })
             // The bar of the current row says that the list has the keys.
@@ -295,6 +335,20 @@ fn menu_of(review: &ReviewData, file: &ReviewFile) -> Menu {
         })
 }
 
+/// Whether a key goes to the right in a tree, or to the left.
+fn to_the_side(key: &Key, modifiers: Modifiers) -> Option<bool> {
+    if !modifiers.is_empty() {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowRight) => Some(true),
+        Key::Named(NamedKey::ArrowLeft) => Some(false),
+        Key::Character(letter) if letter == "l" => Some(true),
+        Key::Character(letter) if letter == "h" => Some(false),
+        _ => None,
+    }
+}
+
 /// What a key does in the list of files.
 #[derive(Debug, PartialEq)]
 pub(super) enum ListKey {
@@ -343,32 +397,49 @@ pub(super) fn list_key(
     }
 }
 
-/// Has the text of the file in front take the keys, if that is one of the list, and `file` if one
-/// is given.
-fn go_into_text(review: &ReviewData, file: Option<&Path>, focus: RwSignal<Focus>) {
-    let active = review.active_in_list();
-    if active.is_some_and(|of| file.is_none_or(|file| of.diff.path() == file)) {
-        focus.set(Focus::Workbench);
-    }
-}
-
 /// A row is made again when its key is another.
-fn key_of(file: &ReviewFile) -> (FileDiff, Option<(usize, usize)>, [bool; 2]) {
-    let lines = file.lines.map(|lines| (lines.added, lines.removed));
-    let is = [file.is_repository, file.left_out.is_some()];
-    (file.diff.clone(), lines, is)
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum KeyOfRow {
+    Folder(PathBuf, String),
+    File {
+        diff: FileDiff,
+        lines: Option<(usize, usize)>,
+        is_repository: bool,
+        is_left_out: bool,
+        is_in_tree: bool,
+    },
 }
 
-struct Files(Option<Arc<Review>>);
+fn key_of(is_in_tree: bool, row: &FileRow) -> KeyOfRow {
+    match row {
+        FileRow::Folder(folder) => {
+            KeyOfRow::Folder(folder.path.clone(), folder.name.clone())
+        }
+        FileRow::File(file) => KeyOfRow::File {
+            diff: file.diff.clone(),
+            lines: file.lines.map(|lines| (lines.added, lines.removed)),
+            is_repository: file.is_repository,
+            is_left_out: file.left_out.is_some(),
+            is_in_tree,
+        },
+    }
+}
 
-impl VirtualVector<ReviewFile> for Files {
+struct Rows {
+    len: usize,
+    is_tree: bool,
+    rows: FileRows,
+}
+
+impl VirtualVector<(bool, FileRow)> for Rows {
     fn total_len(&self) -> usize {
-        self.0.as_ref().map_or(0, |review| review.files.len())
+        self.len
     }
 
-    fn slice(&self, range: Range<usize>) -> impl Iterator<Item = ReviewFile> {
-        let files = self.0.as_ref().and_then(|review| review.files.get(range));
-        files.unwrap_or_default().to_vec().into_iter()
+    fn slice(&self, range: Range<usize>) -> impl Iterator<Item = (bool, FileRow)> {
+        let is_tree = self.is_tree;
+        let rows = self.rows.range(range);
+        rows.into_iter().map(move |row| (is_tree, row))
     }
 }
 
@@ -724,7 +795,7 @@ impl IntoView for ReviewHead {
                         Whole::Mark => "Marking",
                         Whole::TakeOff => "Unmarking",
                     };
-                    let whole = format!("{doing} {}", files_of(files));
+                    let whole = format!("{doing} {}...", files_of(files));
                     return Some([whole, doing.to_string()]);
                 }
                 let all = review.all_reviewed()?;
@@ -736,6 +807,7 @@ impl IntoView for ReviewHead {
             })
         };
         let mark = WholeMark::new(review.clone(), config);
+        let of_tree = review.clone();
         let is_unrelated = Memo::new(move |_| {
             let answer = review.review().and_then(Result::ok);
             answer.is_some_and(|review| !review.is_related)
@@ -769,13 +841,29 @@ impl IntoView for ReviewHead {
                 let hovered = config.color(LapceColor::PANEL_HOVERED_BACKGROUND);
                 navigable(s, &config)
                     .items_center()
-                    .width_full()
+                    .flex_grow(1.0f32)
+                    .flex_basis(0.0)
+                    .min_width(0.0)
                     .padding_horiz(PADDING)
                     .padding_vert(6.0)
                     .selectable(false)
                     .cursor(CursorStyle::Pointer)
                     .hover(|s| s.background(hovered))
             });
+        let button = Stack::new()
+            .children((
+                button,
+                TreeButton {
+                    review: of_tree,
+                    config,
+                }
+                .into_view()
+                .style(move |s| {
+                    s.margin_horiz(6.0)
+                        .apply_if(found.with(Option::is_none), |s| s.hide())
+                }),
+            ))
+            .style(|s| s.width_full().items_center());
         let part = move |of: fn(Summary) -> Option<String>| {
             Label::new(move || found.get().and_then(of).unwrap_or_default())
         };
@@ -870,6 +958,42 @@ impl IntoView for ReviewHead {
     }
 }
 
+/// Has the files under their folders, or each by itself.
+struct TreeButton {
+    review: ReviewData,
+    config: Config,
+}
+
+impl IntoView for TreeButton {
+    type V = AnyView;
+    type Intermediate = AnyView;
+
+    fn into_intermediate(self) -> AnyView {
+        const NAME: &str = "Show as Tree";
+        let Self { review, config } = self;
+        let is_tree = {
+            let review = review.clone();
+            Memo::new(move |_| review.rows().is_tree())
+        };
+        let button = clickable_icon_base(
+            || LapceIcons::REVIEW_TREE,
+            Some(move || review.toggle_tree()),
+            move || is_tree.get(),
+            || false,
+            config,
+        )
+        .semantics(move |node| {
+            node.set_role(Role::Button);
+            node.set_label(NAME);
+            node.set_toggled(is_tree.get().into());
+        })
+        // Who clicks it goes on with the keys where they are.
+        .on_event_cont(listener::PointerDown, |cx, _| cx.prevent_default())
+        .style(move |s| navigable(s, &config.get()).flex_shrink(0.0f32));
+        tooltip_label(config, button, || NAME).into_any()
+    }
+}
+
 fn base_of(choice: &ReviewBase, answer: Option<&ReviewAnswer>) -> String {
     base_name(match (choice, answer) {
         (ReviewBase::Named(name), _) => name,
@@ -911,7 +1035,7 @@ impl Summary {
     }
 }
 
-fn files_of(count: usize) -> String {
+pub(super) fn files_of(count: usize) -> String {
     match count {
         1 => "1 file".to_string(),
         count => format!("{count} files"),
@@ -1033,11 +1157,11 @@ impl IntoView for Counts {
 /// Between the icon and the number of the comments.
 const BESIDE_COMMENTS: f64 = 3.0;
 
-/// The number of a file's comments, while there are any.
-struct CommentsOfFile {
-    count: Memo<usize>,
-    on_press: Rc<dyn Fn()>,
-    config: Config,
+/// The number of the comments of a file or a folder, while there are any.
+pub(super) struct CommentsOfFile {
+    pub(super) count: Memo<usize>,
+    pub(super) on_press: Rc<dyn Fn()>,
+    pub(super) config: Config,
 }
 
 impl IntoView for CommentsOfFile {
@@ -1081,11 +1205,36 @@ impl IntoView for CommentsOfFile {
     }
 }
 
+/// What the number of comments and the mark of a row take.
+pub(super) fn beside_width(
+    comments: usize,
+    reviewed: Reviewed,
+    config: &LapceConfig,
+) -> f64 {
+    let ui = &config.ui;
+    let comments = match comments {
+        0 => 0.0,
+        comments => {
+            ui.icon_size() as f64
+                + BESIDE_COMMENTS
+                + text_width(&comments.to_string(), config)
+                + GAP
+        }
+    };
+    comments
+        + match reviewed {
+            Reviewed::None => 0.0,
+            Reviewed::Part => ui.icon_size() as f64 + RowParts::BEFORE_SIGN,
+            Reviewed::All => ui.font_size() as f64 + RowParts::BEFORE_SIGN,
+        }
+}
+
 /// One file: its icon, its name and folder, its lines, and the sign of what became of it.
 struct ReviewRow {
     file: ReviewFile,
     workspace: Option<PathBuf>,
     panel_width: RwSignal<f64>,
+    place: Rc<dyn Fn() -> Option<TreeRow<RowKey>>>,
     selected: Rc<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
     on_enter: Box<dyn Fn()>,
@@ -1103,6 +1252,7 @@ impl ReviewRow {
             file,
             workspace: None,
             panel_width: RwSignal::new(f64::INFINITY),
+            place: Rc::new(|| None),
             selected: Rc::new(|| false),
             on_open: Box::new(|| {}),
             on_enter: Box::new(|| {}),
@@ -1123,6 +1273,15 @@ impl ReviewRow {
 
     fn panel_width(mut self, width: RwSignal<f64>) -> Self {
         self.panel_width = width;
+        self
+    }
+
+    /// Where it stands in the tree, while the files are one. Its folder is left out there.
+    fn place(
+        mut self,
+        place: impl Fn() -> Option<TreeRow<RowKey>> + 'static,
+    ) -> Self {
+        self.place = Rc::new(place);
         self
     }
 
@@ -1194,7 +1353,7 @@ impl ReviewRow {
 
 /// How wide the parts of a row are where nothing cuts them.
 #[derive(Clone, PartialEq)]
-struct RowWidths {
+pub(super) struct RowWidths {
     icon: f64,
     old: Option<f64>,
     arrow: f64,
@@ -1205,25 +1364,40 @@ struct RowWidths {
     folder_cut: f64,
 }
 
+impl RowWidths {
+    /// Of a row that has nothing else but its counts.
+    pub(super) fn of_a_name(icon: f64, name: f64, counts: f64) -> Self {
+        Self {
+            icon,
+            old: None,
+            arrow: 0.0,
+            name,
+            folder: 0.0,
+            counts,
+            folder_cut: 0.0,
+        }
+    }
+}
+
 /// The parts of a row that show beside its name.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct RowParts {
     old: bool,
     folder: bool,
-    counts: bool,
+    pub(super) counts: bool,
 }
 
 impl RowParts {
     /// Below this no row has counts. The line at the edge of the panel makes it 230.
     pub(super) const LEAST_FOR_COUNTS: f64 = 229.0;
     const LEAST_OF_OLD: f64 = 40.0;
-    const AFTER_ICON: f64 = 6.0;
-    const BEFORE_SIGN: f64 = 7.0 - LABEL_SLACK;
+    pub(super) const AFTER_ICON: f64 = 6.0;
+    pub(super) const BEFORE_SIGN: f64 = 7.0 - LABEL_SLACK;
     const BESIDE_ARROW: f64 = 5.0 - LABEL_SLACK;
 
     /// The folder gives way first, then the old name, then the counts, and the name last. `beside`
-    /// is what the number of comments and the mark take.
-    fn that_fit(of: &RowWidths, beside: f64, panel: f64) -> Self {
+    /// is what the number of comments, the mark and the depth of the row take.
+    pub(super) fn that_fit(of: &RowWidths, beside: f64, panel: f64) -> Self {
         let icons = 2.0 * of.icon + Self::AFTER_ICON + Self::BEFORE_SIGN + beside;
         let all = panel - 2.0 * PADDING - icons;
         // Less than a point is not seen.
@@ -1260,6 +1434,16 @@ impl IntoView for ReviewRow {
         let old_name = self.old_name();
         let folder = self.shown(&path).parent().unwrap_or("".as_ref());
         let folder = folder.display().to_string();
+        let place = self.place.clone();
+        let place = Memo::new(move |_| place());
+        let is_in_tree = place.with_untracked(Option::is_some);
+        let folder = if is_in_tree { String::new() } else { folder };
+        // Its icon stands under the name of its folder.
+        let indent = Memo::new(move |_| {
+            let icon = config.get().ui.icon_size() as f64 + RowParts::AFTER_ICON;
+            let level = place.with(|place| Some(place.as_ref()?.level));
+            level.map_or(0.0, |level| (level as f64 - 1.0) * DEEPER + icon)
+        });
         let opens = !self.file.is_repository;
         let (sign, kind, color) = match self.file.diff.kind() {
             FileDiffKind::Modified => (
@@ -1307,32 +1491,12 @@ impl IntoView for ReviewRow {
             let comments = self.comments.clone();
             move |_| comments()
         });
-        let comments_width = Memo::new(move |_| {
-            let config = config.get();
-            match comments.get() {
-                0 => 0.0,
-                comments => {
-                    config.ui.icon_size() as f64
-                        + BESIDE_COMMENTS
-                        + text_width(&comments.to_string(), &config)
-                        + GAP
-                }
-            }
-        });
         let reviewed = Memo::new({
             let reviewed = self.reviewed.clone();
             move |_| reviewed()
         });
         // What is reviewed has its tick in the place of its lines.
         let lines_left = move || lines.filter(|_| reviewed.get() != Reviewed::All);
-        let mark_width = move || {
-            let ui = &config.get().ui;
-            match reviewed.get() {
-                Reviewed::None => 0.0,
-                Reviewed::Part => ui.icon_size() as f64 + RowParts::BEFORE_SIGN,
-                Reviewed::All => ui.font_size() as f64 + RowParts::BEFORE_SIGN,
-            }
-        };
         let parts = {
             let (name, old, folder) =
                 (name.clone(), old_name.clone(), folder.clone());
@@ -1357,7 +1521,9 @@ impl IntoView for ReviewRow {
                 }
             });
             Memo::new(move |_| {
-                let beside = comments_width.get() + mark_width();
+                let beside =
+                    beside_width(comments.get(), reviewed.get(), &config.get())
+                        + indent.get();
                 widths.with(|widths| {
                     RowParts::that_fit(widths, beside, panel_width.get())
                 })
@@ -1464,7 +1630,15 @@ impl IntoView for ReviewRow {
             .on_event_stop(listener::DoubleClick, move |_, _| on_enter())
             .on_event_stop(listener::SecondaryClick, move |_, _| on_menu())
             .semantics(move |node| {
-                node.set_role(Role::ListBoxOption);
+                match place.get() {
+                    Some(place) => {
+                        node.set_role(Role::TreeItem);
+                        node.set_level(place.level);
+                        node.set_position_in_set(place.place);
+                        node.set_size_of_set(place.siblings);
+                    }
+                    None => node.set_role(Role::ListBoxOption),
+                }
                 node.set_label(name.clone());
                 node.set_description(match reviewed.get() {
                     Reviewed::None => description.clone(),
@@ -1476,7 +1650,8 @@ impl IntoView for ReviewRow {
                 let config = config.get();
                 s.width_full()
                     .items_center()
-                    .padding_horiz(PADDING)
+                    .padding_right(PADDING)
+                    .padding_left(PADDING + indent.get())
                     .selectable(false)
                     .apply_if(is_selected(), |s| {
                         s.background(

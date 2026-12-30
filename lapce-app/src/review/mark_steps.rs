@@ -496,7 +496,7 @@ impl ReviewData {
         self.main_split.common.marking.files.get()?.all()
     }
 
-    /// What is being done to all files for longer than a second, tracked.
+    /// What is being done to many files for longer than a second, tracked.
     pub fn on_all(&self) -> Option<OnAll> {
         self.main_split.common.marking.files.get()?.on_all()
     }
@@ -524,8 +524,15 @@ impl ReviewData {
             if files.names().is_empty() && !self.can_mark() {
                 return;
             }
+            self.act_together(&files.names(), what);
+        }
+    }
+
+    /// Marks many files as one act.
+    pub(super) fn act_together(&self, names: &[String], what: Whole) {
+        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
             let remember = self.commented.to_remember();
-            files.act_on_all(what, move |came| remember(came.way_back));
+            files.act_together(names, what, move |came| remember(came.way_back));
         }
     }
 

@@ -461,13 +461,14 @@ impl ProxyHandler for Dispatcher {
         match rpc {
             NewBuffer { buffer_id, path } => {
                 self.renamed.remove(&path);
+                // Before it is read, so that no change after that goes unheard.
+                self.watch_open_file(&path);
                 let buffer = Buffer::new(buffer_id, path.clone());
                 let content = buffer.rope.to_string();
                 let read_only = buffer.read_only;
                 let text_from = buffer.text_from.clone();
                 self.tell_opened(&buffer);
                 let on_disk = path.exists();
-                self.watch_open_file(&path);
                 self.buffers.insert(path, buffer);
                 self.respond_rpc(
                     id,

@@ -1364,8 +1364,9 @@ pub fn the_keys_of_the_list_begin_at_its_first_file() {
     lapce.settle();
     assert!(!active(&lapce));
     tab_to_the_files(&mut lapce);
+    // They are still at the row that they had come to.
     lapce.press_key("Enter", &[]);
-    wait_for_kind(&mut lapce, "a.txt", true);
+    wait_for_kind(&mut lapce, "b.txt", true);
     assert_eq!(lapce_focus(&lapce), Focus::Workbench);
 }
 

@@ -2274,7 +2274,7 @@ mod tests {
     use std::{
         cell::Cell,
         collections::BTreeMap,
-        fs,
+        fs, io,
         path::{Path, PathBuf},
         sync::{
             Arc,
@@ -3777,6 +3777,19 @@ mod tests {
         }
     }
 
+    /// Windows moves no folder while a file in it is open, as while it is looked at.
+    #[track_caller]
+    fn move_folder(from: &Path, to: &Path) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Err(err) = fs::rename(from, to) {
+            // 32 is a sharing violation, where the folder itself is open.
+            let is_open = err.kind() == io::ErrorKind::PermissionDenied
+                || cfg!(windows) && err.raw_os_error() == Some(32);
+            assert!(is_open && Instant::now() < end, "{from:?}: {err}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// What the app hears, till `is_it` is said of it.
     fn wait_for(
         core_rpc: &CoreRpcHandler,
@@ -4173,7 +4186,7 @@ mod tests {
         wait_for(&core_rpc, "all", is_told);
         let git = repo.root.join(".git");
         let away = repo.root.with_file_name("away");
-        fs::rename(&git, &away).unwrap();
+        move_folder(&git, &away);
         tells.want(Some(Vec::new()), &repo.root, &core_rpc);
         wait_for(&core_rpc, "that there is none", |heard| {
             matches!(
@@ -4184,7 +4197,7 @@ mod tests {
         });
         let heard = core_rpc.rx().recv_timeout(Duration::from_secs(3));
         assert!(heard.is_err(), "nothing of what was there");
-        fs::rename(&away, &git).unwrap();
+        move_folder(&away, &git);
         wait_for(&core_rpc, "all again", is_told);
     }
 
@@ -4224,7 +4237,7 @@ mod tests {
         let git = repo.root.join(".git");
         let away = repo.root.with_file_name("away");
         for has_news in [true, false] {
-            fs::rename(&git, &away).unwrap();
+            move_folder(&git, &away);
             if has_news {
                 tells.has_news();
             }
@@ -4233,7 +4246,7 @@ mod tests {
             });
             let heard = core_rpc.rx().recv_timeout(Duration::from_secs(5));
             assert!(heard.is_err(), "it is told once");
-            fs::rename(&away, &git).unwrap();
+            move_folder(&away, &git);
             wait_for(&core_rpc, "all again", is_told);
         }
     }
@@ -4267,11 +4280,11 @@ mod tests {
         wait_for(&core_rpc, "what git said", |heard| {
             is_error(heard, is_of_git)
         });
-        fs::rename(&git, &away).unwrap();
+        move_folder(&git, &away);
         wait_for(&core_rpc, "that there is none", |heard| {
             is_error(heard, |err| *err == ReviewError::NoRepository)
         });
-        fs::rename(&away, &git).unwrap();
+        move_folder(&away, &git);
         wait_for(&core_rpc, "what git said again", |heard| {
             is_error(heard, is_of_git)
         });
@@ -4336,8 +4349,7 @@ mod tests {
         let heard = errors(&core_rpc);
         assert!(matches!(heard[..], [ReviewError::Git(_)]), "{heard:?}");
 
-        fs::rename(repo.root.join(".git"), repo.root.with_file_name("away"))
-            .unwrap();
+        move_folder(&repo.root.join(".git"), &repo.root.with_file_name("away"));
         let err = looker.look_at_branches().unwrap_err();
         looker.failing_since = None;
         looker.tell_error(&err, false, &core_rpc);

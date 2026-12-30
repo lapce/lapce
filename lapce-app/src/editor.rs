@@ -178,6 +178,8 @@ impl EditorInfo {
         let editors = &data.editors;
         let common = data.common.clone();
         let unsaved = self.unsaved_text();
+        // A text that comes back can be newer than the tabs: this was a preview before it was typed.
+        let is_confirmed = unsaved.is_some() || self.confirmed == Some(true);
         match &self.content {
             DocContent::File { path, .. } => {
                 let (doc, _) = data.get_doc(path.clone(), unsaved);
@@ -189,9 +191,7 @@ impl EditorInfo {
                     None,
                     common,
                 );
-                if let Some(confirmed) = self.confirmed {
-                    editor.confirmed.set(confirmed);
-                }
+                editor.confirmed.set(is_confirmed);
                 editor.go_to_location(
                     EditorLocation {
                         path: path.clone(),
@@ -219,14 +219,18 @@ impl EditorInfo {
                 editors.new_local(data.scope, common)
             }
             DocContent::History(_) => editors.new_local(data.scope, common),
-            DocContent::Scratch { name, folder, .. } => editors.new_from_doc(
-                data.scope,
-                data.get_scratch_doc(name, folder.as_deref(), unsaved),
-                Some(editor_tab_id),
-                None,
-                None,
-                common,
-            ),
+            DocContent::Scratch { name, folder, .. } => {
+                let editor = editors.make_from_doc(
+                    data.scope,
+                    data.get_scratch_doc(name, folder.as_deref(), unsaved),
+                    Some(editor_tab_id),
+                    None,
+                    None,
+                    common,
+                );
+                editor.confirmed.set(is_confirmed);
+                editor.id()
+            }
         }
     }
 }
