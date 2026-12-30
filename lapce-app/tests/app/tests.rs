@@ -1388,6 +1388,16 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_number_of_a_pull_request_is_never_cut", crate::github::the_number_of_a_pull_request_is_never_cut),
     Test::headless_only("a_pull_request_opens_its_page", crate::github::a_pull_request_opens_its_page),
     Test::headless_only("without_a_login_the_list_is_as_before", crate::github::without_a_login_the_list_is_as_before),
+    Test::headless_only("a_sign_in_that_ends_well_closes_its_terminal", crate::github_note::a_sign_in_that_ends_well_closes_its_terminal),
+    Test::headless_only("a_sign_in_that_fails_keeps_its_words", crate::github_note::a_sign_in_that_fails_keeps_its_words),
+    Test::headless_only("a_sign_in_that_does_not_start_is_begun_again", crate::github_note::a_sign_in_that_does_not_start_is_begun_again),
+    Test::headless_only("others_are_asked_for_anew_as_the_panel_comes_back", crate::github_note::others_are_asked_for_anew_as_the_panel_comes_back),
+    Test::headless_only("trying_again_asks_for_the_rest_too", crate::github_note::trying_again_asks_for_the_rest_too),
+    Test::headless_only("the_cross_closes_the_line_for_good", crate::github_note::the_cross_closes_the_line_for_good),
+    Test::headless_only("the_line_gives_way_in_a_narrow_panel", crate::github_note::the_line_gives_way_in_a_narrow_panel),
+    Test::headless_only("github_that_is_not_reached_is_told_of", crate::github_note::github_that_is_not_reached_is_told_of),
+    Test::headless_only("others_are_asked_for_as_one_scrolls", crate::github_note::others_are_asked_for_as_one_scrolls),
+    Test::headless_only("a_folder_of_a_repository_without_github_has_no_line", crate::github_note::a_folder_of_a_repository_without_github_has_no_line),
     Test::headless_only("the_work_is_looked_for_only_while_it_is_seen", branches_panel::the_work_is_looked_for_only_while_it_is_seen),
     Test::headless_only("the_work_has_the_base_of_review_and_its_times_go_on", branches_panel::the_work_has_the_base_of_review_and_its_times_go_on),
     Test::headless_only("a_worktree_comes_to_the_front_in_a_tab_on_a_folder_within", branches_panel::a_worktree_comes_to_the_front_in_a_tab_on_a_folder_within),
@@ -2630,6 +2640,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only(
         "with_no_crash_file_the_message_and_backtrace_go_to_stderr",
         with_no_crash_file_the_message_and_backtrace_go_to_stderr,
+    ),
+    Test::headless_only(
+        "a_panic_that_is_caught_as_an_error_leaves_no_crash_file",
+        a_panic_that_is_caught_as_an_error_leaves_no_crash_file,
     ),
     Test::headless_only(
         "save_all_over_a_closed_editor_saves_the_others_and_does_not_panic",
@@ -17472,6 +17486,20 @@ fn with_no_crash_file_the_message_and_backtrace_go_to_stderr() {
         "{stderr}"
     );
     assert!(stderr.contains("panics_with_a_string"), "{stderr}");
+}
+
+fn a_panic_that_is_caught_as_an_error_leaves_no_crash_file() {
+    let left = catch_crashes();
+    let caught = lapce_core::panics::or_error(|| panic!("no such program"));
+    let caught: Result<(), String> = caught;
+    assert_eq!(caught, Err("no such program".to_string()));
+    assert_eq!(crashes_in(&left), 0);
+
+    // One of another thread meanwhile is a crash.
+    let left = catch_crashes();
+    let other = || std::thread::spawn(|| panic!("a fault")).join().is_err();
+    assert_eq!(lapce_core::panics::or_error(other), Ok(true));
+    assert_eq!(crashes_in(&left), 1);
 }
 
 /// Has every panic of this process write a crash file to the folder returned.

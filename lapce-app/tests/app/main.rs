@@ -25,6 +25,7 @@ mod extension_search;
 mod find_bar;
 mod first_line;
 mod github;
+mod github_note;
 mod given;
 mod input_method;
 mod kept_places;

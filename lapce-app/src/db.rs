@@ -32,6 +32,7 @@ const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
 const COMMENT_LIST: &str = "comment_list";
 const REVIEW_TREE: &str = "review_tree";
+const CLOSED_GITHUB_NOTES: &str = "closed_github_notes";
 const UNSAVED: &str = "unsaved";
 /// The list of an older Lapce.
 const UNSAVED_TABS: &str = "unsaved_tabs";
@@ -414,6 +415,25 @@ impl LapceDb {
 
     pub fn save_review_tree(&self, is_tree: bool) {
         self.files.put(self.folder.join(REVIEW_TREE), is_tree);
+    }
+
+    /// Whether the line about GitHub was closed for good for the repository that `key` is for.
+    pub fn is_github_note_closed(&self, key: &str) -> bool {
+        let path = self.folder.join(CLOSED_GITHUB_NOTES);
+        let closed: Vec<String> = self.files.read(&path).unwrap_or_default();
+        closed.iter().any(|closed| closed == key)
+    }
+
+    pub fn close_github_note(&self, key: String) {
+        let path = self.folder.join(CLOSED_GITHUB_NOTES);
+        let closed: Result<Vec<String>> = self.files.read_or_begin(&path);
+        let Ok(mut closed) = closed else {
+            return;
+        };
+        if !closed.contains(&key) {
+            closed.push(key);
+            self.files.put(path, closed);
+        }
     }
 
     pub fn save_panel_orders(&self, order: PanelOrder) {

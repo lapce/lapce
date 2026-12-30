@@ -23,6 +23,7 @@ use alacritty_terminal::{
 use anyhow::{Result, bail};
 use crossbeam_channel::{Receiver, Sender};
 use directories::BaseDirs;
+use lapce_core::panics::or_error;
 use lapce_rpc::{
     core::CoreRpcHandler,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
@@ -133,14 +134,20 @@ pub struct Terminal {
     pub tx: Sender<ToTerminal>,
 }
 
-/// Opens a terminal, again where macOS says -6. That is its EREDRIVEOPEN, "hit by the tty
-/// allocation race", by which the kernel tells itself to try again and which it gives away after
-/// ten times. Another terminal takes or leaves the same number then.
+/// Opens a terminal, again where macOS says -6 or ENXIO. The first is its EREDRIVEOPEN, "hit by the
+/// tty allocation race", by which the kernel tells itself to try again and which it gives away after
+/// ten times. Another terminal takes or leaves the same number then. It says ENXIO where all its
+/// numbers were taken and one is given back at the same moment, and at the limit of the system too.
 fn over_a_race<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const ENXIO: i32 = 6;
+    let is_race = |error: &io::Error| {
+        let error = error.raw_os_error();
+        error == Some(-6) || cfg!(target_os = "macos") && error == Some(ENXIO)
+    };
     let mut tries = 0;
     loop {
         match open() {
-            Err(err) if err.raw_os_error() == Some(-6) && tries < 10 => {
+            Err(err) if is_race(&err) && tries < 10 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -179,7 +186,12 @@ impl Terminal {
         };
         let pty = over_a_race(|| {
             let _starting = lapce_core::process::starting();
-            alacritty_terminal::tty::new(&options, size, 0)
+            let open = || tty::new(&options, size, 0);
+            // On Windows it panics where the program or the folder is not there.
+            match cfg!(windows) {
+                true => or_error(open).map_err(io::Error::other)?,
+                false => open(),
+            }
         })?;
 
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -532,6 +544,32 @@ impl State {
     #[inline]
     fn set_current(&mut self, new: Option<Writing>) {
         self.writing = new;
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use lapce_rpc::terminal::{TermId, TerminalProfile};
+
+    use super::Terminal;
+
+    #[test]
+    fn a_program_or_a_folder_that_is_none_is_an_error() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let start = |program: &str, workdir| {
+            let profile = TerminalProfile {
+                name: "test".to_string(),
+                command: Some(program.to_string()),
+                arguments: None,
+                workdir,
+                environment: None,
+            };
+            Terminal::new(TermId::next(), profile, 50, 10)
+        };
+        assert!(start("no-such-program", None).is_err());
+        let file = url::Url::from_file_path(file.path()).unwrap();
+        assert!(start(shell, Some(file)).is_err());
     }
 }
 
@@ -1036,8 +1074,16 @@ mod tests {
         };
         assert_eq!(tries_of(&[]), (Ok(()), 1));
         assert_eq!(tries_of(&[-6, -6, -6]), (Ok(()), 4));
-        assert_eq!(tries_of(&[-6, 6]), (Err(Some(6)), 2));
+        assert_eq!(tries_of(&[-6, 5]), (Err(Some(5)), 2));
         assert_eq!(tries_of(&[-6; 100]).0, Err(Some(-6)));
+        let is_macos = cfg!(target_os = "macos");
+        let expected = if is_macos {
+            (Ok(()), 3)
+        } else {
+            (Err(Some(6)), 1)
+        };
+        assert_eq!(tries_of(&[6, 6]), expected);
+        assert_eq!(tries_of(&[6; 100]).0, Err(Some(6)));
     }
 
     /// The program can end with a part of the paste read, and the shell has the rest at its prompt.

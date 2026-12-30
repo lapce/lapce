@@ -7,11 +7,14 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
-    github::{FromGithub, OfBranch},
+    github::{
+        FromGithub, GithubError, GithubRepository, OfBranch, OpenPullRequests,
+    },
 };
 use parking_lot::Mutex;
 
 use self::{
+    checks::ask_for_last_checks,
     gh::{GITHUB, Gh},
     kept::Kept,
     matched::matched,
@@ -106,6 +109,7 @@ impl Told {
         self.core_rpc.notification(CoreNotification::FromGithub {
             repositories: self.repositories.clone(),
             branches: self.branches.clone(),
+            program: Gh::default().program(),
         });
     }
 }
@@ -146,6 +150,27 @@ fn matched_again(workspace: &Path, told: &mut Told) -> Result<()> {
     let matched = matched(&files.repo, &branches, &told.repositories);
     told.tell(told.repositories.clone(), matched);
     Ok(())
+}
+
+/// Some of all that are open, those after `after`.
+pub fn open_ones(
+    repository: &GithubRepository,
+    after: Option<&str>,
+) -> Result<OpenPullRequests, GithubError> {
+    open_ones_by(&Gh::default(), repository, after)
+}
+
+fn open_ones_by(
+    gh: &Gh,
+    repository: &GithubRepository,
+    after: Option<&str>,
+) -> Result<OpenPullRequests, GithubError> {
+    let host = &repository.host;
+    gh.login(host)?;
+    let answer = gh.ask(host, &question::open_ones(repository, after))?;
+    let mut some = question::answer_of_open_ones(host, answer)?;
+    ask_for_last_checks(gh, repository, some.pull_requests.iter_mut());
+    Ok(some)
 }
 
 /// Tells what is kept if nothing was told `before`, and then what is new.
@@ -260,7 +285,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Base, Bases, LastBases, Told, ask, bases, gh::Gh, kept::Kept,
+        Base, Bases, LastBases, Told, ask, bases, gh::Gh, kept::Kept, open_ones_by,
         remotes::SshHosts, repositories,
     };
     use crate::piece_of_work::tests::Repo;
@@ -946,6 +971,39 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn all_that_are_open_are_asked_for_in_pages() {
+        let setup = Setup::of_lapce();
+        let lapce = setup.ask_one().repository;
+        let node: Value = serde_json::from_str(&about(&[])).unwrap();
+        let node = &node["data"]["own"]["nodes"][0];
+        let page = json!({"data": {"repository": {"open": {
+            "nodes": [node],
+            "pageInfo": {"endCursor": "a \"b\"", "hasNextPage": true},
+        }}}});
+        setup.answers(2, &page.to_string());
+        setup.put(
+            "checks",
+            &whole(include_str!("github/recorded/checks.json")),
+        );
+        let first = open_ones_by(&setup.gh(), &lapce, None).unwrap();
+        assert_eq!(first.pull_requests.len(), 1);
+        let checks = first.pull_requests[0].checks;
+        assert_eq!((checks.cancelled, checks.passed), (0, 8));
+        let next = first.next.as_deref();
+        assert_eq!(next, Some("a \"b\""));
+        setup.put("answer-3", "");
+        let failed = open_ones_by(&setup.gh(), &lapce, next).unwrap_err();
+        assert_eq!(failed, GithubError::NotReached);
+        let questions = setup.questions();
+        assert_eq!(questions[1]["variables"]["after"], Value::Null);
+        assert_eq!(questions[2]["variables"]["after"], "a \"b\"");
+        setup.put("login-github.com", "1");
+        let failed = open_ones_by(&setup.gh(), &lapce, None).unwrap_err();
+        assert_eq!(failed, GithubError::NotSignedIn);
+        assert_eq!(setup.questions().len(), 3);
+    }
+
+    #[test]
     fn many_branches_are_asked_for_by_hundreds() {
         let mut setup = Setup::of_lapce();
         let empty: serde_json::Map<_, _> = (0..100)
@@ -1065,6 +1123,9 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let gone = whole(&about(&[("/data/repository", Value::Null)]));
         assert_eq!(said(&gone, "", "1"), GithubError::NotReached);
         assert_eq!(said("", "unknown flag\n", "1"), other("unknown flag"));
+        // It has a token and takes it for none.
+        let words = "To get started with GitHub CLI, please run:  gh auth login";
+        assert_eq!(said("", words, "4"), GithubError::NotSignedIn);
     }
 
     #[test]

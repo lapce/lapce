@@ -75,6 +75,16 @@ pub enum LapceWorkspaceType {
 }
 
 impl LapceWorkspaceType {
+    /// The name of the other machine that it is on.
+    pub fn machine(&self) -> Option<&str> {
+        match self {
+            Self::Local => None,
+            Self::RemoteSSH(host) => Some(&host.host),
+            #[cfg(windows)]
+            Self::RemoteWSL(host) => Some(&host.host),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self, LapceWorkspaceType::Local)
     }

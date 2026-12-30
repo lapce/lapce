@@ -117,6 +117,14 @@ pub struct OfBranch {
     pub not_pushed: Option<usize>,
 }
 
+/// Some of all that are open in a repository, those that changed last first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenPullRequests {
+    pub pull_requests: Vec<PullRequest>,
+    /// What the ones after these are asked for with. None after the last.
+    pub next: Option<String>,
+}
+
 /// Why GitHub's last answer is not there, not whole or not new.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GithubError {

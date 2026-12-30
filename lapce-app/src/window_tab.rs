@@ -1660,6 +1660,12 @@ impl WindowTabData {
 
             // ==== Review ====
             ToggleReview => self.toggle_review(),
+            SignInToGithub => self.sign_in_to_github(None),
+            GetGh => {
+                let uri = "https://cli.github.com".to_string();
+                let command = InternalCommand::OpenWebUri { uri };
+                self.common.internal_command.send(command);
+            }
             ReviewChooseBase => {
                 self.palette.run(PaletteKind::ReviewBase);
             }
@@ -2423,8 +2429,10 @@ impl WindowTabData {
             CoreNotification::FromGithub {
                 repositories,
                 branches,
+                program,
             } => {
-                self.all_work.receive_from_github(repositories, branches);
+                self.all_work
+                    .receive_from_github(repositories, branches, program);
             }
             CoreNotification::WorkChanged { changed, gone, now } => {
                 self.all_work.receive_changes(changed, gone, *now);
@@ -3642,6 +3650,16 @@ impl WindowTabData {
     pub(crate) fn hide_panel(&self, kind: PanelKind) {
         self.panel.hide_panel(&kind);
         self.common.focus.set(Focus::Workbench);
+    }
+
+    /// At `host`, or at the first one of the repository's remotes where nobody is signed in.
+    pub fn sign_in_to_github(&self, host: Option<String>) {
+        let all_work = &self.all_work;
+        let host = host.unwrap_or_else(|| all_work.host_to_sign_in_at());
+        self.terminal
+            .sign_in_to_github(&host, all_work.gh.get_untracked());
+        self.panel.show_panel(&PanelKind::Terminal);
+        self.common.focus.set(Focus::Panel(PanelKind::Terminal));
     }
 
     pub fn show_panel(&self, kind: PanelKind) {

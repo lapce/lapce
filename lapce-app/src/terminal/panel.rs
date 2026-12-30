@@ -13,7 +13,10 @@ use lapce_rpc::{
     terminal::{TermId, TerminalProfile},
 };
 
-use super::{data::TerminalData, tab::TerminalTabData};
+use super::{
+    data::{SignIn, TerminalData},
+    tab::TerminalTabData,
+};
 use crate::{
     debug::{
         DapData, DapVariable, RunDebugConfigs, RunDebugData, RunDebugMode,
@@ -206,6 +209,39 @@ impl TerminalPanelData {
         terminal_tab
     }
 
+    /// Runs `gh auth login` for `host` in a tab of its own, or goes to the one that does.
+    pub fn sign_in_to_github(&self, host: &str, program: String) {
+        let tabs = self.tab_info.with_untracked(|info| info.tabs.clone());
+        let before = tabs.iter().find_map(|(_, tab)| {
+            let terminal = tab.active_terminal(false)?;
+            let sign_in = terminal.sign_in.get_untracked()?;
+            (sign_in.host == host).then_some((terminal.term_id, sign_in.has_failed))
+        });
+        if let Some((term_id, false)) = before {
+            self.focus_terminal(term_id);
+            return;
+        }
+        let words = ["auth", "login", "--hostname", host].map(str::to_string);
+        let tab = self.new_tab_run_debug(
+            None,
+            Some(TerminalProfile {
+                name: "Sign In to GitHub".to_string(),
+                command: Some(program),
+                arguments: Some(words.to_vec()),
+                ..TerminalProfile::default()
+            }),
+        );
+        if let Some(terminal) = tab.active_terminal(false) {
+            terminal.sign_in.set(Some(SignIn {
+                host: host.to_string(),
+                has_failed: false,
+            }));
+        }
+        if let Some((term_id, _)) = before {
+            self.close_terminal(&term_id);
+        }
+    }
+
     pub fn next_tab(&self) {
         self.tab_info.update(|info| {
             if info.active >= info.tabs.len().saturating_sub(1) {
@@ -373,7 +409,17 @@ impl TerminalPanelData {
     pub fn launch_failed(&self, term_id: &TermId, error: &str) {
         if let Some(terminal) = self.get_terminal(term_id) {
             terminal.launch_error.set(Some(error.to_string()));
+            self.sign_in_failed(&terminal);
         }
+    }
+
+    /// Its words are kept, and the next sign-in is one of its own.
+    fn sign_in_failed(&self, terminal: &TerminalData) {
+        terminal.sign_in.update(|sign_in| {
+            if let Some(sign_in) = sign_in {
+                sign_in.has_failed = true;
+            }
+        });
     }
 
     pub fn terminal_stopped(&self, term_id: &TermId, exit_code: Option<i32>) {
@@ -416,6 +462,14 @@ impl TerminalPanelData {
                     }
                 }
             } else {
+                if terminal.sign_in.with_untracked(Option::is_some) {
+                    // A login can be there also where a later step failed.
+                    self.common.proxy.ask_github();
+                    if exit_code != Some(0) {
+                        self.sign_in_failed(&terminal);
+                        return;
+                    }
+                }
                 self.close_terminal(term_id);
             }
         }

@@ -54,6 +54,8 @@ type Config = ReadSignal<Arc<LapceConfig>>;
 pub const PADDING: f64 = 10.0;
 /// A label is this much wider than its text, at its end.
 const LABEL_SLACK: f64 = 1.0;
+
+const CLOSES: &str = "Close for This Repository";
 /// After a label, before the folder and before each count of lines: 6 from text to text.
 pub(super) const GAP: f64 = 6.0 - LABEL_SLACK;
 
@@ -447,6 +449,8 @@ pub(super) struct Said {
     kind: Kind,
     text: String,
     more: Option<String>,
+    /// What a button under it does.
+    action: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -462,11 +466,17 @@ impl Said {
             kind,
             text: text.into(),
             more: None,
+            action: None,
         }
     }
 
     pub(super) fn more(mut self, more: impl Into<String>) -> Self {
         self.more = Some(more.into());
+        self
+    }
+
+    pub(super) fn action(mut self, action: impl Into<String>) -> Self {
+        self.action = Some(action.into());
         self
     }
 }
@@ -508,6 +518,9 @@ fn in_place_of_list(
 /// Shows what is said, beside the icon of its kind, and nothing where nothing is.
 pub(super) struct Message {
     said: Rc<dyn Fn() -> Option<Said>>,
+    on_action: Rc<dyn Fn()>,
+    on_close: Rc<dyn Fn()>,
+    can_be_closed: Rc<dyn Fn() -> bool>,
     config: Config,
 }
 
@@ -516,8 +529,29 @@ impl Message {
         said: impl Fn() -> Option<Said> + 'static,
         config: Config,
     ) -> Self {
-        let said = Rc::new(said);
-        Self { said, config }
+        Self {
+            said: Rc::new(said),
+            on_action: Rc::new(|| {}),
+            on_close: Rc::new(|| {}),
+            can_be_closed: Rc::new(|| false),
+            config,
+        }
+    }
+
+    pub(super) fn on_action(mut self, on_action: impl Fn() + 'static) -> Self {
+        self.on_action = Rc::new(on_action);
+        self
+    }
+
+    /// By a cross, which is there while it `can_be_closed`.
+    pub(super) fn on_close(
+        mut self,
+        on_close: impl Fn() + 'static,
+        can_be_closed: impl Fn() -> bool + 'static,
+    ) -> Self {
+        self.on_close = Rc::new(on_close);
+        self.can_be_closed = Rc::new(can_be_closed);
+        self
     }
 }
 
@@ -526,7 +560,13 @@ impl IntoView for Message {
     type Intermediate = Stack;
 
     fn into_intermediate(self) -> Stack {
-        let Self { said, config } = self;
+        let Self {
+            said,
+            on_action,
+            on_close,
+            can_be_closed,
+            config,
+        } = self;
         let said = Memo::new(move |_| said());
         let icon = move || match said.get()?.kind {
             Kind::Plain => None,
@@ -542,6 +582,48 @@ impl IntoView for Message {
                     .apply_if(text().is_none(), |s| s.hide())
             })
         };
+        let action = move || said.with(|said| said.as_ref()?.action.clone());
+        let name = move || action().unwrap_or_default();
+        let button = Label::new(name)
+            .on_event_stop(listener::Click, move |_, _| on_action())
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name());
+            })
+            .style(move |s| {
+                let config = config.get();
+                let hovered = config.color(LapceColor::PANEL_HOVERED_BACKGROUND);
+                navigable(wrapped(s), &config)
+                    .line_height(1.4)
+                    .margin_top(4.0)
+                    .max_width_full()
+                    .padding_horiz(10.0)
+                    .padding_vert(2.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| s.background(hovered))
+                    .apply_if(action().is_none(), |s| s.hide())
+            });
+        let cross = clickable_icon_base(
+            || LapceIcons::CLOSE,
+            Some(move || on_close()),
+            || false,
+            || false,
+            config,
+        )
+        .semantics(|node| {
+            node.set_role(Role::Button);
+            node.set_label(CLOSES);
+        })
+        .style(move |s| navigable(s, &config.get()));
+        let cross = tooltip_label(config, cross, || CLOSES).style(move |s| {
+            s.flex_shrink(0.0f32)
+                .margin_left(4.0)
+                .apply_if(!can_be_closed(), |s| s.hide())
+        });
         Stack::new()
             .children((
                 Svg::new(move || {
@@ -564,13 +646,16 @@ impl IntoView for Message {
                     .children((
                         paragraph(|said| Some(said.text)),
                         paragraph(|said| said.more).style(|s| s.margin_top(4.0)),
+                        button,
                     ))
                     .style(|s| {
                         s.flex_col()
+                            .items_start()
                             .flex_grow(1.0f32)
                             .flex_basis(0.0)
                             .min_width(0.0)
                     }),
+                cross,
             ))
             .style(move |s| {
                 s.width_full()
