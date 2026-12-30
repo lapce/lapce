@@ -543,7 +543,9 @@ pub fn settings_view(
                                 })
                                 .request_focus(|| {})
                         })
-                        .style(move |s| s.padding_horiz(horizontal_padding()).padding_vert(20.0)),
+                        .style(move |s| {
+                            s.padding_horiz(horizontal_padding()).padding_vert(20.0)
+                        }),
                     Stack::new()
                         .children({
                             Scroll::new({
