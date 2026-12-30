@@ -2065,6 +2065,26 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_pull_request_says_that_its_worktree_is_made() {
+        let mut row = row(work("b"));
+        let mut pr = pull_request();
+        pr.is_own = false;
+        row.pull_request = Some(pr);
+        let told = |row: &WorkRow| {
+            let words = Words::of(row);
+            (words.whole_second(), words.told("now"))
+        };
+        let lines = "39 added, 18 removed, now";
+        // The branch of another person's is nowhere else.
+        let all = ("by ann b".to_string(), format!("by ann, b, {lines}"));
+        assert_eq!(told(&row), all);
+        row.makes_worktree = true;
+        let making = "Making a worktree...";
+        let all = (making.to_string(), format!("by ann, b, {making}, {lines}"));
+        assert_eq!(told(&row), all);
+    }
+
+    #[test]
     fn the_place_of_a_branch_has_a_sign() {
         let mut row = row(work("b"));
         assert_eq!(Words::of(&row).place, Place::Branch);
@@ -2160,6 +2180,13 @@ mod tests {
         assert_eq!(first(233.0), named("feature/login/ui", false));
         assert_eq!(first(232.0), named("login/ui", false));
         assert_eq!(first(127.0), named("ui", false), "without the time");
+        // 95 for "no branch".
+        let mut without = row.clone();
+        without.git.as_mut().unwrap().name = WorkName::Commit("12".into());
+        let first = |panel| both(fits(&without, panel).first);
+        assert_eq!(first(373.0), named("feature/login/ui", true));
+        assert_eq!(first(372.0), named("feature/login/ui", false));
+        assert_eq!(first(327.0), named("login/ui", false));
 
         // 65 at the sides.
         row.pull_request = Some(pull_request());
