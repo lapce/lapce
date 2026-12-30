@@ -1548,7 +1548,12 @@ impl WindowTabData {
                 self.toggle_container_visual(&PanelContainerPosition::Bottom);
             }
             ToggleTerminalFocus => {
-                self.toggle_panel_focus(PanelKind::Terminal);
+                let sending = &self.common.window_common.sending;
+                if !(self.is_panel_focused(PanelKind::Terminal)
+                    && sending.go_back(self))
+                {
+                    self.toggle_panel_focus(PanelKind::Terminal);
+                }
             }
             ToggleSourceControlFocus => {
                 self.toggle_panel_focus(PanelKind::SourceControl);
@@ -1679,6 +1684,9 @@ impl WindowTabData {
             NextComment => self.review.go_to_next_comment(),
             CopyComments => self.review.copy_comments(false),
             CopyAllComments => self.review.copy_comments(true),
+            SendComments => self.review.send_comments(false, false),
+            SendAllComments => self.review.send_comments(true, false),
+            SendCommentsTo => self.review.send_comments(false, true),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {
@@ -2124,6 +2132,9 @@ impl WindowTabData {
                 self.main_split.run_code_action(plugin_id, action);
             }
             InternalCommand::RefuseEdit => self.refuse_edit(),
+            InternalCommand::ChooseTerminal => {
+                self.palette.run(PaletteKind::SendTo);
+            }
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
             }
@@ -2884,6 +2895,22 @@ impl WindowTabData {
         })
     }
 
+    /// Whether what a person types goes into a field, or a dialog waits for them.
+    pub fn is_in_a_field(&self) -> bool {
+        let is_in_the_editor = || {
+            let is_at_it = self.common.focus.get_untracked() == Focus::Workbench;
+            let editor = self.main_split.key_editor().filter(|_| is_at_it);
+            editor.is_some_and(|editor| {
+                let has_find = self.common.find.visual.get_untracked()
+                    && editor.find_focus.get_untracked();
+                has_find || self.main_split.is_box_open_in(&editor)
+            })
+        };
+        self.alert_data.active.get_untracked()
+            || self.common.keyboard_focus.with_untracked(Option::is_some)
+            || is_in_the_editor()
+    }
+
     /// Edits what has the focus as the command's key would, and nothing if that has no text.
     pub fn edit_in_focus(&self, command: EditCommand) {
         if self.alert_data.active.get_untracked() {
@@ -3482,11 +3509,12 @@ impl WindowTabData {
         });
     }
 
-    /// A key or a press of the pointer takes the note under the caret away.
+    /// A key or a press of the pointer takes the note under the caret away, and that in the list.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);
         }
+        self.review.leave_note_in_list();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.
@@ -3617,7 +3645,7 @@ impl WindowTabData {
             && self.panel.is_panel_visible(&kind)
     }
 
-    fn hide_panel(&self, kind: PanelKind) {
+    pub(crate) fn hide_panel(&self, kind: PanelKind) {
         self.panel.hide_panel(&kind);
         self.common.focus.set(Focus::Workbench);
     }

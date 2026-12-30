@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -14,7 +15,9 @@ use std::{
 
 use anyhow::Result;
 use floem::{
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+    },
     settle::{PendingGuard, PendingWork},
     ui_events::keyboard::Modifiers,
 };
@@ -53,7 +56,7 @@ use crate::{
     keypress::{KeyPressData, KeyPressFocus, condition::Condition},
     lsp::path_from_url,
     main_split::MainSplitData,
-    review::{ReviewData, UNCOMMITTED},
+    review::{ReviewData, UNCOMMITTED, send_to::Terminal},
     source_control::SourceControlData,
     window_tab::{CommonData, Focus},
     workspace::{LapceWorkspace, LapceWorkspaceType, SshHost},
@@ -190,28 +193,46 @@ impl PaletteFilter {
             lists,
         } = self;
         let (filtered_items, set_filtered_items) =
-            cx.create_signal(im::Vector::new());
+            cx.create_signal(im::Vector::<PaletteItem>::new());
+        let last_run = Rc::new(Cell::new(None));
         let latest: Rc<Cell<Option<Scope>>> = Rc::new(Cell::new(None));
         let pending = PendingWork::current();
         let send = move |run: u64,
                          filter_input: String,
                          items: im::Vector<PaletteItem>,
-                         preselect_index: Option<usize>| {
+                         preselect_index: Option<usize>,
+                         // Its row can be another as more of the terminals are known.
+                         keeps_terminal: bool| {
             if let Some(superseded) = latest.take() {
                 superseded.dispose();
             }
             let scope = cx.create_child();
             latest.set(Some(scope));
             let applied_input = filter_input.clone();
-            let reply = scope.create_sender(move |new_items| {
-                if run_id.get_untracked() == run
-                    && input.get_untracked().input == applied_input
-                {
-                    lists.update(|lists| *lists += 1);
-                    set_filtered_items.set(new_items);
-                    index.set(preselect_index.unwrap_or(0));
-                }
-            });
+            let shown_run = last_run.clone();
+            let reply =
+                scope.create_sender(move |new_items: im::Vector<PaletteItem>| {
+                    if run_id.get_untracked() == run
+                        && input.get_untracked().input == applied_input
+                    {
+                        let is_of_this_run =
+                            shown_run.replace(Some(run)) == Some(run);
+                        let selected = filtered_items.with_untracked(|items| {
+                            items.get(index.get_untracked())?.terminal()
+                        });
+                        let selected =
+                            selected.filter(|_| keeps_terminal && is_of_this_run);
+                        let selected = selected.and_then(|selected| {
+                            let is_it = |item: &PaletteItem| {
+                                item.terminal() == Some(selected)
+                            };
+                            new_items.iter().position(is_it)
+                        });
+                        lists.update(|lists| *lists += 1);
+                        set_filtered_items.set(new_items);
+                        index.set(preselect_index.or(selected).unwrap_or(0));
+                    }
+                });
             if let Err(err) = requests.send(FilterRequest {
                 run_id: run,
                 input: filter_input,
@@ -231,7 +252,7 @@ impl PaletteFilter {
                 let run_id = run_id.get_untracked();
                 let preselect_index =
                     preselect_index.try_update(|i| i.take()).unwrap();
-                send(run_id, input.input, items, preselect_index);
+                send(run_id, input.input, items, preselect_index, true);
             });
         }
         // this effect only monitors input change
@@ -243,7 +264,7 @@ impl PaletteFilter {
             }
             let items = items.get_untracked();
             let run_id = run_id.get_untracked();
-            send(run_id, input.input, items, None);
+            send(run_id, input.input, items, None, false);
             kind
         });
         filtered_items
@@ -439,6 +460,20 @@ impl PaletteData {
             });
         }
 
+        {
+            let palette = palette.clone();
+            // A proxy can say who is in front in its terminal once the palette is open.
+            cx.create_effect(move |_| {
+                palette.review.to_send();
+                if palette.status.get_untracked() != PaletteStatus::Inactive
+                    && palette.input.with_untracked(|it| it.kind)
+                        == PaletteKind::SendTo
+                {
+                    palette.get_terminals();
+                }
+            });
+        }
+
         palette
     }
 
@@ -456,8 +491,8 @@ impl PaletteData {
     }
 
     /// Get the placeholder text to use in the palette input field.
-    pub fn placeholder_text(&self) -> &'static str {
-        match self.kind.get() {
+    pub fn placeholder_text(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self.kind.get() {
             PaletteKind::SshHost => {
                 "Type [user@]host or select a previously connected workspace below"
             }
@@ -468,8 +503,15 @@ impl PaletteData {
                     "Seleft left file"
                 }
             }
+            PaletteKind::SendTo => {
+                let count = self.review.to_send().map_or(0, |of| of.count());
+                return Cow::Owned(match count {
+                    1 => "Send 1 comment to".to_string(),
+                    count => format!("Send {count} comments to"),
+                });
+            }
             _ => "",
-        }
+        })
     }
 
     /// Execute the internal behavior of the palette for the given kind. This ignores updating and
@@ -533,6 +575,7 @@ impl PaletteData {
                 self.get_scm_references();
             }
             PaletteKind::ReviewBase => self.get_review_bases(),
+            PaletteKind::SendTo => self.get_terminals(),
             PaletteKind::TerminalProfile => self.get_terminal_profiles(),
         }
     }
@@ -1262,6 +1305,19 @@ impl PaletteData {
         self.items.set(items);
     }
 
+    fn get_terminals(&self) {
+        let to_send = Effect::untrack(|| self.review.to_send());
+        let terminals = to_send.map(|of| of.terminals());
+        let item = |terminal: Terminal| PaletteItem {
+            filter_text: format!("{} {}", terminal.name(), terminal.hint()),
+            content: PaletteItemContent::SendTo { terminal },
+            score: 0,
+            indices: Vec::new(),
+        };
+        self.items
+            .set(terminals.into_iter().flatten().map(item).collect());
+    }
+
     fn get_review_bases(&self) {
         let item = |base, name: &str, kind| PaletteItem {
             content: PaletteItemContent::ReviewBase {
@@ -1369,6 +1425,9 @@ impl PaletteData {
     fn select(&self) {
         let index = self.index.get_untracked();
         let items = self.filtered_items.get_untracked();
+        if items.get(index).is_some_and(PaletteItem::is_out) {
+            return;
+        }
         if items.get(index).is_some_and(|item| !self.is_enabled(item)) {
             self.common
                 .internal_command
@@ -1613,6 +1672,9 @@ impl PaletteData {
                         data: Some(serde_json::json!(name.to_owned())),
                     });
                 }
+                PaletteItemContent::SendTo { terminal } => {
+                    self.review.send_to(terminal);
+                }
                 PaletteItemContent::ReviewBase { base, .. } => self
                     .common
                     .internal_command
@@ -1746,7 +1808,8 @@ impl PaletteData {
                         save: false,
                     }),
                 PaletteItemContent::SCMReference { .. } => {}
-                PaletteItemContent::ReviewBase { .. } => {}
+                PaletteItemContent::ReviewBase { .. }
+                | PaletteItemContent::SendTo { .. } => {}
                 PaletteItemContent::TerminalProfile { .. } => {}
             }
         }
@@ -1780,10 +1843,7 @@ impl PaletteData {
 
     /// Move to the next entry in the palette list, wrapping around if needed.
     fn next(&self) {
-        let index = self.index.get_untracked();
-        let len = self.filtered_items.with_untracked(|i| i.len());
-        let new_index = Movement::Down.update_index(index, len, 1, true);
-        self.index.set(new_index);
+        self.go_on(Movement::Down);
     }
 
     /// Whether `item` can be chosen. A new file has no use while review is on.
@@ -1797,15 +1857,28 @@ impl PaletteData {
                 }
             }
         );
-        !is_new_file || !self.common.is_reviewing()
+        !item.is_out() && (!is_new_file || !self.common.is_reviewing())
+    }
+
+    /// Goes on in the list till there is one that is not out.
+    fn go_on(&self, movement: Movement) {
+        let first = self.index.get_untracked();
+        let index = self.filtered_items.with_untracked(|items| {
+            let mut index = first;
+            for _ in 0..items.len() {
+                index = movement.update_index(index, items.len(), 1, true);
+                if items.get(index).is_some_and(|item| !item.is_out()) {
+                    return index;
+                }
+            }
+            first
+        });
+        self.index.set(index);
     }
 
     /// Move to the previous entry in the palette list, wrapping around if needed.
     fn previous(&self) {
-        let index = self.index.get_untracked();
-        let len = self.filtered_items.with_untracked(|i| i.len());
-        let new_index = Movement::Up.update_index(index, len, 1, true);
-        self.index.set(new_index);
+        self.go_on(Movement::Up);
     }
 
     fn next_page(&self) {
@@ -1882,7 +1955,9 @@ impl PaletteData {
         }
 
         filtered_items.sort_by(|a, b| {
-            let order = b.score.cmp(&a.score);
+            // What cannot be chosen is last, whatever is typed.
+            let order = a.is_out().cmp(&b.is_out());
+            let order = order.then(b.score.cmp(&a.score));
             match order {
                 std::cmp::Ordering::Equal => a.filter_text.cmp(&b.filter_text),
                 _ => order,
@@ -1977,6 +2052,7 @@ mod tests {
         settle::PendingWork,
         views::Empty,
     };
+    use lapce_rpc::terminal::{InFront, ProgramKind, TermId, TerminalProgram};
 
     use super::{
         FilterRequest, PaletteFilter, PaletteInput, PaletteRuns, PaletteStatus,
@@ -1984,6 +2060,7 @@ mod tests {
         kind::PaletteKind,
         receive_batch, watch_input,
     };
+    use crate::review::send_to::Terminal;
 
     fn item(name: &str) -> PaletteItem {
         PaletteItem {
@@ -2028,6 +2105,44 @@ mod tests {
             let found: Vec<_> = found.into_iter().map(Some).collect();
             assert_eq!(letters, found, "{input:?} in {name:?}");
         }
+    }
+
+    #[test]
+    fn a_terminal_that_cannot_be_chosen_is_last_though_it_fits_better() {
+        let terminal = |title: &str, kind| {
+            let program = TerminalProgram {
+                process: 1,
+                started: 1,
+                name: title.into(),
+                kind,
+                folder: None,
+                branch: None,
+            };
+            let terminal = Terminal {
+                term_id: TermId::next(),
+                title: title.into(),
+                in_front: InFront::Program(program),
+                takes_pastes: true,
+                is_in_this_tab: true,
+                other_machine: None,
+            };
+            let content = PaletteItemContent::SendTo { terminal };
+            let of = item(title);
+            PaletteItem { content, ..of }
+        };
+        let shell = terminal("fish", ProgramKind::RunsLines);
+        let agent = terminal("fix this house", ProgramKind::TakesText);
+        let filtered = super::PaletteData::filter_items(
+            Default::default(),
+            0,
+            "fish",
+            [shell, agent].into_iter().collect(),
+            &mut nucleo::Matcher::new(nucleo::Config::DEFAULT),
+        );
+        let filtered = filtered.unwrap();
+        let names = filtered.iter().map(|of| of.filter_text.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["fix this house", "fish"]);
+        assert!(filtered[0].score < filtered[1].score);
     }
 
     #[test]

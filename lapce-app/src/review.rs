@@ -11,6 +11,7 @@ pub mod commented;
 pub mod copied_text;
 pub mod diff_marks;
 pub mod done;
+pub mod file_order;
 pub mod kept_folder;
 pub mod listed;
 pub mod mark;
@@ -20,6 +21,9 @@ pub mod place;
 pub mod places;
 pub mod reviewed;
 pub mod seen;
+pub mod send_to;
+pub mod sending;
+pub mod sent_text;
 
 use std::{
     cell::RefCell,
@@ -46,11 +50,14 @@ use self::{
     all_marks::WorkMarks,
     comment::About,
     commented::CommentedWork,
+    file_order::place,
     listed::ListedComments,
     mark_steps::MarkStep,
+    sending::ToSend,
     turn::{Compared, DiffOrigin},
 };
 use crate::{
+    caret_note::Why,
     db::LapceDb,
     doc::{DocContent, DocHistory},
     editor::diff::DiffEditorData,
@@ -95,6 +102,10 @@ pub struct ReviewData {
     is_list_open: RwSignal<bool>,
     /// How many times something was copied in the last moment.
     has_copied: RwSignal<usize>,
+    /// Why nothing was sent, while the list tells it.
+    note_in_list: RwSignal<Option<Why>>,
+    /// What waits for a person to choose a terminal.
+    to_send: RwSignal<Option<ToSend>>,
     /// Whether an answer has come since there is a review.
     is_answered: RwSignal<bool>,
     /// One that waits for the list.
@@ -173,6 +184,8 @@ impl ReviewData {
             is_list_open: cx
                 .create_rw_signal(LapceDb::global().is_comment_list_open()),
             has_copied: cx.create_rw_signal(0),
+            note_in_list: cx.create_rw_signal(None),
+            to_send: cx.create_rw_signal(None),
             review,
             is_answered: cx.create_rw_signal(false),
             step: cx.create_rw_signal(None),
@@ -492,11 +505,6 @@ fn version_of(review: &Review) -> String {
     review.commit.clone().unwrap_or_else(|| HEAD.to_string())
 }
 
-/// By folder and then by name.
-fn place(path: &Path) -> impl Ord + '_ {
-    (path.parent(), path.file_name())
-}
-
 fn find(files: &[ReviewFile], path: &Path) -> Result<usize, usize> {
     files.binary_search_by(|file| place(file.diff.path()).cmp(&place(path)))
 }
@@ -542,7 +550,7 @@ mod tests {
 
     use lapce_rpc::source_control::{FileDiff, ReviewFile};
 
-    use super::{Step, beside, place};
+    use super::{Step, beside};
 
     fn files(paths: &[&str]) -> Vec<ReviewFile> {
         let file = |path: &&str| ReviewFile {
@@ -553,16 +561,6 @@ mod tests {
             texts: None,
         };
         paths.iter().map(file).collect()
-    }
-
-    #[test]
-    fn files_stand_by_folder_and_then_by_name() {
-        let sorted = ["/w/b", "/w/z", "/w/a/z", "/w/a/b/c", "/w/a-b/a", "/w/c/a"];
-        let mut paths = sorted;
-        paths.sort();
-        assert_ne!(paths, sorted);
-        paths.sort_by(|a, b| place(Path::new(a)).cmp(&place(Path::new(b))));
-        assert_eq!(paths, sorted);
     }
 
     #[test]

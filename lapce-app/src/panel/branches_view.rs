@@ -1059,7 +1059,9 @@ impl Words {
         let title = title.clone().filter(|title| !title.trim().is_empty());
         let is_on_a_branch = matches!(
             &stands_on.base,
-            ReviewBase::Named(name) if name.starts_with("refs/heads/")
+            ReviewBase::Named(name)
+                if name.starts_with("refs/heads/")
+                    || name.starts_with("refs/remotes/")
         );
         let has_no_branch = matches!(work.name, WorkName::Commit(_));
         let is_new = !work.has_commits && !work.is_default && !has_no_branch;
@@ -1955,6 +1957,13 @@ mod tests {
         });
         let told = "no branch, on panel, Title of b, merged, This window, now";
         assert_eq!(of_all, ["b no branch on panel", "Title of b", told]);
+        let at_a_remote = of(|_, git| {
+            git.stands_on.base =
+                ReviewBase::Named("refs/remotes/origin/panel".into());
+            git.stands_on.short = "panel".into();
+        });
+        let told = format!("on panel, Title of b, {lines}");
+        assert_eq!(at_a_remote, ["b on panel", "Title of b", &told]);
         let on_a_commit = of(|_, git| {
             git.stands_on.base = ReviewBase::Named("0123456789".into());
             git.stands_on.short = "0123456".into();

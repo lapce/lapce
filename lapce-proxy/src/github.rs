@@ -22,6 +22,9 @@ use self::{
 };
 use crate::dispatch::WorkspaceRepository;
 
+pub(crate) use self::bases::{Base, Bases, LastBases};
+
+mod bases;
 mod checks;
 mod gh;
 mod kept;
@@ -40,16 +43,33 @@ enum News {
 #[derive(Default)]
 pub struct AsksGithub {
     thread: Mutex<Option<Sender<News>>>,
+    bases: LastBases,
 }
 
 impl AsksGithub {
-    pub fn ask(&self, workspace: &Path, core_rpc: &CoreRpcHandler) {
+    pub(crate) fn bases(&self) -> &LastBases {
+        &self.bases
+    }
+
+    /// The first one's `on_bases` is called each time that the branches stand on others.
+    pub fn ask(
+        &self,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+        on_bases: impl Fn() + Send + 'static,
+    ) {
         let mut thread = self.thread.lock();
         let sender = thread.get_or_insert_with(|| {
             let (sender, news) = unbounded();
             let workspace = workspace.to_path_buf();
-            let core_rpc = core_rpc.clone();
-            thread::spawn(move || run(&workspace, news, &core_rpc));
+            let told = Told {
+                repositories: Vec::new(),
+                branches: Vec::new(),
+                bases: self.bases.clone(),
+                on_bases: Box::new(on_bases),
+                core_rpc: core_rpc.clone(),
+            };
+            thread::spawn(move || run(&workspace, news, told));
             sender
         });
         if let Err(err) = sender.send(News::Asked) {
@@ -68,27 +88,25 @@ impl AsksGithub {
 }
 
 /// What the app has.
-#[derive(Default)]
 struct Told {
     repositories: Vec<FromGithub>,
     branches: Vec<OfBranch>,
+    bases: LastBases,
+    on_bases: Box<dyn Fn() + Send>,
+    core_rpc: CoreRpcHandler,
 }
 
 impl Told {
-    fn tell(
-        &mut self,
-        repositories: Vec<FromGithub>,
-        branches: Vec<OfBranch>,
-        core_rpc: &CoreRpcHandler,
-    ) {
+    fn tell(&mut self, repositories: Vec<FromGithub>, branches: Vec<OfBranch>) {
+        if self.bases.set(&repositories, &branches) {
+            (self.on_bases)();
+        }
         if self.repositories == repositories && self.branches == branches {
             return;
         }
-        *self = Self {
-            repositories,
-            branches,
-        };
-        core_rpc.notification(CoreNotification::FromGithub {
+        self.repositories = repositories;
+        self.branches = branches;
+        self.core_rpc.notification(CoreNotification::FromGithub {
             repositories: self.repositories.clone(),
             branches: self.branches.clone(),
             program: Gh::default().program(),
@@ -96,12 +114,11 @@ impl Told {
     }
 }
 
-fn run(workspace: &Path, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
+fn run(workspace: &Path, news: Receiver<News>, mut told: Told) {
     let Some(folder) = Directory::cache_directory() else {
         return;
     };
     let kept = Kept::new(folder.join("github"));
-    let mut told = Told::default();
     while let Ok(first) = news.recv() {
         // Those that came while it was asking want one answer.
         let all: Vec<_> = [first].into_iter().chain(news.try_iter()).collect();
@@ -110,12 +127,12 @@ fn run(workspace: &Path, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
             true => {
                 let before = told.repositories.clone();
                 let mut tell = |all: &[FromGithub], branches: Vec<OfBranch>| {
-                    told.tell(all.to_vec(), branches, core_rpc);
+                    told.tell(all.to_vec(), branches);
                 };
                 let ssh = SshHosts::default();
                 ask(&Gh::default(), &kept, workspace, ssh, before, &mut tell)
             }
-            false => matched_again(workspace, &mut told, core_rpc),
+            false => matched_again(workspace, &mut told),
         };
         if let Err(err) = done {
             tracing::error!("{err:?}");
@@ -124,18 +141,14 @@ fn run(workspace: &Path, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
 }
 
 /// Without asking GitHub.
-fn matched_again(
-    workspace: &Path,
-    told: &mut Told,
-    core_rpc: &CoreRpcHandler,
-) -> Result<()> {
+fn matched_again(workspace: &Path, told: &mut Told) -> Result<()> {
     if told.repositories.is_empty() {
         return Ok(());
     }
     let files = WorkspaceRepository::of(workspace)?;
     let branches = branches(&files.repo, &[], &mut SshHosts::default())?;
     let matched = matched(&files.repo, &branches, &told.repositories);
-    told.tell(told.repositories.clone(), matched, core_rpc);
+    told.tell(told.repositories.clone(), matched);
     Ok(())
 }
 
@@ -187,6 +200,9 @@ fn ask(
         return Ok(());
     }
     let branches = branches(repo, &found, &mut ssh)?;
+    if let Err(err) = kept.put_hosts(ssh.known()) {
+        tracing::error!("{err:#}");
+    }
     let mut tell = |all: &[FromGithub]| tell(all, matched(repo, &branches, all));
     let mut all = before;
     if all.is_empty() {
@@ -246,21 +262,32 @@ fn with_parents(
 #[cfg(all(test, unix))]
 mod tests {
     use std::{
+        collections::HashMap,
         fs,
         io::Write,
         os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
         process::{Command, Stdio},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread,
         time::Duration,
     };
 
     use lapce_core::process::Start;
-    use lapce_rpc::github::{Checks, FromGithub, GithubError, PullRequestState};
+    use lapce_rpc::{
+        core::CoreRpcHandler,
+        github::{Checks, FromGithub, GithubError, OfBranch, PullRequestState},
+    };
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{ask, gh::Gh, kept::Kept, open_ones_by, remotes::SshHosts};
+    use super::{
+        Base, Bases, LastBases, Told, ask, bases, gh::Gh, kept::Kept, open_ones_by,
+        remotes::SshHosts, repositories,
+    };
     use crate::piece_of_work::tests::Repo;
 
     const TOKEN: &str = "gho_never_seen";
@@ -436,6 +463,111 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             }
         }
         files
+    }
+
+    #[test]
+    fn what_a_branch_stands_on_is_told_and_kept() {
+        let mut setup = Setup::of_lapce();
+        setup.answers(2, include_str!("github/recorded/heads.json"));
+        setup.repo.git("checkout -q -b make-a-worktree main");
+        setup.repo.commit();
+        setup.pushed("make-a-worktree");
+        // A second account, by a name of the user's own for the host.
+        let config = setup.folder.path().join("ssh-config");
+        fs::write(&config, "Host work\n  HostName github.com\n").unwrap();
+        setup
+            .repo
+            .git("remote set-url origin git@work:lapce/lapce.git");
+        // Its last commit is not here, so the time tells that it is its.
+        setup
+            .repo
+            .git("config branch.make-a-worktree.remote origin");
+        let merge = "config branch.make-a-worktree.merge refs/pull/4301/head";
+        setup.repo.git(merge);
+        let kept = || bases::kept(&setup.kept(), &setup.repo.root).unwrap();
+        assert!(kept().is_empty(), "GitHub was never asked");
+
+        let core_rpc = CoreRpcHandler::new();
+        let last = LastBases::default();
+        let on_bases = Arc::new(AtomicUsize::new(0));
+        let of_told = on_bases.clone();
+        let mut told = Told {
+            repositories: Vec::new(),
+            branches: Vec::new(),
+            bases: last.clone(),
+            on_bases: Box::new(move || {
+                of_told.fetch_add(1, Ordering::SeqCst);
+            }),
+            core_rpc,
+        };
+        let mut all = Vec::new();
+        let mut tell = |of: &[FromGithub], branches: Vec<OfBranch>| {
+            all = of.to_vec();
+            told.tell(of.to_vec(), branches);
+        };
+        let mut ssh = SshHosts::default();
+        ssh.config = Some(config);
+        let root = &setup.repo.root;
+        ask(&setup.gh(), &setup.kept(), root, ssh, Vec::new(), &mut tell).unwrap();
+        let base = Base {
+            name: "master".to_string(),
+            remotes: vec!["origin".to_string()],
+            commit: "e786cc15e7d5bc9d80a6c03907baa760d10a1800".to_string(),
+        };
+        let name = "refs/heads/make-a-worktree".to_string();
+        let expected = Arc::new(HashMap::from([(name, base)]));
+        assert_eq!(last.now(), expected);
+        assert_eq!(kept(), expected);
+        assert_eq!(on_bases.load(Ordering::SeqCst), 1);
+        // A program that hangs would hold a review: a name that ssh did not tell of stands for itself.
+        let before = setup.kept().hosts();
+        assert_eq!(before, [("work".into(), "github.com".into())].into());
+        let mut ssh = SshHosts::of_before(HashMap::new());
+        ssh.config = Some(setup.folder.path().join("ssh-config"));
+        let git = git2::Repository::open(&setup.repo.root).unwrap();
+        let found = repositories(&git, &mut ssh).unwrap();
+        assert_eq!(found[0].repository.host, "work");
+        told.tell(all.clone(), told.branches.clone());
+        assert_eq!(on_bases.load(Ordering::SeqCst), 1, "nothing is another");
+        told.tell(all, Vec::new());
+        assert_eq!(on_bases.load(Ordering::SeqCst), 2);
+        assert!(last.now().is_empty());
+    }
+
+    #[test]
+    fn what_a_review_reads_from_the_disk_is_not_told() {
+        let base = Base {
+            name: "master".to_string(),
+            remotes: Vec::new(),
+            commit: String::new(),
+        };
+        let kept: Bases = Arc::new([("refs/heads/a".to_string(), base)].into());
+        let last = LastBases::default();
+        assert_eq!(last.now_or(|| kept.clone()), kept);
+        // Else the list, which has looked before that, would not hear of them.
+        assert!(last.now().is_empty());
+        last.put(Bases::default());
+        assert!(
+            last.now_or(|| kept.clone()).is_empty(),
+            "GitHub's thread has told"
+        );
+    }
+
+    #[test]
+    fn a_base_is_a_branch_here_or_at_its_remotes() {
+        let mut base = Base {
+            name: "a/b".to_string(),
+            remotes: vec!["one/two".to_string()],
+            commit: String::new(),
+        };
+        assert!(base.is("refs/heads/a/b"));
+        assert!(base.is("refs/remotes/one/two/a/b"));
+        assert!(!base.is("refs/remotes/origin/a/b"));
+        assert!(!base.is("refs/heads/b"));
+        // Of a clone that has the fork alone.
+        base.remotes.clear();
+        assert!(base.is("refs/remotes/origin/a/b"));
+        assert!(!base.is("refs/remotes/origin/b"));
     }
 
     #[test]
