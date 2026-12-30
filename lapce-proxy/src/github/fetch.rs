@@ -2,8 +2,10 @@
 
 use std::{
     collections::HashSet,
+    path::PathBuf,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
 
 use anyhow::{Result, anyhow};
@@ -19,8 +21,8 @@ use super::{
 };
 use crate::{
     dispatch::git_message,
-    new_worktree::run_git,
-    review::{all_default_branches, name_of_default},
+    new_worktree::{Known, holds, run_git},
+    review::{all_default_branches, name_of_default, seconds_since_1970},
 };
 
 fn full(name: &str) -> String {
@@ -30,7 +32,18 @@ fn full(name: &str) -> String {
 /// Whether git can have a branch of that name. One that begins with "-" would be an option of its
 /// commands.
 fn can_be(name: &str) -> bool {
-    !name.starts_with('-') && Reference::is_valid_name(&full(name))
+    // git has "@" for HEAD.
+    !name.starts_with('-') && name != "@" && Reference::is_valid_name(&full(name))
+}
+
+/// Those that the branch of `pr` can have here, and the one for where none of them can be: a branch
+/// by the name of the author is in the way of all of theirs.
+fn names_for(pr: &PullRequest) -> (Vec<String>, String) {
+    let author = pr.author.as_ref().or(pr.head_owner.as_ref());
+    let with_author = author.map(|author| format!("{author}/{}", pr.head));
+    let names = [Some(pr.head.clone()), with_author].into_iter().flatten();
+    let names = names.filter(|name| can_be(name)).collect();
+    (names, format!("pull-{}", pr.number))
 }
 
 /// The full name of the branch that `pr` would have here: that of its head, or if that is taken with
@@ -57,16 +70,14 @@ pub(crate) fn branch_for(repo: &Repository, pr: &PullRequest) -> Result<String> 
             .iter()
             .all(|taken| !is_over(taken, &name) && !is_over(&name, taken))
     };
-    let author = pr.author.as_ref().or(pr.head_owner.as_ref());
-    let with_author = author.map(|author| format!("{author}/{}", pr.head));
-    let names = [Some(pr.head.clone()), with_author].into_iter().flatten();
-    let mut names: Vec<_> = names.filter(|name| can_be(name)).collect();
-    if names.is_empty() {
-        names.push(format!("pull-{}", pr.number));
-    }
-    let last = &names[names.len() - 1];
-    let with_number = (2..1_000).map(|n| format!("{last}-{n}"));
-    let mut all = names.iter().cloned().chain(with_number);
+    let (names, last) = names_for(pr);
+    let with_number = |name: String| (2..1_000).map(move |n| format!("{name}-{n}"));
+    let mut all = names
+        .iter()
+        .cloned()
+        .chain(names.last().cloned().into_iter().flat_map(with_number))
+        .chain([last.clone()])
+        .chain(with_number(last));
     let free = all.find(|name| is_free(name));
     free.map(|name| full(&name))
         .ok_or_else(|| anyhow!("There is no name left for {}.", pr.head))
@@ -119,6 +130,46 @@ impl Source {
     }
 }
 
+/// The worktree of a branch that has the name and follows what that of `pr` would.
+pub(crate) fn worktree_of(
+    repo: &Repository,
+    to: &GithubRepository,
+    pr: &PullRequest,
+) -> Result<Option<PathBuf>> {
+    let source = Source::of(repo, to, pr)?;
+    let config = repo.config()?.snapshot()?;
+    let worktrees = Known::all(repo.commondir());
+    let (names, last) = names_for(pr);
+    // One that was begun from the branch of `pr` can follow the same.
+    let is_its_name = |name: &str| {
+        let is = |name: &str| name == last || names.iter().any(|of| of == name);
+        let is_number = |n: &str| n.bytes().all(|of| of.is_ascii_digit());
+        let without = name.rsplit_once('-').filter(|(_, n)| is_number(n));
+        is(name) || without.is_some_and(|(name, _)| is(name))
+    };
+    for branch in repo.branches(Some(BranchType::Local))? {
+        let (branch, _) = branch?;
+        let Ok(Some(name)) = branch.name() else {
+            continue;
+        };
+        let is = |key: &str, value: &str| {
+            let key = format!("branch.{name}.{key}");
+            config.get_str(&key).is_ok_and(|of| of == value)
+        };
+        if !is_its_name(name)
+            || !is("merge", &source.name)
+            || !is("remote", &source.from)
+        {
+            continue;
+        }
+        let its = |of: &&Known| holds(&of.own, &full(name)) && of.folder.is_dir();
+        if let Some(found) = worktrees.iter().find(its) {
+            return Ok(Some(found.folder.clone()));
+        }
+    }
+    Ok(None)
+}
+
 fn address(of: &GithubRepository) -> String {
     let GithubRepository { host, owner, name } = of;
     format!("https://{host}/{owner}/{name}.git")
@@ -147,8 +198,30 @@ impl Fetched<'_> {
     }
 }
 
-/// Makes `branch` of the last commit of `pr`, which is one of `to`. Waits for git however long that
-/// takes.
+/// How long git may tell nothing. A slow line has it tell how far it is.
+const STALLS_AFTER: Duration = Duration::from_secs(120);
+const STALLED: &str = "GitHub has not answered for two minutes.";
+
+/// Where fetches put what they get. One that was killed leaves its ref there.
+const FETCHED: &str = "refs/lapce/fetch/";
+
+/// By its name, which begins with the time.
+fn remove_old_ones(repo: &Repository, now: i64) -> Result<()> {
+    const DAY: i64 = 24 * 60 * 60;
+    for old in repo.references_glob(&format!("{FETCHED}*"))? {
+        let mut old = old?;
+        let begun = old.name().ok().and_then(|name| {
+            let name = name.strip_prefix(FETCHED)?;
+            name.split('-').next()?.parse::<i64>().ok()
+        });
+        if begun.is_some_and(|begun| begun < now - DAY) {
+            old.delete()?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes `branch` of the last commit of `pr`, which is one of `to`.
 pub(crate) fn fetch<'a>(
     git: &dyn Fn() -> Command,
     repo: &'a Repository,
@@ -156,11 +229,12 @@ pub(crate) fn fetch<'a>(
     pr: &PullRequest,
     branch: &str,
 ) -> Result<Fetched<'a>, NotMade> {
-    fetch_by(&Gh::default(), git, repo, to, pr, branch)
+    fetch_by(&Gh::default(), STALLS_AFTER, git, repo, to, pr, branch)
 }
 
 fn fetch_by<'a>(
     gh: &Gh,
+    stalls_after: Duration,
     git: &dyn Fn() -> Command,
     repo: &'a Repository,
     to: &GithubRepository,
@@ -176,13 +250,24 @@ fn fetch_by<'a>(
     // Not into the branch: git would move one that somebody has made meanwhile.
     static FETCHES: AtomicUsize = AtomicUsize::new(0);
     let n = FETCHES.fetch_add(1, Ordering::Relaxed);
-    let place = format!("refs/lapce/{}-{n}", std::process::id());
+    let now = seconds_since_1970();
+    if let Err(err) = remove_old_ones(repo, now) {
+        tracing::error!("{err:?}");
+    }
+    let place = format!("{FETCHED}{now}-{}-{n}", std::process::id());
     let fetch_from = |mut command: Command, from: &str| {
         command
             .current_dir(repo.path())
-            .args(["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--"])
+            // Without an index git tells no progress of a pack that is small in number.
+            .args(["-c", "fetch.unpackLimit=1"])
+            .args(["fetch", "--progress", "--no-tags"])
+            // Its upkeep would be quiet too, where a person has it wait for that.
+            .args(["--no-auto-gc", "--no-recurse-submodules", "--"])
             .args([from, &format!("+{}:{place}", source.name)]);
-        let (status, words) = run_git(&mut command)?;
+        let Some((status, words)) = run_git(&mut command, Some(stalls_after))?
+        else {
+            return Ok(Some(STALLED.to_string()));
+        };
         Ok(match status.success() {
             true => None,
             false if words.is_empty() => Some(format!("git ended with {status}.")),
@@ -199,7 +284,10 @@ fn fetch_by<'a>(
                 let address = address(&source.repository);
                 failed = fetch_from(command, &address).map_err(not_made)?;
             }
-            Err(GithubError::NotSignedIn) => sign_in_at = Some(host.clone()),
+            Err(GithubError::NotSignedIn) => {
+                let has_stalled = failed.as_deref() == Some(STALLED);
+                sign_in_at = (!has_stalled).then(|| host.clone());
+            }
             Err(err) => tracing::debug!("{err:?}"),
         }
     }
@@ -251,7 +339,7 @@ mod tests {
         path::{Path, PathBuf},
         process::Command,
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use git2::Repository;
@@ -259,9 +347,9 @@ mod tests {
     use lapce_rpc::github::{
         Checks, GithubRepository, PullRequest, PullRequestState,
     };
-    use lapce_rpc::source_control::{NewWorktree, WorktreeOf};
+    use lapce_rpc::source_control::{NewWorktree, PlaceOfWorktree, WorktreeOf};
 
-    use super::{branch_for, fetch_by};
+    use super::{FETCHED, branch_for, fetch_by, remove_old_ones};
     use crate::{
         dispatch::git_without_upkeep, github::gh::Gh, new_worktree,
         piece_of_work::tests::Repo,
@@ -331,6 +419,7 @@ mod tests {
             ("trunk", "mossy/trunk"),
             ("HEAD", "mossy/HEAD"),
             ("-f", "mossy/-f"),
+            ("@", "mossy/@"),
             // GitHub has none of these.
             ("a b", "pull-7"),
             ("", "pull-7"),
@@ -344,6 +433,16 @@ mod tests {
         assert_eq!(of(&nobodys), "mossy/taken", "by whose clone it is");
         nobodys.head_owner = None;
         assert_eq!(of(&nobodys), "taken-2");
+
+        // The author's own is a branch.
+        repo.git("branch -D mossy/twice mossy/twice-2");
+        repo.git("branch mossy");
+        assert_eq!(of(&pull_request(7, "patch-1")), "patch-1");
+        for head in ["main", "taken"] {
+            assert_eq!(of(&pull_request(7, head)), "pull-7", "{head}");
+        }
+        repo.git("branch pull-7");
+        assert_eq!(of(&pull_request(7, "main")), "pull-7-2");
     }
 
     const TOKEN: &str = "gho_never_kept";
@@ -354,6 +453,7 @@ mod tests {
         repo: Repo,
         beside: tempfile::TempDir,
         gh: Gh,
+        stalls_after: Duration,
         head: String,
     }
 
@@ -372,6 +472,7 @@ mod tests {
             let mut setup = Self {
                 repo,
                 gh: Gh::of_tests(gh.into(), Duration::from_secs(20)),
+                stalls_after: Duration::from_secs(60),
                 beside,
                 head: String::new(),
             };
@@ -430,6 +531,7 @@ mod tests {
                      'auth token --hostname github.com') exit {end} ;;\n\
                      --version) echo 'gh version 2.88.1 (2026-03-12)' ;;\n\
                      'auth git-credential get') cat > asked\n\
+                     echo \"$GH_PROMPT_DISABLED$GH_ENTERPRISE_TOKEN\" > env\n\
                      printf 'username=x\\npassword={TOKEN}\\n' ;;\n\
                      esac"
                 ),
@@ -466,7 +568,15 @@ mod tests {
         ) -> Result<String, (String, Option<String>)> {
             let opened = Repository::open(&self.repo.root).unwrap();
             let branch = branch_for(&opened, pr).unwrap();
-            let fetched = fetch_by(&self.gh, git, &opened, &lapce(), pr, &branch);
+            let fetched = fetch_by(
+                &self.gh,
+                self.stalls_after,
+                git,
+                &opened,
+                &lapce(),
+                pr,
+                &branch,
+            );
             let left = self.repo.git("for-each-ref refs/lapce");
             assert_eq!(left, "", "nothing is left of the fetch");
             let short = branch["refs/heads/".len()..].to_string();
@@ -549,7 +659,7 @@ mod tests {
         setup.program(
             "ssh",
             &format!(
-                "echo \"$GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE\" > {folder}/env\n\
+                "echo \"$GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE $SSH_ASKPASS\" > {folder}/env\n\
                  git-upload-pack {folder}/lapce/lapce.git"
             ),
         );
@@ -557,8 +667,10 @@ mod tests {
         setup.repo.git(&ssh);
         let git = setup.git("http://127.0.0.1:1/");
         let pr = pull_request(7, "patch-1");
+        let of_a_killed_one = format!("update-ref {FETCHED}1000-7-0 HEAD");
+        setup.repo.git(&of_a_killed_one);
         assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
-        assert_eq!(setup.read("env"), "0 never\n");
+        assert_eq!(setup.read("env"), "0 never lapce-has-nobody-to-ask\n");
         assert_eq!(setup.follows("patch-1"), ["origin", "refs/pull/7/head"]);
     }
 
@@ -624,7 +736,19 @@ mod tests {
         );
 
         setup.signed_in(true);
-        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        let trace = setup.beside.path().join("trace");
+        let traced = || {
+            let mut command = git();
+            command
+                .env("GIT_TRACE", &trace)
+                .env("GH_ENTERPRISE_TOKEN", "for another host");
+            command
+        };
+        assert_eq!(setup.fetch(&traced, &pr).as_deref(), Ok("patch-1"));
+        let trace = setup.read("trace");
+        assert!(trace.contains("fetch"), "the first try, by their own git");
+        assert!(!trace.contains("auth git-credential"), "{trace}");
+        assert_eq!(setup.read("env"), "1\n");
         assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
         assert!(setup.read("asked").contains("host=127.0.0.1"));
         let told = setup.read("told");
@@ -642,6 +766,109 @@ mod tests {
         let (words, host) = setup.fetch(&git, &none).unwrap_err();
         assert!(words.contains("refs/pull/9/head"), "{words}");
         assert_eq!(host, None, "somebody is signed in");
+    }
+
+    #[test]
+    fn a_fetch_that_hangs_is_ended_with_all_that_it_started() {
+        let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
+        let folder = setup.beside.path().display().to_string();
+        setup.program(
+            "ssh",
+            &format!(
+                "trap 'echo > {folder}/told' TERM\n\
+                 ps -o pgid= -p $$ > {folder}/group\nsleep 300 &\nsleep 300"
+            ),
+        );
+        setup
+            .repo
+            .git(&format!("config core.sshCommand {folder}/ssh"));
+        setup.repo.git("config ssh.variant simple");
+        // Long enough for a loaded machine to start the ssh.
+        setup.stalls_after = Duration::from_secs(4);
+        let git = setup.git("http://127.0.0.1:1/");
+        let begun = Instant::now();
+        let pr = pull_request(7, "patch-1");
+        let (words, host) = setup.fetch(&git, &pr).unwrap_err();
+        assert_eq!(host, None, "a login is not what is missing");
+        assert_eq!(words, "GitHub has not answered for two minutes.");
+        assert!(begun.elapsed() < Duration::from_secs(30));
+        assert_eq!(setup.read("told"), "\n", "it can take its files away");
+        let group = setup.read("group").trim().to_string();
+        assert!(!group.is_empty());
+        let left = Command::new("ps")
+            .args(["-A", "-o", "pgid=,stat=,command="])
+            .start_for_output()
+            .unwrap();
+        let left = String::from_utf8_lossy(&left.stdout).into_owned();
+        let runs = |line: &&str| {
+            let mut words = line.split_whitespace();
+            words.next() == Some(&group)
+                && words.next().is_some_and(|state| !state.starts_with('Z'))
+        };
+        let left: Vec<_> = left.lines().filter(runs).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// One that a slow line has, which tells how far it is.
+    #[test]
+    fn a_fetch_that_goes_on_is_waited_for() {
+        let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
+        let folder = setup.beside.path().display().to_string();
+        // Few objects, which git unpacks without a word if it is let.
+        let mut random = 1_u64;
+        let big = std::iter::repeat_with(|| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random.to_le_bytes()
+        });
+        let big: Vec<u8> = big.take(300_000).flatten().collect();
+        let tree = setup.beside.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("big"), big).unwrap();
+        let github = setup.beside.path().join("lapce/lapce.git");
+        let mut git_there = |words: &str| setup.repo.git_in(&github, words);
+        git_there(&format!("--work-tree={} add big", tree.display()));
+        let tree = git_there("write-tree");
+        let commit = git_there(&format!("commit-tree -p main -m x {tree}"));
+        git_there(&format!("update-ref refs/pull/7/head {commit}"));
+        setup.program(
+            "ssh",
+            &format!(
+                "git-upload-pack {folder}/lapce/lapce.git | while\n\
+                 dd bs=65536 count=1 of={folder}/some 2>/dev/null\n\
+                 [ -s {folder}/some ]\n\
+                 do cat {folder}/some; sleep 0.25; done"
+            ),
+        );
+        setup
+            .repo
+            .git(&format!("config core.sshCommand {folder}/ssh"));
+        setup.repo.git("config ssh.variant simple");
+        setup.stalls_after = Duration::from_secs(4);
+        let git = setup.git("http://127.0.0.1:1/");
+        let pr = pull_request(7, "patch-1");
+        let begun = Instant::now();
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        assert!(begun.elapsed() > setup.stalls_after * 2);
+    }
+
+    #[test]
+    fn what_a_killed_fetch_has_left_goes_after_a_day() {
+        let setup = Setup::new(&[ORIGIN]);
+        let opened = Repository::open(&setup.repo.root).unwrap();
+        let head = opened.head().unwrap().target().unwrap();
+        for name in ["1000-7-0", "90000-7-0", "1000/a"] {
+            let name = format!("{FETCHED}{name}");
+            opened.reference(&name, head, true, "").unwrap();
+        }
+        remove_old_ones(&opened, 90_000).unwrap();
+        let left = opened.references_glob("refs/lapce/*").unwrap();
+        let left: Vec<_> = left
+            .map(|of| of.unwrap().name().unwrap().to_string())
+            .collect();
+        let stay = ["1000/a", "90000-7-0"].map(|name| format!("{FETCHED}{name}"));
+        assert_eq!(left, stay);
     }
 
     #[test]
@@ -669,8 +896,41 @@ mod tests {
         assert!(words.contains("already exists"), "{words}");
         assert_eq!(setup.repo.git("branch --list patch-1"), "");
         new.folder = setup.beside.path().join("free");
+        let place = || new_worktree::place(&root, &of, "").unwrap();
+        assert!(matches!(place(), PlaceOfWorktree::New(_)));
         assert!(new_worktree::make(&root, &of, &new).is_ok());
+        // The list can be of before that.
+        let PlaceOfWorktree::There(folder) = place() else {
+            panic!("a second one");
+        };
+        assert_eq!(
+            folder.canonicalize().unwrap(),
+            new.folder.canonicalize().unwrap()
+        );
         assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
+
+        // Another branch of that repository, and one of another by the same name.
+        for (key, other) in [("merge", "refs/pull/8/head"), ("remote", "mossy")] {
+            let key = format!("branch.patch-1.{key}");
+            let before = setup.repo.git(&format!("config {key}"));
+            setup.repo.git(&format!("config {key} {other}"));
+            assert!(matches!(place(), PlaceOfWorktree::New(_)), "{key}");
+            setup.repo.git(&format!("config {key} {}", before.trim()));
+        }
+        // One that was begun from it.
+        setup.repo.git("branch -m patch-1 child");
+        assert!(matches!(place(), PlaceOfWorktree::New(_)));
+        for own in ["mossy/patch-1", "mossy/patch-1-2", "pull-7", "patch-1"] {
+            let before = setup.repo.git_in(&new.folder, "branch --show-current");
+            setup.repo.git(&format!("branch -m {before} {own}"));
+            assert!(matches!(place(), PlaceOfWorktree::There(_)), "{own}");
+        }
+        setup.repo.git_in(&new.folder, "switch -q --detach");
+        assert!(matches!(place(), PlaceOfWorktree::New(_)), "elsewhere");
+        setup.repo.git_in(&new.folder, "switch -q patch-1");
+        assert!(matches!(place(), PlaceOfWorktree::There(_)));
+        fs::remove_dir_all(&new.folder).unwrap();
+        assert!(matches!(place(), PlaceOfWorktree::New(_)), "gone");
     }
 
     #[test]
@@ -681,7 +941,15 @@ mod tests {
         let opened = Repository::open(&setup.repo.root).unwrap();
         let fetch = || {
             let name = "refs/heads/patch-1";
-            fetch_by(&setup.gh, &git, &opened, &lapce(), &pr, name)
+            fetch_by(
+                &setup.gh,
+                setup.stalls_after,
+                &git,
+                &opened,
+                &lapce(),
+                &pr,
+                name,
+            )
         };
         fetch().ok().unwrap().take_back();
         assert!(opened.find_reference("refs/heads/patch-1").is_err());

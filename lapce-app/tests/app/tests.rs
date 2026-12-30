@@ -2628,6 +2628,10 @@ pub const ALL: &[Test] = &[
         with_no_crash_file_the_message_and_backtrace_go_to_stderr,
     ),
     Test::headless_only(
+        "a_panic_that_is_caught_as_an_error_leaves_no_crash_file",
+        a_panic_that_is_caught_as_an_error_leaves_no_crash_file,
+    ),
+    Test::headless_only(
         "save_all_over_a_closed_editor_saves_the_others_and_does_not_panic",
         save_all_over_a_closed_editor_saves_the_others_and_does_not_panic,
     ),
@@ -17468,6 +17472,20 @@ fn with_no_crash_file_the_message_and_backtrace_go_to_stderr() {
         "{stderr}"
     );
     assert!(stderr.contains("panics_with_a_string"), "{stderr}");
+}
+
+fn a_panic_that_is_caught_as_an_error_leaves_no_crash_file() {
+    let left = catch_crashes();
+    let caught = lapce_core::panics::or_error(|| panic!("no such program"));
+    let caught: Result<(), String> = caught;
+    assert_eq!(caught, Err("no such program".to_string()));
+    assert_eq!(crashes_in(&left), 0);
+
+    // One of another thread meanwhile is a crash.
+    let left = catch_crashes();
+    let other = || std::thread::spawn(|| panic!("a fault")).join().is_err();
+    assert_eq!(lapce_core::panics::or_error(other), Ok(true));
+    assert_eq!(crashes_in(&left), 1);
 }
 
 /// Has every panic of this process write a crash file to the folder returned.

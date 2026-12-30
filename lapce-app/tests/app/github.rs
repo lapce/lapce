@@ -40,6 +40,13 @@ pub fn answers_of(test: &str) -> PathBuf {
 pub fn path() -> OsString {
     static PATH: OnceLock<OsString> = OnceLock::new();
     let path = PATH.get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let is_there = std::env::split_paths(&path)
+            .next()
+            .is_some_and(|first| first.starts_with(folder()));
+        if is_there {
+            return path;
+        }
         let of_this = folder().join(format!("of-{}", std::process::id()));
         std::fs::create_dir_all(&of_this).unwrap();
         let this = std::env::current_exe().unwrap();
@@ -48,7 +55,6 @@ pub fn path() -> OsString {
         if std::fs::hard_link(&this, &program).is_err() {
             std::fs::copy(&this, &program).unwrap();
         }
-        let path = std::env::var_os("PATH").unwrap_or_default();
         let all = std::iter::once(of_this).chain(std::env::split_paths(&path));
         std::env::join_paths(all).unwrap()
     });

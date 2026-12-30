@@ -198,6 +198,14 @@ pub struct NewWorktree {
     pub shown: String,
 }
 
+/// Where the worktree of a branch would be, or is.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PlaceOfWorktree {
+    New(NewWorktree),
+    /// That of a pull request was made already, and the list does not have it yet.
+    There(PathBuf),
+}
+
 /// A worktree that is there now.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MadeWorktree {

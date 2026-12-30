@@ -9,10 +9,12 @@ use crate::{
     driver::{Fixture, Lapce, has_node},
     github::{OF_ALL, of_each_state, pull_request, push},
     new_worktree::settle_but_for_git,
+    review_on::send,
     review_panel::{rows, start},
-    tests::{git_in, move_pointer, read_first_tab},
+    tests::{git_in, move_pointer, read_first_tab, with_first_tab},
 };
 use floem::reactive::{SignalGet, SignalWith};
+use lapce_app::{all_work::WorkRow, command::LapceWorkbenchCommand};
 use serde_json::json;
 
 fn path(path: &Path) -> String {
@@ -77,7 +79,12 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     let [theirs, ours] = at_github(&fixture);
     let github = path(&beside(&fixture, "github"));
     let go_on = beside(&fixture, "go-on");
-    let waits = format!("while [ ! -e '{}' ]; do sleep 0.02; done", path(&go_on));
+    // Git outlives a test that fails.
+    let waits = format!(
+        "while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.02; done",
+        path(go_on.parent().unwrap()),
+        path(&go_on)
+    );
     set_ssh(
         &fixture,
         &format!("f() {{ {waits}; git-upload-pack '{github}'; }}; f"),
@@ -87,6 +94,15 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     wait_for_rows(&mut lapce, "all", &OF_ALL);
     move_pointer(&lapce, 700.0, 600.0);
 
+    let row = read_first_tab(&lapce, |tab| {
+        let is_it = |row: &WorkRow| {
+            row.pull_request
+                .as_ref()
+                .is_some_and(|pr| pr.of.number == 22)
+        };
+        let rows = tab.all_work.rows.get_untracked();
+        rows.into_iter().find(is_it).unwrap()
+    });
     go_to(&mut lapce, "Pull request 22,");
     lapce.press_key("Enter", &[]);
     let asked = "Label value=\"Make a worktree for #22 by ann?\"";
@@ -123,6 +139,15 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     assert_eq!(git_in(&place, &["rev-parse", "HEAD"]).trim(), theirs);
     let follows = git_in(&folder, &["config", "branch.theirs.merge"]);
     assert_eq!(follows.trim(), "refs/pull/22/head");
+
+    // Enter at a row of before goes there.
+    send(&mut lapce, LapceWorkbenchCommand::PreviousWindowTab);
+    lapce.settle();
+    assert_eq!(folders(&lapce)[0][1..], ["theirs"]);
+    with_first_tab(&mut lapce, move |tab| tab.ask_for_pull_request(row));
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), asked));
+    assert_eq!(folders(&lapce)[0][1..], ["*theirs"]);
 
     // The row is that of a branch now, in the first tab too.
     let is_here = |lapce: &Lapce| {

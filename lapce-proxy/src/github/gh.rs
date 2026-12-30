@@ -175,7 +175,9 @@ impl Gh {
         git.args(["-c", &helper]);
         self.for_host(host, git);
         // They write what goes over the line.
-        for (name, _) in std::env::vars_os() {
+        let own = git.get_envs().map(|(name, _)| name.to_os_string());
+        let names: Vec<_> = own.chain(std::env::vars_os().map(|of| of.0)).collect();
+        for name in names {
             let name = name.to_string_lossy();
             if name.starts_with("GIT_TRACE") || name == "GIT_CURL_VERBOSE" {
                 git.env_remove(&*name);

@@ -652,8 +652,8 @@ impl ProxyHandler for Dispatcher {
             }
             PlaceWorktree { of, folder } => {
                 self.answer_beside(id, move |workspace| {
-                    let new = new_worktree::place(workspace, &of, &folder)?;
-                    Ok(ProxyResponse::PlaceWorktree { new })
+                    let place = new_worktree::place(workspace, &of, &folder)?;
+                    Ok(ProxyResponse::PlaceWorktree { place })
                 });
             }
             OpenPullRequests { repository, after } => {
@@ -3154,7 +3154,10 @@ mod tests {
             DiffInfo, FileDiff, FileDiffKind, INDEX, OldText, ReviewBase,
             ReviewError,
         },
-        terminal::{InFront, PasteAnswer, ProgramKind, TermId, TerminalProgram},
+        terminal::{
+            InFront, PasteAnswer, ProgramKind, TermId, TerminalProfile,
+            TerminalProgram,
+        },
     };
     use lsp_types::{InlineCompletionTriggerKind, Location, Position, Range, Url};
     use parking_lot::Mutex;
@@ -5292,6 +5295,38 @@ mod tests {
         wait_until("and stays in the review", &|listed, reviewed: &Reviewed| {
             *listed == both[1..] && reviewed.as_deref() == Ok(&both)
         });
+    }
+
+    #[test]
+    fn a_terminal_that_does_not_start_is_told_of_and_the_proxy_goes_on() {
+        let core_rpc = CoreRpcHandler::new();
+        let mut dispatcher =
+            Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        for _ in 0..2 {
+            let id = TermId::next();
+            let profile = TerminalProfile {
+                name: "test".to_string(),
+                command: Some("no-such-program".to_string()),
+                arguments: None,
+                workdir: None,
+                environment: None,
+            };
+            dispatcher.handle_notification(ProxyNotification::NewTerminal {
+                term_id: id,
+                profile,
+            });
+            match core_rpc.rx().recv().unwrap() {
+                CoreRpc::Notification(heard) => match *heard {
+                    CoreNotification::TerminalLaunchFailed { term_id, error } => {
+                        assert_eq!(term_id, id);
+                        assert!(!error.is_empty());
+                    }
+                    other => panic!("{other:?}"),
+                },
+                _ => panic!("no notification"),
+            }
+        }
+        assert!(dispatcher.terminals.is_empty());
     }
 
     #[test]
