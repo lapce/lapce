@@ -36,7 +36,8 @@ impl SshHosts {
         Self {
             known,
             is_of_before: true,
-            ..Self::default()
+            #[cfg(test)]
+            config: None,
         }
     }
 
