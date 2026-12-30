@@ -2964,7 +2964,12 @@ fn git_get_remote_file_url(
         .ok_or(anyhow!("Couldn't convert file path to str"))?
         .join("/");
 
-    let url = format!("https://{host}{namespace}/blob/{commit}/{file_path}",);
+    let file_route = if host.eq_ignore_ascii_case("bitbucket.org") {
+        "src"
+    } else {
+        "blob"
+    };
+    let url = format!("https://{host}{namespace}/{file_route}/{commit}/{file_path}");
 
     Ok(url)
 }
@@ -3764,6 +3769,28 @@ mod tests {
                 "https://example.invalid/someone/project/blob/{commit}/sub/a.txt"
             )
         );
+    }
+
+    #[test]
+    fn bitbucket_remote_urls_use_the_source_path() {
+        for remote in [
+            "https://bitbucket.org/team/project.git",
+            "git@bitbucket.org:team/project.git",
+        ] {
+            let (folder, repo) = repository(&["sub/a.txt"]);
+            repo.remote("origin", remote).unwrap();
+            let commit = repo.head().unwrap().target().unwrap();
+            let url = git_get_remote_file_url(
+                folder.path(),
+                &folder.path().join("sub/a.txt"),
+                "head",
+            )
+            .unwrap();
+            assert_eq!(
+                url,
+                format!("https://bitbucket.org/team/project/src/{commit}/sub/a.txt")
+            );
+        }
     }
 
     #[test]

@@ -3884,14 +3884,9 @@ impl WindowTabData {
                 ends_before && last > first && buffer.offset_of_line(last) == end;
             (first + 1, last + 1 - usize::from(is_before))
         });
-        let lines = if first == last {
-            format!("L{first}")
-        } else {
-            format!("L{first}-L{last}")
-        };
         let send = self.scope.create_sender(move |result| {
             if let Ok(ProxyResponse::GitGetRemoteFileUrl { file_url }) = result {
-                f(format!("{file_url}#{lines}"));
+                f(file_url_with_lines(&file_url, first, last));
             }
         });
         self.common
@@ -4039,6 +4034,18 @@ impl WindowTabData {
     }
 }
 
+fn file_url_with_lines(file_url: &str, first: usize, last: usize) -> String {
+    let is_bitbucket = url::Url::parse(file_url)
+        .is_ok_and(|url| url.host_str() == Some("bitbucket.org"));
+    let lines = match (is_bitbucket, first == last) {
+        (true, true) => format!("lines-{first}"),
+        (true, false) => format!("lines-{first}:{last}"),
+        (false, true) => format!("L{first}"),
+        (false, false) => format!("L{first}-L{last}"),
+    };
+    format!("{file_url}#{lines}")
+}
+
 /// Open path with the default application without blocking.
 fn open_uri(path: &Path) {
     match open::that(path) {
@@ -4047,6 +4054,41 @@ fn open_uri(path: &Path) {
         }
         Err(e) => {
             error!("failed to open active file: {path:?}, error: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_url_with_lines;
+
+    #[test]
+    fn bitbucket_file_links_use_bitbucket_line_anchors() {
+        let file_url = "https://bitbucket.org/team/project/src/rev/path.rs";
+        assert_eq!(
+            file_url_with_lines(file_url, 2, 2),
+            "https://bitbucket.org/team/project/src/rev/path.rs#lines-2"
+        );
+        assert_eq!(
+            file_url_with_lines(file_url, 2, 4),
+            "https://bitbucket.org/team/project/src/rev/path.rs#lines-2:4"
+        );
+    }
+
+    #[test]
+    fn other_file_links_keep_their_line_anchors() {
+        for file_url in [
+            "https://github.com/team/project/blob/rev/path.rs",
+            "https://bitbucket.org.example/team/project/blob/rev/path.rs",
+        ] {
+            assert_eq!(
+                file_url_with_lines(file_url, 2, 2),
+                format!("{file_url}#L2")
+            );
+            assert_eq!(
+                file_url_with_lines(file_url, 2, 4),
+                format!("{file_url}#L2-L4")
+            );
         }
     }
 }

@@ -140,6 +140,7 @@
 - A click in the text beside the find bar goes to the text, and one on a tab close to the split icons shows the tab
 - Show a message when git refuses a commit, a checkout or a discard, or leaves the change, with the file's name and git's reason. A refused commit keeps its message in the field, and undo brings back that of one that was made
 - Fix Open Remote File Url, which opened the line above the caret's. It opens all the lines of a selection
+- Open Remote File Url and Copy Remote File Url link to the selected lines on Bitbucket Cloud.
 - Fix the palette showing commands where it had files, and opening a file where a command was shown, when a letter was typed right after its ":" was deleted, or showing files in a palette that was opened right after Go to File
 - Fix commands of the palette that did nothing: Previous Error in Workspace, Go To Symbol In Workspace, Toggle Inlay Hints, Copy Remote File Url and Discard File Changes. Discard Workspace Changes and Install current theme file, which did nothing either, are gone
 - Tell a file that is renamed and edited as one change in Source Control, and compare a renamed file with its old one: it was shown as all new
