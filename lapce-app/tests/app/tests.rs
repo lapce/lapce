@@ -6863,6 +6863,7 @@ fn popups_keep_tab_inside() {
         "Discord",
         "Matrix",
         "Codicons (CC-BY-4.0)",
+        "Octicons (MIT)",
     ];
     let mut reached = Vec::new();
     for _ in 0..2 * links.len() {
