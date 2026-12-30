@@ -184,6 +184,7 @@
 - Fix the same wait on macOS for every other program that Lapce runs for its answer: `ssh` and `scp` as a remote folder opens, the shell that gives the environment, and what a plugin runs
 - Fix a plugin that waited for ever for its language server, where that had started before the plugin itself was taken in
 - Fix a file open in two splits losing the caret of one of them on a restart
+- Fix the tab of an untitled file standing in italics after a restart, as a preview does that the next file takes the place of, though something was typed in it. After a crash so did that of any file that was typed in just before
 - Fix a tab that was not looked at between two restarts opening at the top of its file, with the caret out of sight
 - The strip of tabs is scrolled to the tab of a file that opens, and to the tab in front after a restart. With more tabs than fit it stayed where it was
 - Fix the file in front opening at its caret after a restart, and not at the lines that were in view. A file whose lines wrap did so behind another too, and when it was closed and opened again

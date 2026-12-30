@@ -173,6 +173,9 @@ impl DiffEditorInfo {
         if let Some(file) = &self.file {
             diff_editor_data.go_on_from_a_session(file);
         }
+        if self.left_unsaved.is_some() || self.right_unsaved.is_some() {
+            diff_editor_data.confirmed.set(true);
+        }
 
         data.diff_editors.update(|diff_editors| {
             diff_editors.insert(diff_editor_id, diff_editor_data.clone());
