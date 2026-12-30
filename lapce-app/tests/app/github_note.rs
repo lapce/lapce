@@ -193,7 +193,8 @@ pub fn github_that_is_not_reached_is_told_of() {
     let line = "Label value=\"GitHub can't be reached. Pull requests are as of ";
     let o = lapce.wait_for("the line", |o| o.contains(line));
     assert!(!has_node(&o, CROSS), "{o}");
-    assert_eq!(rows(&o), OF_ALL, "what was known stays");
+    // Its lines are counted after a row is there.
+    wait_for_rows(&mut lapce, "what was known stays", &OF_ALL);
 }
 
 /// `count` of ann's from number `first`, with what the next page is asked for with.
