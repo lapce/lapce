@@ -261,7 +261,7 @@ mod tests {
 
     use super::{
         Base, Bases, LastBases, Told, ask, bases, gh::Gh, kept::Kept,
-        remotes::SshHosts,
+        remotes::SshHosts, repositories,
     };
     use crate::piece_of_work::tests::Repo;
 
@@ -494,6 +494,14 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         assert_eq!(last.now(), expected);
         assert_eq!(kept(), expected);
         assert_eq!(on_bases.load(Ordering::SeqCst), 1);
+        // A program that hangs would hold a review: a name that ssh did not tell of stands for itself.
+        let before = setup.kept().hosts();
+        assert_eq!(before, [("work".into(), "github.com".into())].into());
+        let mut ssh = SshHosts::of_before(HashMap::new());
+        ssh.config = Some(setup.folder.path().join("ssh-config"));
+        let git = git2::Repository::open(&setup.repo.root).unwrap();
+        let found = repositories(&git, &mut ssh).unwrap();
+        assert_eq!(found[0].repository.host, "work");
         told.tell(all.clone(), told.branches.clone());
         assert_eq!(on_bases.load(Ordering::SeqCst), 1, "nothing is another");
         told.tell(all, Vec::new());
