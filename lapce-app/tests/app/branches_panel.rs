@@ -415,7 +415,8 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     git_in(&folder, &["checkout", "-q", "work"]);
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    let is_loose = |row: &String| row.starts_with("loose: no branch, 61 added");
+    let is_loose =
+        |row: &String| row.starts_with("loose: no branch, no commit yet, 61 added");
     let o = lapce.wait_for("all", |o| rows(o).get(2).is_some_and(is_loose));
     let row = nodes(&o).find(|node| node.starts_with("ListBoxOption \"loose\""));
     let (x, y, w, h) = bounds(row.unwrap()).unwrap();
