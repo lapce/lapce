@@ -84,8 +84,8 @@ impl IntoView for FolderRow {
             place.with(|place| place.as_ref().map_or(0, |place| place.level))
         });
         let sum = {
-            let (review, folder) = (review.clone(), folder.clone());
-            Memo::new(move |_| review.rows().sum(&folder))
+            let (review, path) = (review.clone(), folder.path.clone());
+            Memo::new(move |_| review.rows().sum(&path))
         };
         // Open, its files tell it themselves.
         let at_end = Memo::new(move |_| match is_open.get() {
@@ -163,8 +163,8 @@ impl IntoView for FolderRow {
                 }))
         });
         let on_comments = {
-            let (review, folder) = (review.clone(), folder.clone());
-            Rc::new(move || review.go_to_next_comment_in_folder(&folder))
+            let (review, path) = (review.clone(), folder.path.clone());
+            Rc::new(move || review.go_to_next_comment_in_folder(&path))
         };
         Stack::new()
             .children((

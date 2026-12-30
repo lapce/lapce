@@ -503,6 +503,44 @@ pub fn the_keys_stay_at_their_row_as_files_come_and_go() {
     wait_for(&mut lapce, &front);
 }
 
+/// Those of the folder, and those before it in the list.
+pub fn a_folder_counts_the_files_that_come() {
+    let mut lapce = in_a_tree();
+    send(&mut lapce, LapceWorkbenchCommand::ToggleReview);
+    lapce.settle();
+    let says = |lapce: &mut Lapce, folder: &'static str, text: &'static str| {
+        lapce.wait_for(text, move |o| said(o, folder) == text);
+    };
+    lapce.click_node("TreeItem \"z.txt\"");
+    lapce.settle();
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 20);
+    press(&mut lapce, "c");
+    lapce.type_text("a comment");
+    press(&mut lapce, "Escape");
+    lapce.click_node("TreeItem \"b/c\"");
+    press(&mut lapce, " ");
+    let all = "2 files, 4 added, 4 removed, reviewed, 1 comment";
+    says(&mut lapce, "b/c", all);
+    let write = |lapce: &Lapce, name: &str, lines: usize| {
+        std::fs::write(path_of(lapce, name), "new\n".repeat(lines)).unwrap();
+    };
+    for n in 1..5 {
+        write(&lapce, &format!("a/a{n}.txt"), 10);
+    }
+    says(&mut lapce, "a", "6 files, 44 added, 4 removed");
+    says(&mut lapce, "b/c", all);
+    lapce.click_node("TreeItem \"m.txt\"");
+    lapce.click_node("Button \"1 comment, go to the next\"");
+    lapce.wait_until_app("the file with the comment", |lapce| {
+        shown(lapce).contains(&"  z.txt*<".to_string())
+    });
+    write(&lapce, "b/c/new.txt", 100);
+    let part = "3 files, 104 added, 4 removed, reviewed in part, 1 comment";
+    says(&mut lapce, "b/c", part);
+    std::fs::remove_file(path_of(&lapce, "b/c/new.txt")).unwrap();
+    says(&mut lapce, "b/c", all);
+}
+
 /// The word of a file that it is in front comes later than the keys have gone on.
 pub fn keys_that_are_held_are_not_brought_back() {
     let names: Vec<_> = (0..12)
@@ -520,6 +558,8 @@ pub fn keys_that_are_held_are_not_brought_back() {
         assert_eq!(at, Some(n));
     }
     lapce.settle();
+    // On macOS what is written as another file begins to be watched can go untold.
+    std::fs::write(path_of(&lapce, "new15"), "new\nnewer\n").unwrap();
     lapce.wait_until_app("the new files", |lapce| shown(lapce).len() == 21);
     let rows = shown(&lapce);
     assert_eq!(rows[17], "  f11.txt*<", "{rows:?}");

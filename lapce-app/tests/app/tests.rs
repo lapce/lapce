@@ -1553,6 +1553,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_number_at_a_folder_goes_through_the_comments_in_it", crate::review_tree::the_number_at_a_folder_goes_through_the_comments_in_it),
     Test::headless_only("a_tab_that_comes_to_the_front_brings_the_keys_and_opens_no_folder", crate::review_tree::a_tab_that_comes_to_the_front_brings_the_keys_and_opens_no_folder),
     Test::headless_only("the_keys_stay_at_their_row_as_files_come_and_go", crate::review_tree::the_keys_stay_at_their_row_as_files_come_and_go),
+    Test::headless_only("a_folder_counts_the_files_that_come", crate::review_tree::a_folder_counts_the_files_that_come),
     Test::headless_only("keys_that_are_held_are_not_brought_back", crate::review_tree::keys_that_are_held_are_not_brought_back),
     Test::headless_only("the_list_stays_scrolled_as_files_come", crate::review_tree::the_list_stays_scrolled_as_files_come),
     Test::headless_only("the_view_and_the_closed_folders_are_there_after_a_restart", crate::review_tree::the_view_and_the_closed_folders_are_there_after_a_restart),

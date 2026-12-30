@@ -258,9 +258,20 @@ impl FileRows {
         self.read(|rows| rows.tree.rows().item(key))
     }
 
-    /// What the files of a folder come to.
-    pub fn sum(&self, folder: &Folder) -> FolderSum {
-        self.sums.with(|sums| sums.of(folder))
+    /// What the files of a folder come to. It goes by the path: which places in the list are the
+    /// folder's is another matter once a file has come.
+    pub fn sum(&self, folder: &Path) -> FolderSum {
+        let folder = self.read(|rows| rows.tree.folder(folder).cloned());
+        let of = |folder: Rc<Folder>| self.sums.with(|sums| sums.of(&folder));
+        folder.map(of).unwrap_or_default()
+    }
+
+    /// The names of the files in a folder.
+    fn names_in(&self, folder: &Path) -> Vec<String> {
+        self.read_untracked(|rows| {
+            let folder = rows.tree.folder(folder);
+            folder.map_or_else(Vec::new, |folder| rows.tree.names_in(folder))
+        })
     }
 
     /// The row that the keys are at.
@@ -477,23 +488,16 @@ impl ReviewData {
     }
 
     fn mark_folder(&self, path: &Path) {
-        let found = self.rows.read_untracked(|rows| {
-            let folder = rows.tree.folder(path)?;
-            Some((folder.clone(), rows.tree.names_in(folder)))
-        });
-        let Some((folder, names)) = found else {
-            return;
-        };
-        let sum = Effect::untrack(|| self.rows.sum(&folder));
-        if let Some(what) = sum.turned() {
+        let names = self.rows.names_in(path);
+        let sum = Effect::untrack(|| self.rows.sum(path));
+        if let Some(what) = sum.turned().filter(|_| !names.is_empty()) {
             self.act_together(&names, what);
         }
     }
 
     /// Goes to the next comment in the files of a folder, or to the first one.
-    pub fn go_to_next_comment_in_folder(&self, folder: &Folder) {
-        let names = self.rows.read_untracked(|rows| rows.tree.names_in(folder));
-        let names: HashSet<_> = names.into_iter().collect();
+    pub fn go_to_next_comment_in_folder(&self, folder: &Path) {
+        let names: HashSet<_> = self.rows.names_in(folder).into_iter().collect();
         self.go_to_next_comment_among(|file| names.contains(file));
     }
 }
