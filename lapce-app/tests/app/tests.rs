@@ -2007,6 +2007,9 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_full_disk_does_not_hold_a_quit_with_nothing_unsaved", crate::kept_texts::a_full_disk_does_not_hold_a_quit_with_nothing_unsaved),
     Test::headless_only("no_text_is_lost_over_many_steps", crate::kept_texts::no_text_is_lost_over_many_steps),
     Test::headless_only("what_is_typed_is_there_after_a_kill", crate::kept_texts::what_is_typed_is_there_after_a_kill),
+    Test::headless_only("a_tab_whose_text_is_kept_is_no_preview_after_a_restart", crate::kept_texts::a_tab_whose_text_is_kept_is_no_preview_after_a_restart),
+    Test::headless_only("a_preview_that_was_typed_in_is_none_after_a_kill", crate::kept_texts::a_preview_that_was_typed_in_is_none_after_a_kill),
+    Test::headless_only("an_untitled_file_without_text_is_the_preview_it_was_after_a_restart", crate::kept_texts::an_untitled_file_without_text_is_the_preview_it_was_after_a_restart),
     Test::headless_only("typing_on_is_kept_every_ten_seconds", crate::kept_texts::typing_on_is_kept_every_ten_seconds),
     Test::headless_only("a_text_that_is_the_disks_is_given_up", crate::kept_texts::a_text_that_is_the_disks_is_given_up),
     Test::headless_only("a_text_of_a_closed_difference_is_given_up", crate::kept_texts::a_text_of_a_closed_difference_is_given_up),
@@ -2054,6 +2057,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_menu_bar_has_the_key_of_quit", crate::quit::the_menu_bar_has_the_key_of_quit),
     #[cfg(target_os = "macos")]
     Test::headless_only("the_menu_bar_has_the_key_that_quit_was_given", crate::quit::the_menu_bar_has_the_key_that_quit_was_given),
+    Test::headless_only("a_diff_in_italics_whose_text_is_kept_is_no_preview_after_a_restart", unsaved_diff::a_diff_in_italics_whose_text_is_kept_is_no_preview_after_a_restart),
     Test::headless_only("a_diffs_unsaved_text_is_there_after_a_restart", unsaved_diff::a_diffs_unsaved_text_is_there_after_a_restart),
     Test::headless_only("what_is_typed_after_a_restart_is_there_after_the_next", unsaved_diff::what_is_typed_after_a_restart_is_there_after_the_next),
     Test::headless_only("a_text_saved_after_a_restart_is_not_unsaved_after_the_next", unsaved_diff::a_text_saved_after_a_restart_is_not_unsaved_after_the_next),
@@ -7735,13 +7739,13 @@ fn activate(lapce: &mut Lapce, role_and_name: &str) {
 
 /// The first node starting with `role_and_name`, owned.
 #[track_caller]
-fn node_line(outline: &str, role_and_name: &str) -> String {
+pub fn node_line(outline: &str, role_and_name: &str) -> String {
     find_node(outline, role_and_name)
         .unwrap_or_else(|| panic!("no {role_and_name}; outline:\n{outline}"))
         .to_string()
 }
 
-fn description_of(node: &str) -> Option<&str> {
+pub fn description_of(node: &str) -> Option<&str> {
     let rest = node.split(" description=\"").nth(1)?;
     rest.split('"').next()
 }
