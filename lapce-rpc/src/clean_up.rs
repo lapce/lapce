@@ -14,6 +14,12 @@ pub struct WhatCanGo {
     pub work: Vec<DoneWork>,
     /// The bases that a person chose.
     pub bases: Vec<(WorkId, ReviewBase)>,
+    pub app: AppHas,
+}
+
+/// What only the app knows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppHas {
     /// The folders of all window tabs on the machine of the repository.
     pub open: Vec<PathBuf>,
     /// What a review shows.
@@ -67,6 +73,62 @@ pub enum Tick {
     Ticked,
     NotAtFirst,
     Never,
+}
+
+/// Work that a person has chosen, as it was shown.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToGo {
+    pub can_go: CanGo,
+    pub walked: Option<Walked>,
+}
+
+/// One time that a person has deleted what is done.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CleanedUp {
+    pub number: u64,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Piece {
+    pub id: WorkId,
+    pub worktree: Option<PathBuf>,
+    /// How many bytes the worktree took.
+    pub size: u64,
+    pub how: How,
+    /// Where all that git had left out is, until the line is closed.
+    pub left_out: Option<PathBuf>,
+    /// What could not be deleted of the worktree. It has nothing that is not in a commit, or that is
+    /// no build file.
+    pub left_over: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum How {
+    Waits,
+    IsGoing,
+    Gone,
+    Stays(Why),
+    /// It was made again.
+    CameBack,
+    /// It could not be, or not all of it, by the words.
+    CannotComeBack(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Why {
+    ChangedSince,
+    /// Lapce ended before its turn, or in it.
+    Ended,
+    /// Something failed, by its words.
+    Failed(String),
+}
+
+impl CleanedUp {
+    pub fn is_going_on(&self) -> bool {
+        let is = |piece: &Piece| matches!(piece.how, How::Waits | How::IsGoing);
+        self.pieces.iter().any(is)
+    }
 }
 
 impl CanGo {

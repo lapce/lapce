@@ -25,7 +25,9 @@ use crate::{
     new_worktree::{Known, real},
 };
 
+mod cleaner;
 mod folder;
+mod note;
 mod programs;
 mod walk;
 
@@ -134,11 +136,11 @@ impl<'a> Looks<'a> {
             Some((name(branch.name())?, target))
         });
         let aliases = aliases.collect();
-        let open = of.open.iter().map(PathBuf::as_path).chain([workspace]);
+        let open = of.app.open.iter().map(PathBuf::as_path).chain([workspace]);
         let all_real = |all: &[PathBuf]| all.iter().map(|path| real(path)).collect();
         Ok(Self {
-            not_saved: all_real(&of.not_saved),
-            messages: all_real(&of.messages),
+            not_saved: all_real(&of.app.not_saved),
+            messages: all_real(&of.app.messages),
             machine,
             main: main.workdir().map(real),
             worktrees: worktrees.collect(),
@@ -155,7 +157,7 @@ impl<'a> Looks<'a> {
             return None;
         };
         if branch.is_default
-            || self.of.shown.contains(&branch.id)
+            || self.of.app.shown.contains(&branch.id)
             || self.aliases.iter().any(|(alias, _)| alias == name)
             || is_checked_out(self.repo.commondir(), name)
         {
@@ -306,7 +308,7 @@ impl<'a> Looks<'a> {
         }
         if !files.left_out.is_empty() {
             let names = names(files.left_out);
-            reasons.push(match self.of.has_trash {
+            reasons.push(match self.of.app.has_trash {
                 true => Reason::LeftOut(names),
                 false => Reason::NoTrash(names),
             });
@@ -331,7 +333,9 @@ mod tests {
 
     use git2::Repository;
     use lapce_rpc::{
-        clean_up::{CanGo, DoneWork, ItsPullRequest, Reason, Tick, WhatCanGo},
+        clean_up::{
+            AppHas, CanGo, DoneWork, ItsPullRequest, Reason, Tick, WhatCanGo,
+        },
         github::PullRequestState,
         source_control::{ReviewBase, WorkId},
     };
@@ -366,7 +370,10 @@ mod tests {
             Self {
                 repo,
                 of: WhatCanGo {
-                    has_trash: true,
+                    app: AppHas {
+                        has_trash: true,
+                        ..AppHas::default()
+                    },
                     ..WhatCanGo::default()
                 },
                 machine: Machine {
@@ -559,13 +566,13 @@ mod tests {
         fs::create_dir(folder.join("a")).unwrap();
         fs::create_dir(setup.beside("in-2")).unwrap();
         for (open, is_there) in [("in", false), ("in/a", false), ("in-2", true)] {
-            setup.of.open = vec![setup.beside(open)];
+            setup.of.app.open = vec![setup.beside(open)];
             assert_eq!(setup.ask("in", None).is_some(), is_there, "{open}");
         }
-        setup.of.open.clear();
-        setup.of.shown = vec![id("in")];
+        setup.of.app.open.clear();
+        setup.of.app.shown = vec![id("in")];
         assert_eq!(setup.ask("in", None), None);
-        setup.of.shown.clear();
+        setup.of.app.shown.clear();
 
         setup.repo.git("worktree lock ../in");
         assert_eq!(setup.ask("in", None), None);
@@ -605,16 +612,17 @@ mod tests {
     fn text_that_only_lapce_has_stays() {
         let mut setup = Setup::new();
         let folder = setup.merged("in");
-        setup.of.not_saved = vec![setup.beside("in-2/a"), setup.repo.root.clone()];
-        setup.of.messages = vec![setup.repo.root.clone()];
+        setup.of.app.not_saved =
+            vec![setup.beside("in-2/a"), setup.repo.root.clone()];
+        setup.of.app.messages = vec![setup.repo.root.clone()];
         assert_eq!(setup.told("in", None), ticked());
-        setup.of.not_saved.push(folder.join("gone/new.txt"));
+        setup.of.app.not_saved.push(folder.join("gone/new.txt"));
         assert_eq!(setup.told("in", None), never("text not saved in 1 file"));
         // One that has no file yet.
-        setup.of.not_saved.push(folder.clone());
+        setup.of.app.not_saved.push(folder.clone());
         assert_eq!(setup.told("in", None), never("text not saved in 2 files"));
-        setup.of.not_saved.clear();
-        setup.of.messages.push(folder);
+        setup.of.app.not_saved.clear();
+        setup.of.app.messages.push(folder);
         assert_eq!(setup.told("in", None), never("commit message begun"));
     }
 
@@ -1013,10 +1021,10 @@ mod tests {
         fs::write(folder.join(".env"), "KEY=1\n").unwrap();
         let words = ".env is not in git";
         assert_eq!(setup.told("in", None), not_at_first(words));
-        setup.of.has_trash = false;
+        setup.of.app.has_trash = false;
         let words = "no trash here for .env";
         assert_eq!(setup.told("in", None), never(words));
-        setup.of.has_trash = true;
+        setup.of.app.has_trash = true;
         fs::remove_file(folder.join(".env")).unwrap();
 
         // A tag that is none, and a folder without one, as a whole.

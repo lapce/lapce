@@ -20,7 +20,7 @@ const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// How git looks at a worktree, whatever the person's settings and those of the worktree are: by the
 /// others a changed file can be hidden from it, and it would remove that.
-const LOOKS: &[&str] = &[
+pub(super) const LOOKS: &[&str] = &[
     "-c",
     "status.showUntrackedFiles=all",
     "-c",
@@ -117,6 +117,16 @@ pub(super) fn files(folder: &Path) -> Result<Files> {
         }
     }
     Ok(files)
+}
+
+/// Whether files that git has in the index are not in the folder. Those that a sparse checkout
+/// leaves out do not count.
+pub(super) fn has_missing_files(folder: &Path) -> Result<bool> {
+    let output = git(
+        folder,
+        &["diff-files", "--name-only", "--diff-filter=D", "-z"],
+    )?;
+    Ok(!output.is_empty())
 }
 
 #[derive(Default)]
