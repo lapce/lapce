@@ -143,7 +143,7 @@ pub struct ListedWork {
     pub worktree: Option<PathBuf>,
     /// Whether it is what the workspace is at.
     pub is_this_windows: bool,
-    /// Whether it has commits of its own.
+    /// Whether it has commits beside those of what it stands on.
     pub has_commits: bool,
     /// That of the last of them that is no merge.
     pub title: Option<String>,
