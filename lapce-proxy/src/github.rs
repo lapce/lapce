@@ -567,6 +567,20 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn what_is_of_no_list_any_more_is_not_kept() {
+        let setup = Setup::of_lapce();
+        setup.ask();
+        let none = json!([]);
+        let paths = ["/data/own/nodes", "/data/seen/nodes"];
+        setup.answers(2, &about(&paths.map(|path| (path, none.clone()))));
+        assert!(setup.ask_one().pull_requests.is_empty());
+        for file in files_below(&setup.folder.path().join("kept")) {
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("PATH"), "{text}");
+        }
+    }
+
+    #[test]
     fn many_branches_are_asked_for_by_hundreds() {
         let mut setup = Setup::of_lapce();
         let empty: serde_json::Map<_, _> = (0..100)

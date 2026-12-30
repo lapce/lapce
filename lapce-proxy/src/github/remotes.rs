@@ -307,6 +307,8 @@ mod tests {
         ] {
             assert_eq!(of(url), None, "{url}");
         }
+        let is_option = |name: &String| name.starts_with('-');
+        assert!(!ssh.known.keys().any(is_option), "ssh was asked");
     }
 
     #[test]
