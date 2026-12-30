@@ -254,10 +254,11 @@ pub fn others_are_asked_for_as_one_scrolls() {
         .filter(|node| node.starts_with("ListBoxOption") && !node.starts_with(why));
     let next = next.filter_map(bounds).next().unwrap();
     assert!(next.1 >= top + height - 0.5, "{o}");
-    // In a narrow panel the words take more lines.
-    set_panel_width(&mut lapce, 180.0);
-    let o = lapce.wait_for("it has grown", |o| bounds_of(o, why).3 > height + 5.0);
+    // In a panel that is a little too narrow for them the words take more lines.
     let text = "Label value=\"GitHub can't be reached.\"";
+    let (x, _, in_a_line, _) = bounds_of(&o, text);
+    set_panel_width(&mut lapce, x + in_a_line - 2.0);
+    let o = lapce.wait_for("it has grown", |o| bounds_of(o, why).3 > height + 5.0);
     let ((x, _, width, _), (left, _, all, _)) =
         (bounds_of(&o, text), bounds_of(&o, why));
     assert!(x + width <= left + all, "{o}");
