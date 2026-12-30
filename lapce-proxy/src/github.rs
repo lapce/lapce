@@ -19,6 +19,7 @@ use self::{
 };
 use crate::dispatch::WorkspaceRepository;
 
+mod checks;
 mod gh;
 mod kept;
 mod matched;
@@ -230,7 +231,7 @@ mod tests {
     };
 
     use lapce_core::process::Start;
-    use lapce_rpc::github::{FromGithub, GithubError, PullRequestState};
+    use lapce_rpc::github::{Checks, FromGithub, GithubError, PullRequestState};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -255,9 +256,16 @@ case "$1 $2" in
     exit 0
     ;;
 esac
+question=$(cat)
+kind=asked
+case "$question" in *LastChecks*) kind=checks ;; esac
 n=1
-while ! mkdir "asked-$n" 2>/dev/null; do n=$((n + 1)); done
-cat > "asked-$n/question"
+while ! mkdir "$kind-$n" 2>/dev/null; do n=$((n + 1)); done
+printf '%s' "$question" > "$kind-$n/question"
+if [ $kind = checks ]; then
+    cat checks
+    exit
+fi
 [ -e slow ] && sleep 0.5
 [ -e hangs ] && exec sleep 100
 [ -e floods ] && . ./floods
@@ -332,7 +340,11 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         }
 
         fn questions(&self) -> Vec<Value> {
-            let read = |n: usize| self.read(&format!("asked-{n}/question"));
+            self.questions_of("asked")
+        }
+
+        fn questions_of(&self, kind: &str) -> Vec<Value> {
+            let read = |n: usize| self.read(&format!("{kind}-{n}/question"));
             let all = (1..).map(read).take_while(|text| !text.is_empty());
             all.map(|text| serde_json::from_str(&text).unwrap())
                 .collect()
@@ -581,6 +593,61 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn a_check_that_ran_again_counts_as_it_was_last() {
+        let setup = Setup::of_lapce();
+        let of = |setup: &Setup, number: u64| {
+            let mut all = setup.ask_one().pull_requests.into_iter();
+            all.find(|of| of.number == number).unwrap().checks
+        };
+        // Without an answer the ones that were cancelled say nothing.
+        let running = Checks {
+            running: 1,
+            ..Checks::default()
+        };
+        setup.answers(2, &about(&[]));
+        assert_eq!(of(&setup, 4304), running);
+        assert_eq!(setup.ask_one().error, None);
+        let passed = Checks {
+            passed: 8,
+            ..Checks::default()
+        };
+        setup.put(
+            "checks",
+            &whole(include_str!("github/recorded/checks.json")),
+        );
+        setup.answers(3, &about(&[]));
+        assert_eq!(of(&setup, 4304), passed);
+        let questions = setup.questions_of("checks");
+        assert_eq!(questions.len(), 3);
+        assert_eq!(questions[2]["variables"]["h0"], 4304);
+        assert_eq!(questions[2]["variables"]["h1"], Value::Null, "no other one");
+
+        // One that is known by its branch alone.
+        let mut setup = setup;
+        setup.repo.git("branch work");
+        setup.pushed("work");
+        let mut node: Value = serde_json::from_str(&about(&[])).unwrap();
+        let mut node = node.pointer_mut("/data/own/nodes/0").unwrap().take();
+        let none = ("/data/own/nodes", json!([]));
+        setup.answers(4, &about(&[none]));
+        let worked_out = json!({"data": {"repository": {"h0": node.clone()}}});
+        for name in ["additions", "deletions", "commits"] {
+            node.as_object_mut().unwrap().remove(name);
+        }
+        let head = json!({"data": {"repository": {"h0": {"nodes": [node]}}}});
+        setup.answers(5, &head.to_string());
+        setup.answers(6, &worked_out.to_string());
+        assert_eq!(of(&setup, 4304), passed);
+        assert_eq!(setup.questions().len(), 6);
+        assert_eq!(setup.questions_of("checks").len(), 4);
+        // Who asks right after another is told the same, without a question.
+        setup.young = Duration::from_secs(100);
+        assert_eq!(of(&setup, 4304), passed);
+        assert_eq!(setup.questions().len(), 6);
+        assert_eq!(setup.questions_of("checks").len(), 4);
+    }
+
+    #[test]
     fn a_branch_that_was_merged_is_asked_for_once() {
         let mut setup = Setup::of_lapce();
         setup.repo.git("checkout -q -b make-a-worktree main");
@@ -781,8 +848,9 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         assert_eq!(questions[1]["variables"]["h4"], "-f");
         let query = questions[1]["query"].as_str().unwrap();
         assert!(!query.contains("a;x"), "{query}");
+        assert_eq!(setup.questions_of("checks").len(), 1);
         let ask = "api graphql --hostname github.com --include --input -\n";
-        let calls = format!("auth token --hostname github.com\n{}", ask.repeat(4));
+        let calls = format!("auth token --hostname github.com\n{}", ask.repeat(5));
         assert_eq!(setup.read("calls"), calls);
     }
 

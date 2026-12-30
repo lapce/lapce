@@ -1,0 +1,264 @@
+{
+ "data": {
+  "repository": {
+   "h0": {
+    "number": 4304,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "statusCheckRollup": {
+         "contexts": {
+          "totalCount": 12,
+          "nodes": [
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162891440371,
+            "name": "Rust on ${{ matrix.os }}",
+            "status": "COMPLETED",
+            "conclusion": "SKIPPED",
+            "startedAt": "2026-12-29T23:33:21Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRHxXg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908806652,
+            "name": "Rust on ubuntu-latest",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:34:20Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908753293,
+            "name": "Rust on macos-latest",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:34:16Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908751253,
+            "name": "Rust on windows-latest",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-30T00:07:50Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162891438680,
+            "name": "Formatting and spellchecking",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:33:26Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRHxXg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908755152,
+            "name": "Formatting and spellchecking",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:34:20Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162891439018,
+            "name": "Clippy on ubuntu-latest",
+            "status": "COMPLETED",
+            "conclusion": "CANCELLED",
+            "startedAt": "2026-12-29T23:33:26Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRHxXg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908828704,
+            "name": "Clippy on ubuntu-latest",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:34:21Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162891439115,
+            "name": "Clippy on windows-latest",
+            "status": "COMPLETED",
+            "conclusion": "CANCELLED",
+            "startedAt": "2026-12-29T23:33:22Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRHxXg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908754483,
+            "name": "Clippy on windows-latest",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:34:16Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162891438973,
+            "name": "Clippy on macos-latest",
+            "status": "COMPLETED",
+            "conclusion": "CANCELLED",
+            "startedAt": "2026-12-29T23:33:23Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRHxXg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           },
+           {
+            "__typename": "CheckRun",
+            "databaseId": 162908754315,
+            "name": "Clippy on macos-latest",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T23:34:16Z",
+            "checkSuite": {
+             "id": "CS_kwDOBy2NM88AAAAhJRXURg",
+             "app": {
+              "id": "MDM6QXBwMTUzNjg="
+             },
+             "workflowRun": {
+              "event": "pull_request",
+              "workflow": {
+               "id": "W_kwDOBy2NM84BYhRB"
+              }
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

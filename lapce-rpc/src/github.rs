@@ -65,6 +65,7 @@ pub enum PullRequestState {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Checks {
     pub failed: usize,
+    pub cancelled: usize,
     pub running: usize,
     pub passed: usize,
 }
