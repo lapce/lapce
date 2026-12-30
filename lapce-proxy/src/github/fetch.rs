@@ -856,6 +856,37 @@ mod tests {
     }
 
     #[test]
+    fn a_fetch_begins_no_upkeep() {
+        let mut setup = Setup::new(&[ORIGIN]);
+        setup.repo.git("gc -q");
+        let words = "echo > \"$(dirname \"$0\")/begun\"";
+        let hooks = setup.beside.path().join("hooks");
+        fs::create_dir(&hooks).unwrap();
+        setup.program("hooks/pre-auto-gc", words);
+        let hooks = format!("core.hooksPath={}", hooks.display());
+        let git = setup.at_files();
+        // As a person has it, who waits for it.
+        let set = ["gc.auto=1", "gc.autoPackLimit=1", "gc.autoDetach=false"];
+        let set = [&set[..], &["maintenance.auto=true", &hooks]].concat();
+        let git = || {
+            let mut command = git();
+            for set in &set {
+                command.args(["-c", *set]);
+            }
+            command
+        };
+        let pr = pull_request(7, "patch-1");
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        assert_eq!(setup.read("hooks/begun"), "");
+        // It would have.
+        let mut upkeep = git();
+        let upkeep = upkeep.args(["gc", "--auto", "-q"]);
+        let upkeep = upkeep.current_dir(&setup.repo.root).start_for_output();
+        assert!(upkeep.unwrap().status.success());
+        assert_eq!(setup.read("hooks/begun"), "\n");
+    }
+
+    #[test]
     fn what_a_killed_fetch_has_left_goes_after_a_day() {
         let setup = Setup::new(&[ORIGIN]);
         let opened = Repository::open(&setup.repo.root).unwrap();
