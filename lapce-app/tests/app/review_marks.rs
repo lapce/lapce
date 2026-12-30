@@ -816,8 +816,7 @@ pub fn what_changed_before_it_was_marked_with_others_is_left() {
     lapce.wait_until_app("the one that is left", |lapce| name(lapce) == "two.png");
     lapce.settle();
     assert_eq!(note(&lapce), None);
-    let of = ["one.png", "two.png"].map(|name| in_the_list(&lapce, name));
-    assert_eq!(of, [Some(All), Some(Open)]);
+    wait_in_the_list(&mut lapce, &[("one.png", All), ("two.png", Open)]);
 }
 
 const RUST: &str = "\
@@ -1109,12 +1108,26 @@ pub fn a_text_with_a_nul_or_with_old_line_ends_is_reviewed_by_its_lines() {
         press(&mut lapce, "r");
     }
     assert_eq!(note(&lapce).as_deref(), Some("All 3 files are reviewed."));
-    let of = |lapce: &Lapce| {
-        ["a_nul.txt", "b_cr.txt", "c.txt"].map(|name| in_the_list(lapce, name))
-    };
-    assert_eq!(of(&lapce), [Some(All); 3]);
+    let all = [("a_nul.txt", All), ("b_cr.txt", All), ("c.txt", All)];
+    wait_in_the_list(&mut lapce, &all);
+    let count = read_first_tab(&lapce, |tab| {
+        let files = tab.common.marking.files.get_untracked().unwrap();
+        Effect::untrack(|| files.all()).map(|all| (all.files, all.reviewed))
+    });
+    assert_eq!(count, Some((3, 3)));
     close_all(&mut lapce);
-    assert_eq!(of(&lapce), [Some(All); 3]);
+    wait_in_the_list(&mut lapce, &all);
+}
+
+/// The list works its marks out on another thread, which `settle` does not know of.
+#[track_caller]
+fn wait_in_the_list(lapce: &mut Lapce, wanted: &[(&'static str, Reviewed)]) {
+    let at = std::panic::Location::caller().line();
+    let of = wanted.to_vec();
+    lapce.wait_until_app(&format!("line {at}: {wanted:?}"), move |lapce| {
+        of.iter()
+            .all(|(name, state)| in_the_list(lapce, name) == Some(*state))
+    });
 }
 
 fn in_the_list(lapce: &Lapce, name: &'static str) -> Option<Reviewed> {
@@ -1187,7 +1200,7 @@ pub fn a_picture_that_is_written_since_is_not_told_as_reviewed() {
         read_first_tab(lapce, |tab| tab.review.mark_change());
         note(lapce).as_deref() == Some(words)
     });
-    assert_eq!(in_the_list(&lapce, "new.png"), Some(All));
+    wait_in_the_list(&mut lapce, &[("new.png", All)]);
 }
 
 pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
