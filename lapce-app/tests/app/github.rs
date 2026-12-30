@@ -332,7 +332,7 @@ pub fn a_pull_request_is_in_the_row_of_its_branch() {
     let o = lapce.wait_for("what is merged", |o| rows(o).iter().any(done));
     let of_all = rows(&o);
     assert_eq!(of_all.len(), 8, "{of_all:?}");
-    assert!(of_all[6].starts_with("What went in: went-in, merged"));
+    assert!(of_all[6].starts_with("went-in: What went in, merged"));
     assert!(!has_node(&o, "Label value=\"merged\""), "{o}");
     // One commit more, and it goes on. The order stands still under the pointer.
     move_pointer(&lapce, 700.0, 600.0);
@@ -401,10 +401,7 @@ pub fn a_pull_request_opens_its_page() {
         of(&mut lapce, keys),
         "Open | (Open in New Window) | - | View on GitHub"
     );
-    assert_eq!(
-        of(&mut lapce, "Work of the window"),
-        "Open | (Open in New Window)"
-    );
+    assert_eq!(of(&mut lapce, "work"), "Open | (Open in New Window)");
     if cfg!(target_os = "linux") {
         lapce.click_node(&format!("ListBoxOption \"{theirs}\""));
         let page = "https://github.com/lapce/lapce/pull/22";

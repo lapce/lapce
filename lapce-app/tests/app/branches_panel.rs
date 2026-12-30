@@ -27,7 +27,7 @@ use lapce_rpc::source_control::{ListedWork, ReviewBase, WorkId};
 use winit::event::WindowEvent;
 
 use crate::{
-    driver::{Fixture, Lapce, bounds, has_node, nodes, subtree},
+    driver::{Fixture, Lapce, bounds, find_node, has_node, nodes, subtree},
     review_panel::{rows, set_panel_width, start},
     tests::{
         Screenshot, git_in, move_pointer, pass_time, read_first_tab, with_first_tab,
@@ -99,15 +99,15 @@ pub fn work_of_each_kind() -> Fixture {
     fixture
 }
 
-pub const LOOSE: &str = "loose: no branch, 1 added, 0 removed, now";
-pub const KEYS: &str = "Go through the list by keys: review-keys, on review-panel, \
+pub const LOOSE: &str = "loose: no branch, no commit yet, 1 added, 0 removed, now";
+pub const KEYS: &str = "review-keys: on review-panel, Go through the list by keys, \
                     1 added, 0 removed, 12 minutes ago";
 pub const PANEL: &str =
-    "List the files: review-panel, 1 added, 0 removed, 3 hours ago";
-pub const WORK: &str = "*Work of the window: work, This window, 1 added, 0 removed, \
+    "review-panel: List the files, 1 added, 0 removed, 3 hours ago";
+pub const WORK: &str = "*work: Work of the window, This window, 1 added, 0 removed, \
                     2 days ago";
 const WENT_IN: &str =
-    "What went in: went-in, merged, 1 added, 0 removed, 5 hours ago";
+    "went-in: What went in, merged, 1 added, 0 removed, 5 hours ago";
 const MERGED: &str = "ListBoxOption \"1 merged\"";
 
 pub fn open_panel(lapce: &mut Lapce) {
@@ -178,6 +178,22 @@ pub fn the_panel_lists_branches_and_worktrees() {
         let label = format!("Label value=\"{text}\"");
         assert!(has_node(&o, &label), "{text}: {o}");
     }
+    let place = |text: &str| {
+        let label = format!("Label value=\"{text}\"");
+        let (x, y, ..) = bounds(find_node(&o, &label).unwrap()).unwrap();
+        (x, y)
+    };
+    for (name, under) in [
+        ("review-keys", "Go through the list by keys"),
+        ("work", "Work of the window"),
+        ("loose", "no commit yet"),
+    ] {
+        let ((x, y), (under_x, under_y)) = (place(name), place(under));
+        assert_eq!((x, under_x), (38.0, 38.0), "{name}");
+        assert_eq!(under_y - y, 18.0, "{name}");
+    }
+    assert_eq!(place("on review-panel").1, place("review-keys").1);
+    assert_eq!(place("here").1, place("Work of the window").1);
 
     lapce.click_node(MERGED);
     wait_for_rows(&mut lapce, "opened", &[LOOSE, KEYS, PANEL, WORK, WENT_IN]);
@@ -199,15 +215,15 @@ pub fn the_keys_go_through_the_work_and_open_what_is_merged() {
     lapce.settle();
     assert_eq!(at(&mut lapce), None);
     give_keys_to_the_panel(&mut lapce);
-    let [loose, keys] = ["loose", "Go through the list by keys"];
-    let [own, merged] = ["Work of the window", "1 merged"];
+    let [loose, keys] = ["loose", "review-keys"];
+    let [own, merged] = ["work", "1 merged"];
     assert_eq!(at(&mut lapce).as_deref(), Some(own), "at the window's own");
     for (key, name) in [
         ("ArrowDown", merged),
         ("ArrowDown", merged),
         ("ArrowRight", merged),
-        ("ArrowDown", "What went in"),
-        ("End", "What went in"),
+        ("ArrowDown", "went-in"),
+        ("End", "went-in"),
         ("ArrowLeft", merged),
         ("ArrowLeft", merged),
         ("ArrowDown", merged),
@@ -217,7 +233,7 @@ pub fn the_keys_go_through_the_work_and_open_what_is_merged() {
         ("ArrowLeft", keys),
         ("End", merged),
         ("Enter", merged),
-        ("ArrowDown", "What went in"),
+        ("ArrowDown", "went-in"),
     ] {
         lapce.press_key(key, &[]);
         lapce.settle();
@@ -250,32 +266,30 @@ pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
         rows(o).into_iter().map(name).collect()
     };
     let has = |o: &str, title: &str| {
-        let row = |row: &String| row.starts_with(title) && row.ends_with(", now");
+        let row = |row: &String| row.contains(title) && row.ends_with(", now");
         rows(o).iter().any(row)
     };
-    let (by_keys, files) = ("Go through the list by keys", "List the files");
-    let own = "*Work of the window";
+    let [panel_row, keys_row, own] = ["review-panel", "review-keys", "*work"];
 
     move_pointer(&lapce, 100.0, 600.0);
     lapce.settle();
     // Later than what is there, which can be of the same second.
     commit(&panel, "a.txt", "More files", -20);
     let o = lapce.wait_for("a title of now", |o| has(o, "More files"));
-    assert_eq!(names(&o), ["loose", by_keys, "More files", own]);
+    assert_eq!(names(&o), ["loose", keys_row, panel_row, own]);
     move_pointer(&lapce, 700.0, 600.0);
     lapce.settle();
-    let o = lapce.wait_for("its place", |o| names(o)[0] == "More files");
-    assert_eq!(names(&o), ["More files", "loose", by_keys, own]);
+    let o = lapce.wait_for("its place", |o| names(o)[0] == panel_row);
+    assert_eq!(names(&o), [panel_row, "loose", keys_row, own]);
 
     give_keys_to_the_panel(&mut lapce);
     lapce.press_key("ArrowDown", &[]);
     commit(&keys, "b.txt", "More keys", -40);
     let o = lapce.wait_for("a title of now", |o| has(o, "More keys"));
-    assert_eq!(names(&o), ["More files", "loose", "More keys", own]);
+    assert_eq!(names(&o), [panel_row, "loose", keys_row, own]);
     with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
-    let o = lapce.wait_for("its place", |o| names(o)[0] == "More keys");
-    assert_eq!(names(&o), ["More keys", "More files", "loose", own]);
-    assert!(!names(&o).contains(&files.to_string()));
+    let o = lapce.wait_for("its place", |o| names(o)[0] == keys_row);
+    assert_eq!(names(&o), [keys_row, panel_row, "loose", own]);
 }
 
 pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
@@ -294,7 +308,7 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
         read_first_tab(lapce, |tab| tab.common.focus.get_untracked())
     };
     assert_eq!(focus(&lapce), Focus::Panel(PanelKind::Branches));
-    lapce.click_node("ListBoxOption \"Work of the window\"");
+    lapce.click_node("ListBoxOption \"work\"");
     lapce.settle();
     assert_eq!(
         focus(&lapce),
@@ -530,9 +544,9 @@ pub fn the_menu_of_a_worktree_opens_it_here_or_in_a_window() {
     wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
     let [open, window] = ["Open", "Open in New Window"];
     let grey = |name: &str| format!("({name})");
-    let of_own = menu_of(&mut lapce, "Work of the window");
+    let of_own = menu_of(&mut lapce, "work");
     assert_eq!(of_own, [open.to_string(), grey(window)]);
-    let of_branch = menu_of(&mut lapce, "List the files");
+    let of_branch = menu_of(&mut lapce, "review-panel");
     assert_eq!(of_branch, [open.to_string(), grey(window)]);
     assert_eq!(menu_of(&mut lapce, "loose"), [open, window]);
 
@@ -749,11 +763,12 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
             };
             labels.iter().find(of).map(|label| bounds(label).unwrap().0)
         };
-        assert_eq!(left("Title "), Some(21.0), "{width}");
-        // The sign before the branch is 17 right of the title, and the branch after it.
+        // After the room of the checks and the sign of the branch.
         let branch = left("feature/").or(left("with-a-name"));
-        assert_eq!(branch, Some(55.0), "{width}");
-        for row in nodes(&o).filter(|node| node.starts_with("ListBoxOption \"Title"))
+        assert_eq!(branch, Some(38.0), "{width}");
+        assert_eq!(left("Title "), Some(38.0), "{width}");
+        for row in
+            nodes(&o).filter(|node| node.starts_with("ListBoxOption \"feature"))
         {
             assert_eq!(bounds(row).unwrap().3, 42.0, "{width}: {row}");
         }
@@ -781,8 +796,11 @@ pub fn the_rows_of_the_work_give_way_in_a_narrow_panel() {
     lapce.settle();
     let o = lapce.snapshot();
     let last = rows(&o).pop().unwrap();
-    assert!(last.starts_with("Title 00"), "{last}");
-    assert!(at(&mut lapce).unwrap().starts_with("Title 00"));
+    assert!(
+        last.contains(", Title 00") || last.contains(": Title 00"),
+        "{last}"
+    );
+    assert_eq!(at(&mut lapce).unwrap(), "feature/with-a-name-00");
 }
 
 pub fn the_icons_of_the_panels_stand_closer_where_there_is_no_room() {

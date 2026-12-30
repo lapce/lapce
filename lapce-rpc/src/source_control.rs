@@ -143,7 +143,9 @@ pub struct ListedWork {
     pub worktree: Option<PathBuf>,
     /// Whether it is what the workspace is at.
     pub is_this_windows: bool,
-    /// The last commit's, if it has one of its own.
+    /// Whether it has commits of its own.
+    pub has_commits: bool,
+    /// That of the last of them that is no merge.
     pub title: Option<String>,
     pub stands_on: StandsOn,
     /// When the last commit was made or the newest changed file written, in seconds since 1970 by

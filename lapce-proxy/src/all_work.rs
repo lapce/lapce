@@ -757,6 +757,7 @@ impl Looker {
                 short: row.short.clone(),
                 worktree: row.worktree.clone(),
                 is_this_windows: row.is_this_windows,
+                has_commits: row.has_commits,
                 title: row.title.clone(),
                 stands_on,
                 changed: row
