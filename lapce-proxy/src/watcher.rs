@@ -6,18 +6,23 @@ use std::{
 
 use crossbeam_channel::{Receiver, unbounded};
 use notify::{
-    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    Event, EventKind, RecursiveMode,
     event::{ModifyKind, RenameMode},
-    recommended_watcher,
 };
 use parking_lot::Mutex;
+
+#[cfg_attr(target_os = "macos", path = "watcher/macos.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "watcher/elsewhere.rs")]
+mod inner;
+
+use inner::Inner;
 
 /// Wrapper around a `notify::Watcher`. It runs the inner watcher
 /// in a separate thread, and communicates with it via a [crossbeam channel].
 /// [crossbeam channel]: https://docs.rs/crossbeam-channel
 pub struct FileWatcher {
     rx_event: Option<Receiver<Result<Event, notify::Error>>>,
-    inner: RecommendedWatcher,
+    inner: Inner,
     state: Arc<Mutex<WatcherState>>,
 }
 
@@ -64,7 +69,7 @@ impl FileWatcher {
 
         let state = Arc::new(Mutex::new(WatcherState::default()));
 
-        let inner = recommended_watcher(tx_event).expect("watcher should spawn");
+        let inner = Inner::new(tx_event);
 
         FileWatcher {
             rx_event: Some(rx_event),
@@ -77,7 +82,14 @@ impl FileWatcher {
         let rx_event = self.rx_event.take().unwrap();
         let state = self.state.clone();
         std::thread::spawn(move || {
-            while let Ok(Ok(event)) = rx_event.recv() {
+            while let Ok(event) = rx_event.recv() {
+                let event = match event {
+                    Ok(event) => event,
+                    Err(err) => {
+                        tracing::error!("{:?}", err);
+                        continue;
+                    }
+                };
                 let mut events = Vec::new();
                 {
                     let mut state = state.lock();
@@ -146,15 +158,8 @@ impl FileWatcher {
             token,
             filter,
         };
-        let mode = mode_from_bool(w.recursive);
-
-        if !state.watchees.iter().any(|w2| w.path == w2.path) {
-            if let Err(err) = self.inner.watch(&w.path, mode) {
-                tracing::error!("{:?}", err);
-            }
-        }
-
         state.watchees.push(w);
+        self.inner.added(&state.watchees);
     }
 
     /// Removes the provided token/path pair from the watch list, by the path `watch` was given.
@@ -170,38 +175,7 @@ impl FileWatcher {
 
         if let Some(idx) = idx {
             let removed = state.watchees.remove(idx);
-            if !state.watchees.iter().any(|w| w.path == removed.path) {
-                if let Err(err) = self.inner.unwatch(&removed.path) {
-                    tracing::error!("{:?}", err);
-                }
-            }
-            //TODO: Ideally we would be tracking what paths we're watching with
-            // some prefix-tree-like structure, which would let us keep track
-            // of when some child path might need to be reregistered. How this
-            // works and when registration would be required is dependent on
-            // the underlying notification mechanism, however. There's an
-            // in-progress rewrite of the Notify crate which use under the
-            // hood, and a component of that rewrite is adding this
-            // functionality; so until that lands we're using a fairly coarse
-            // heuristic to determine if we need to re-watch subpaths.
-
-            // if this was recursive, check if any child paths need to be
-            // manually re-added
-            if removed.recursive {
-                // do this in two steps because we've borrowed mutably up top
-                let to_add = state
-                    .watchees
-                    .iter()
-                    .filter(|w| w.path.starts_with(&removed.path))
-                    .map(|w| (w.path.to_owned(), mode_from_bool(w.recursive)))
-                    .collect::<Vec<_>>();
-
-                for (path, mode) in to_add {
-                    if let Err(err) = self.inner.watch(&path, mode) {
-                        tracing::error!("{:?}", err);
-                    }
-                }
-            }
+            self.inner.removed(&removed, &state.watchees);
         }
     }
 
@@ -303,7 +277,7 @@ mod tests {
 
     use super::{FileWatcher, Notify, WatchToken};
 
-    struct Paths(Sender<(usize, PathBuf)>);
+    pub(super) struct Paths(pub(super) Sender<(usize, PathBuf)>);
 
     impl Notify for Paths {
         fn notify(&self, events: Vec<(WatchToken, Event)>) {
@@ -343,5 +317,61 @@ mod tests {
                 .unwrap_or_else(|_| panic!("no report of {waited_for:?}"));
             waited_for.retain(|waited| *waited != (token, path.clone()));
         }
+    }
+
+    /// Writes 40 files for each of three pauses, and right after each begins or ends the watch of
+    /// another file, which is to take no report away.
+    fn no_report_is_lost(is_inside: bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let other = elsewhere.path().join("other.txt");
+        std::fs::write(&other, "other").unwrap();
+        let (sender, receiver) = unbounded();
+        let mut watcher = FileWatcher::new();
+        watcher.notify(Paths(sender));
+        let mut waited_for = Vec::new();
+        for pause in [0, 1, 5] {
+            for nth in 0..40 {
+                let path = folder.join(format!("{pause}-{nth}.txt"));
+                std::fs::write(&path, "before").unwrap();
+                waited_for.push((pause, path));
+            }
+        }
+        if is_inside {
+            watcher.watch(&folder, true, WatchToken(1));
+        } else {
+            for (_, path) in &waited_for {
+                watcher.watch(path, false, WatchToken(1));
+            }
+        }
+        // What was written before can still be reported.
+        std::thread::sleep(Duration::from_millis(1500));
+        while receiver.try_recv().is_ok() {}
+
+        for (nth, (pause, path)) in waited_for.iter().enumerate() {
+            std::fs::write(path, "after").unwrap();
+            std::thread::sleep(Duration::from_millis(*pause));
+            if nth % 2 == 0 {
+                watcher.watch(&other, false, WatchToken(2));
+            } else {
+                watcher.unwatch(&other, WatchToken(2));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        while let Ok((_, path)) = receiver.recv_timeout(Duration::from_secs(3)) {
+            waited_for.retain(|(_, waited)| *waited != path);
+        }
+        assert!(waited_for.is_empty(), "not reported: {waited_for:?}");
+    }
+
+    #[test]
+    fn a_change_in_a_folder_is_reported_while_other_watches_begin_and_end() {
+        no_report_is_lost(true);
+    }
+
+    #[test]
+    fn a_change_of_a_file_is_reported_while_other_watches_begin_and_end() {
+        no_report_is_lost(false);
     }
 }

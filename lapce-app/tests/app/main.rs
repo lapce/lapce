@@ -53,6 +53,7 @@ mod source_control;
 mod tab_names;
 mod terminal;
 mod tests;
+mod told_of_changes;
 mod typed_shortcut;
 mod unified;
 mod unsaved_diff;

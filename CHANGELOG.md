@@ -157,6 +157,7 @@
 - Fix a save that rust-analyzer was not told of, so that it never ran `cargo check` after one
 - An open file that another program changes is told to language servers as saved, so that the errors of `cargo check` are renewed
 - Fix an open file that never takes another program's changes when it was opened through a linked folder or a link
+- Fix a change by another program that went unseen on macOS when it was written just as Lapce opened a file: in open files, the explorer, the changes of Git and a review
 - Fix a crash that lost unsaved text after another program deleted an open file: its tabs now stay with their text, marked as deleted, and a save writes the file again
 - Fix a plugin that exits taking Lapce with it on Windows, unsaved text and all. One that exits or panics now ends alone, on every system, and the language servers it has started run on
 - Fix an update of a plugin that fails and leaves the plugin stopped, with its folder empty or half written: the old version runs on until the new one is whole. A plugin that is off stays off when it is updated
