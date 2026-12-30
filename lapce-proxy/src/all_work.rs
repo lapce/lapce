@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
+    github::{Base, Bases, LastBases},
     new_worktree::is_being_made,
     piece_of_work::{Entry, log_of, name_of},
     review::{
@@ -67,9 +68,17 @@ enum News {
 #[derive(Default)]
 pub struct TellsAllWork {
     thread: Mutex<Option<Sender<News>>>,
+    at_github: LastBases,
 }
 
 impl TellsAllWork {
+    pub(crate) fn new(at_github: LastBases) -> Self {
+        Self {
+            thread: Mutex::default(),
+            at_github,
+        }
+    }
+
     pub fn want(
         &self,
         bases: Option<Vec<(WorkId, ReviewBase)>>,
@@ -83,8 +92,8 @@ impl TellsAllWork {
         let sender = thread.get_or_insert_with(|| {
             let (sender, news) = unbounded();
             let looker = Looker::new(workspace);
-            let core_rpc = core_rpc.clone();
-            thread::spawn(move || run(looker, news, &core_rpc));
+            let (at_github, core_rpc) = (self.at_github.clone(), core_rpc.clone());
+            thread::spawn(move || run(looker, news, &at_github, &core_rpc));
             sender
         });
         if let Err(err) = sender.send(News::Want(bases)) {
@@ -110,7 +119,12 @@ impl TellsAllWork {
     }
 }
 
-fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
+fn run(
+    mut looker: Looker,
+    news: Receiver<News>,
+    at_github: &LastBases,
+    core_rpc: &CoreRpcHandler,
+) {
     let mut is_asked = false;
     let mut is_left = false;
     let mut rest = PAUSE;
@@ -162,6 +176,7 @@ fn run(mut looker: Looker, news: Receiver<News>, core_rpc: &CoreRpcHandler) {
             continue;
         }
         if is_news {
+            looker.at_github = at_github.now();
             match (looker.look_at_branches(), answers) {
                 (Ok(()), true) => core_rpc.notification(looker.all()),
                 (Ok(()), false) => looker.tell_changes(core_rpc),
@@ -207,6 +222,8 @@ enum Done {
 pub(crate) struct Looker {
     workspace: PathBuf,
     bases: HashMap<WorkId, ReviewBase>,
+    /// What the branches stand on by their pull requests. One that a person chose goes before.
+    pub(crate) at_github: Bases,
     /// Whether the workspace's own worktree is to be looked at.
     has_news: bool,
     refs: Option<Refs>,
@@ -264,6 +281,7 @@ struct Refs {
     defaults: Vec<(String, String, Oid)>,
     worktrees: Vec<Worktree>,
     bases: HashMap<WorkId, ReviewBase>,
+    at_github: Bases,
 }
 
 #[derive(PartialEq, Clone)]
@@ -291,6 +309,8 @@ struct Row {
     base: ReviewBase,
     base_short: String,
     commit: Option<Oid>,
+    /// Whether that is the base of its pull request, so that git's logs are not asked for another.
+    is_by_github: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -392,16 +412,21 @@ struct Parted<'a> {
     commit: Oid,
 }
 
-/// By `find_base`'s rule: the one that lacks the fewest commits, the first where several do.
+/// By `find_base`'s rule: the one that lacks the fewest commits, the first where several do. Only
+/// from those that are `base`, if one is.
 fn parted<'a>(
     repo: &Repository,
     lacking: &'a [Lacking],
     branch: Option<&str>,
+    base: Option<&Base>,
     head: Oid,
 ) -> Option<Parted<'a>> {
     let mut nearest: Option<Parted> = None;
+    let base = base.filter(|base| is_default(lacking, base));
     for from in lacking {
-        if branch == Some(&from.name) {
+        if branch == Some(&from.name)
+            || base.is_some_and(|base| !base.is(&from.name))
+        {
             continue;
         }
         let own = from.of(head);
@@ -420,6 +445,51 @@ fn parted<'a>(
         }
     }
     nearest
+}
+
+fn is_default(lacking: &[Lacking], base: &Base) -> bool {
+    lacking.iter().any(|from| base.is(&from.name))
+}
+
+/// Where the work of `branch` parted from the base of its pull request, by what that branch is here
+/// and at its remotes: from the one that the work is nearest to, as one can have commits that are not
+/// pushed or not fetched. By the commit that GitHub names where no remote has it. None if neither is
+/// here, and where the base has all of the work.
+fn parted_from_base(
+    repo: &Repository,
+    branch: &str,
+    head: Oid,
+    base: &Base,
+) -> Result<Option<(ReviewBase, Oid)>> {
+    let tip_of = |full: String| {
+        let found = repo.find_reference(&full).ok()?;
+        Some((full, found.peel_to_commit().ok()?.id()))
+    };
+    let here = format!("refs/heads/{}", base.name);
+    let mut all: Vec<_> = base.at_remotes().filter_map(tip_of).collect();
+    if all.is_empty()
+        && let Ok(commit) = Oid::from_str(&base.commit)
+        && repo.find_commit(commit).is_ok()
+    {
+        all.push((here.clone(), commit));
+    }
+    if here != branch
+        && let Some(here) = tip_of(here)
+    {
+        all.insert(0, here);
+    }
+    let mut nearest: Option<(usize, ReviewBase, Oid)> = None;
+    for (full, tip) in all {
+        let Some(commit) = fork_point(repo, head, &full, tip)? else {
+            continue;
+        };
+        let (ahead, _) = repo.graph_ahead_behind(head, commit)?;
+        if nearest.as_ref().is_none_or(|(known, ..)| ahead < *known) {
+            nearest = Some((ahead, ReviewBase::Named(full), commit));
+        }
+    }
+    let nearest = nearest.filter(|(ahead, ..)| *ahead > 0);
+    Ok(nearest.map(|(_, base, commit)| (base, commit)))
 }
 
 /// Where the work of `head` parted from the branch `base` that it was made of: the newest commit it
@@ -615,6 +685,7 @@ impl Looker {
         Self {
             workspace: workspace.to_path_buf(),
             bases: HashMap::new(),
+            at_github: Bases::default(),
             has_news: true,
             refs: None,
             files: None,
@@ -999,6 +1070,7 @@ impl Looker {
             defaults: all_default_branches(repo)?,
             worktrees,
             bases: self.bases.clone(),
+            at_github: self.at_github.clone(),
         })
     }
 
@@ -1048,7 +1120,8 @@ impl Looker {
             let of = WorkName::Branch(name.clone());
             // Two can be on one branch, by force. This window's comes first.
             let tree = refs.worktrees.iter().find(|tree| tree.name == of);
-            let of_tip = parted(repo, &lacking, Some(name), *tip);
+            let base = refs.at_github.get(name);
+            let of_tip = parted(repo, &lacking, Some(name), base, *tip);
             let merged = match &of_tip {
                 Some(parted) if parted.own.is_empty() => {
                     let is_on_line = refs.defaults.iter().any(|(other, _, of)| {
@@ -1069,7 +1142,7 @@ impl Looker {
             let head = tree.and_then(|tree| tree.head).unwrap_or(*tip);
             let of_head = match head == *tip {
                 true => of_tip.clone(),
-                false => parted(repo, &lacking, Some(name), head),
+                false => parted(repo, &lacking, Some(name), base, head),
             };
             rows.push(Row {
                 id: WorkId::Branch(name.clone()),
@@ -1085,6 +1158,7 @@ impl Looker {
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
                 commit: None,
+                is_by_github: base.is_some_and(|base| is_default(&lacking, base)),
             });
             partings.push(of_head);
             of_tips.push(of_tip);
@@ -1129,10 +1203,11 @@ impl Looker {
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
                 commit: None,
+                is_by_github: false,
             });
             partings.push(
                 tree.head
-                    .and_then(|head| parted(repo, &lacking, None, head)),
+                    .and_then(|head| parted(repo, &lacking, None, None, head)),
             );
         }
         for (row, parted) in rows.iter_mut().zip(&partings) {
@@ -1140,6 +1215,27 @@ impl Looker {
                 Some(parted) => (parted.from.short.clone(), Some(parted.commit)),
                 None => ("HEAD".to_string(), row.head),
             };
+        }
+        for (row, (name, _)) in rows.iter_mut().zip(&refs.branches) {
+            let (Some(base), Some(head)) = (refs.at_github.get(name), row.head)
+            else {
+                continue;
+            };
+            // It parts from a default branch already, but for one here that is none by its name.
+            let here = format!("refs/heads/{}", base.name);
+            if row.is_by_github
+                && (lacking.iter().any(|from| from.name == here) || *name == here)
+            {
+                continue;
+            }
+            if let Some((by, commit)) = parted_from_base(repo, name, head, base)?
+                && !(row.is_by_github && row.commit == Some(commit))
+            {
+                row.base = by;
+                row.base_short = base.name.clone();
+                row.commit = Some(commit);
+                row.is_by_github = true;
+            }
         }
         self.stand_on_each_other(
             repo, refs, &mut rows, &partings, &of_tips, &lacking,
@@ -1262,7 +1358,8 @@ impl Looker {
             // A default branch stands on no work that it has taken in.
             let is_default = branch
                 .is_some_and(|(name, _)| lacking.iter().any(|of| of.name == *name));
-            let Some(parted) = partings[n].as_ref().filter(|_| !is_default) else {
+            let is_known = is_default || row.is_by_github;
+            let Some(parted) = partings[n].as_ref().filter(|_| !is_known) else {
                 stands.push(None);
                 continue;
             };
@@ -1964,6 +2061,7 @@ mod tests {
         unbounded,
     };
     use crate::{
+        github::{Base, Bases, LastBases},
         piece_of_work::tests::{Repo, assert_is_as_before, contents},
         review::{Reviews, settled},
     };
@@ -2589,6 +2687,190 @@ mod tests {
         assert_eq!(on("low"), ("low".into(), 6));
     }
 
+    /// By the short names of the branches, with the one that the pull request of each is to be merged
+    /// into and its commit at GitHub.
+    fn at_github(all: &[(&str, &str, &str)]) -> Bases {
+        let of = |(name, base, commit): &(&str, &str, &str)| {
+            let base = Base {
+                name: base.to_string(),
+                remotes: vec!["origin".to_string()],
+                commit: commit.to_string(),
+            };
+            (format!("refs/heads/{name}"), base)
+        };
+        Arc::new(all.iter().map(of).collect())
+    }
+
+    /// What `high` stands on by that, its lines that are added and the commit that these are counted
+    /// from. The review of it says the same, as does a look that has found it otherwise before.
+    #[track_caller]
+    fn high_on(repo: &mut Repo, bases: Bases) -> (ReviewBase, String, u64, String) {
+        let high = WorkId::Branch("refs/heads/high".into());
+        let of = |looker: &mut Looker| {
+            looker.see_all();
+            let list = looker.list();
+            let work = list.into_iter().find(|work| work.id == high).unwrap();
+            let on = work.stands_on;
+            let added = work.lines.unwrap().added as u64;
+            (on.base, on.short, added, on.commit.unwrap())
+        };
+        let mut looker = Looker::new(&repo.root);
+        looker.at_github = bases.clone();
+        let first = of(&mut looker);
+        let mut again = Looker::new(&repo.root);
+        of(&mut again);
+        again.at_github = bases.clone();
+        assert_eq!(of(&mut again), first, "after another look");
+        repo.git("checkout -q high");
+        let last = LastBases::default();
+        last.put(bases);
+        let mut reviewed = Reviewed::with(last);
+        let review = reviewed.look(repo);
+        assert_eq!(
+            (&review.base, review.commit.as_ref()),
+            (&first.1, Some(&first.3))
+        );
+        first
+    }
+
+    const UNKNOWN: &str = "1234567890123456789012345678901234567890";
+
+    #[test]
+    fn the_base_of_a_pull_request_goes_before_the_logs() {
+        let mut repo = Repo::with_stack();
+        let named = |name: &str| ReviewBase::Named(name.to_string());
+        let [main, low, middle] = ["main", "low", "middle"]
+            .map(|name| repo.git(&format!("rev-parse {name}")));
+        let by_logs = high_on(&mut repo, Bases::default());
+        let expected = (
+            named("refs/heads/middle"),
+            "middle".into(),
+            4,
+            middle.clone(),
+        );
+        assert_eq!(by_logs, expected);
+        let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
+        assert_eq!(on, (named("refs/heads/low"), "low".into(), 6, low.clone()));
+        let on = high_on(&mut repo, at_github(&[("high", "main", UNKNOWN)]));
+        let on_main = (ReviewBase::Automatic, "main".into(), 7, main);
+        assert_eq!(on, on_main);
+        let on = high_on(&mut repo, at_github(&[("high", "gone", UNKNOWN)]));
+        assert_eq!(on, by_logs, "neither the branch nor the commit is here");
+        let on = high_on(&mut repo, at_github(&[("high", "gone", &low)]));
+        assert_eq!(
+            on,
+            (named("refs/heads/gone"), "gone".into(), 6, low.clone())
+        );
+
+        // One that a person chose goes before it.
+        let mut looker = Looker::new(&repo.root);
+        looker.at_github = at_github(&[("high", "low", UNKNOWN)]);
+        let high = WorkId::Branch("refs/heads/high".into());
+        looker.bases = [(high.clone(), named("main"))].into();
+        looker.see_all();
+        let list = looker.list();
+        let work = list.iter().find(|work| work.id == high).unwrap();
+        assert_eq!(
+            (&*work.stands_on.short, work.lines.unwrap().added),
+            ("main", 7)
+        );
+
+        // At the remote alone.
+        repo.git("update-ref refs/remotes/origin/low low");
+        repo.git("branch -q -D low");
+        let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
+        assert_eq!(on, (named("refs/remotes/origin/low"), "low".into(), 6, low));
+        // It has all of the work: that would leave nothing.
+        repo.git("update-ref refs/remotes/origin/low high");
+        let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
+        assert_eq!(on, by_logs);
+    }
+
+    #[test]
+    fn the_work_parts_from_the_nearer_state_of_the_base() {
+        for is_here in [true, false] {
+            let mut repo = Repo::with_stack();
+            // The one that has a commit more, which the work is moved onto.
+            let (newer, older) = match is_here {
+                true => ("refs/heads/low", "refs/remotes/origin/low"),
+                false => ("refs/remotes/origin/low", "refs/heads/low"),
+            };
+            repo.git("checkout -q low");
+            let old = repo.git("rev-parse low");
+            repo.add("more", 8);
+            let new = repo.git("rev-parse low");
+            repo.git("checkout -q high");
+            repo.git("rebase -q low");
+            repo.git(&format!("update-ref {newer} {new}"));
+            repo.git(&format!("update-ref {older} {old}"));
+            let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
+            assert_eq!(on, (ReviewBase::Named(newer.into()), "low".into(), 6, new));
+        }
+    }
+
+    #[test]
+    fn of_two_default_branches_it_is_that_of_the_pull_request() {
+        let mut repo = Repo::new();
+        repo.git("remote add origin https://github.com/lapce/lapce");
+        repo.git("checkout -q -b develop");
+        repo.add("develop", 1);
+        repo.git("update-ref refs/remotes/origin/develop develop");
+        let head = "refs/remotes/origin/HEAD";
+        repo.git(&format!("symbolic-ref {head} refs/remotes/origin/develop"));
+        repo.git("checkout -q -b high");
+        repo.add("high", 2);
+        let on = high_on(&mut repo, Bases::default());
+        assert_eq!((&*on.1, on.2), ("origin/develop", 2));
+        let to_develop = at_github(&[("high", "develop", UNKNOWN)]);
+        let on = high_on(&mut repo, to_develop.clone());
+        let is_automatic = on.0 == ReviewBase::Automatic;
+        assert_eq!((is_automatic, &*on.1, on.2), (true, "origin/develop", 2));
+        let on = high_on(&mut repo, at_github(&[("high", "main", UNKNOWN)]));
+        assert_eq!((on.0, &*on.1, on.2), (ReviewBase::Automatic, "main", 3));
+        // The default branch goes on here, and is not pushed.
+        repo.git("checkout -q develop");
+        repo.add("more", 4);
+        repo.git("rebase -q develop high");
+        let on = high_on(&mut repo, to_develop);
+        let named = ReviewBase::Named("refs/heads/develop".into());
+        assert_eq!((on.0, &*on.1, on.2), (named, "develop", 2));
+    }
+
+    #[test]
+    fn a_review_keeps_its_base_till_it_is_opened_anew() {
+        let mut repo = Repo::with_stack();
+        let last = LastBases::default();
+        let mut reviewed = Reviewed::with(last.clone());
+        assert_eq!(reviewed.look(&repo).base, "middle");
+        last.put(at_github(&[
+            ("high", "low", UNKNOWN),
+            ("other", "low", UNKNOWN),
+        ]));
+        assert_eq!(reviewed.look(&repo).base, "middle");
+        // Also as it is looked for anew.
+        repo.git("commit -q --amend -m other");
+        repo.git("rebase -q --onto main low");
+        repo.git("branch -q -f middle HEAD~1");
+        assert_eq!(reviewed.look(&repo).base, "middle");
+        let open = |reviewed: &Reviewed| {
+            reviewed.reviews.want(None);
+            reviewed.reviews.want(Some(ReviewBase::Automatic));
+        };
+        open(&reviewed);
+        assert_eq!(reviewed.look(&repo).base, "low");
+        last.put(Bases::default());
+        assert_eq!(reviewed.look(&repo).base, "low");
+
+        // Another branch has what is known by then.
+        last.put(at_github(&[("other", "low", UNKNOWN)]));
+        repo.git("checkout -q -b other");
+        repo.add("own", 1);
+        assert_eq!(reviewed.look(&repo).base, "low");
+        last.put(Bases::default());
+        open(&reviewed);
+        assert_eq!(reviewed.look(&repo).base, "high");
+    }
+
     #[test]
     fn a_branch_of_which_the_default_one_has_all_is_merged() {
         let mut repo = Repo::new();
@@ -2977,7 +3259,11 @@ mod tests {
 
     impl Reviewed {
         fn new() -> Self {
-            let reviews = Arc::new(Reviews::default());
+            Self::with(LastBases::default())
+        }
+
+        fn with(at_github: LastBases) -> Self {
+            let reviews = Arc::new(Reviews::new(at_github));
             reviews.want(Some(ReviewBase::Automatic));
             Self {
                 reviews,
@@ -3410,7 +3696,8 @@ mod tests {
         let mut looker = Looker::new(&repo.root);
         looker.late = Duration::from_millis(300);
         let tells = core_rpc.clone();
-        let thread = thread::spawn(move || run(looker, news, &tells));
+        let thread =
+            thread::spawn(move || run(looker, news, &LastBases::default(), &tells));
         for _ in 0..5 {
             sender.send(News::Want(Some(Vec::new()))).unwrap();
             wait_for(&core_rpc, "all", |heard| {
