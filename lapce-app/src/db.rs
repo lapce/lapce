@@ -31,6 +31,7 @@ const WORKSPACE_FILES: &str = "workspace_files";
 const PANEL_ORDERS: &str = "panel_orders";
 const DIFF_VIEW: &str = "diff_view";
 const COMMENT_LIST: &str = "comment_list";
+const REVIEW_TREE: &str = "review_tree";
 const UNSAVED: &str = "unsaved";
 /// The list of an older Lapce.
 const UNSAVED_TABS: &str = "unsaved_tabs";
@@ -403,6 +404,16 @@ impl LapceDb {
 
     pub fn save_comment_list(&self, is_open: bool) {
         self.files.put(self.folder.join(COMMENT_LIST), is_open);
+    }
+
+    /// Whether the files of a review were left under their folders in any window.
+    pub fn is_review_tree(&self) -> bool {
+        let is_tree = self.files.read(&self.folder.join(REVIEW_TREE));
+        is_tree.unwrap_or(true)
+    }
+
+    pub fn save_review_tree(&self, is_tree: bool) {
+        self.files.put(self.folder.join(REVIEW_TREE), is_tree);
     }
 
     pub fn save_panel_orders(&self, order: PanelOrder) {

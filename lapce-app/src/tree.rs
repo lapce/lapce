@@ -210,7 +210,7 @@ impl<K: Clone + Eq + Hash> Tree<K> {
     }
 
     /// The items that it is in, from the nearest one.
-    pub fn above(&self, key: &K) -> impl Iterator<Item = &K> {
+    pub fn above<'a>(&'a self, key: &K) -> impl Iterator<Item = &'a K> + use<'a, K> {
         let item = self.at.get(key).map(|at| &self.items[*at]);
         let mut above = item.and_then(|item| item.above);
         std::iter::from_fn(move || {

@@ -112,11 +112,11 @@ impl Kept for Fold {
 }
 
 impl WorkFolds {
-    /// The folders that are closed, tracked. None is before they are read.
-    pub fn closed(&self) -> HashSet<String> {
+    /// The folders that are closed, tracked. None till they are read.
+    pub fn closed(&self) -> Option<HashSet<String>> {
         self.all().with(|all| {
-            let closed = all.iter().flatten().filter(|of| of.is_closed);
-            closed.map(|of| of.folder.clone()).collect()
+            let closed = all.as_ref()?.iter().filter(|of| of.is_closed);
+            Some(closed.map(|of| of.folder.clone()).collect())
         })
     }
 

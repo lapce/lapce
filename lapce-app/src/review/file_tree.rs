@@ -10,7 +10,12 @@ use std::{
 
 use lapce_rpc::source_control::{ChangedLines, Review, ReviewFile};
 
-use super::{mark::Reviewed, name_in, reviewed::AllReviewed};
+use super::{
+    mark::Reviewed,
+    mark_boxes::turned,
+    name_in,
+    reviewed::{AllReviewed, Whole},
+};
 use crate::tree::{Tree, TreeRow};
 
 /// One path can be that of a file that was deleted and of a new folder.
@@ -81,6 +86,11 @@ pub struct FileTree {
     row_of: HashMap<String, PathBuf>,
 }
 
+fn parts_of<'a>(root: &Path, path: &'a Path) -> Vec<Component<'a>> {
+    let path = path.strip_prefix(root).unwrap_or(path);
+    path.components().collect()
+}
+
 type Items = Vec<(RowKey, usize)>;
 
 impl FileTree {
@@ -98,11 +108,7 @@ impl FileTree {
         let paths = review.files.iter().map(|file| file.diff.path().as_path());
         let mut items = Items::with_capacity(review.files.len());
         if has_folders {
-            let parts = |path: &'_ Path| -> Vec<Component<'_>> {
-                let path = path.strip_prefix(root).unwrap_or(path);
-                path.components().collect()
-            };
-            let parts: Vec<_> = paths.map(parts).collect();
+            let parts: Vec<_> = paths.map(|path| parts_of(root, path)).collect();
             it.add(root, &parts, 0..parts.len(), (0, 0), &mut items);
         } else {
             items.extend(paths.map(|path| (RowKey::File(path.into()), 0)));
@@ -273,6 +279,11 @@ pub struct FolderSum {
 }
 
 impl FolderSum {
+    /// What Space makes of the files. None while one is still looked at, as that can be reviewed.
+    pub fn turned(&self) -> Option<Whole> {
+        (self.unknown == 0).then(|| turned(self.all.state()))
+    }
+
     fn numbers(&self) -> [usize; 7] {
         let Self {
             added,
@@ -488,11 +499,12 @@ mod tests {
         let sum = |path: &str| sums.of(tree.folder(Path::new(path)).unwrap());
         let ab = sum("/r/a/b");
         assert_eq!(ab.numbers(), [1, 2, 1, 2, 2, 0, 0]);
-        assert_eq!(ab.all.state(), Reviewed::All);
+        assert_eq!(ab.turned(), Some(Whole::TakeOff));
         let a = sum("/r/a");
         assert_eq!(a.numbers(), [31, 2, 3, 3, 2, 1, 0]);
-        assert_eq!(a.all.state(), Reviewed::Part);
+        assert_eq!(a.turned(), Some(Whole::Mark));
         assert_eq!(sum("/r/c").numbers(), [400, 5, 4, 1, 0, 0, 1]);
+        assert_eq!(sum("/r/c").turned(), None);
         // As the list has changed, and the sums have not yet.
         let old = FolderSums::default();
         assert_eq!(

@@ -12,6 +12,7 @@ pub mod copied_text;
 pub mod diff_marks;
 pub mod done;
 pub mod file_order;
+pub mod file_rows;
 pub mod file_tree;
 pub mod folds;
 pub mod kept_folder;
@@ -53,8 +54,13 @@ use self::{
     comment::About,
     commented::CommentedWork,
     file_order::place,
+    file_rows::FileRows,
+    file_tree::FileCounts,
+    folds::WorkFolds,
     listed::ListedComments,
+    mark::Reviewed,
     mark_steps::MarkStep,
+    reviewed::ReviewedFiles,
     sending::ToSend,
     turn::{Compared, DiffOrigin},
 };
@@ -101,6 +107,8 @@ pub struct ReviewData {
     listed: RwSignal<Option<ListedComments>>,
     /// None till the work is told.
     marks: RwSignal<Option<WorkMarks>>,
+    folds: RwSignal<Option<WorkFolds>>,
+    rows: FileRows,
     is_list_open: RwSignal<bool>,
     /// How many times something was copied in the last moment.
     has_copied: RwSignal<usize>,
@@ -177,12 +185,32 @@ impl ReviewData {
             }
             has_any
         });
+        let folds = cx.create_rw_signal(None);
+        let listed = cx.create_rw_signal(None::<ListedComments>);
+        let rows = {
+            let answered =
+                cx.create_memo(move |_| review.with(|review| review.clone()?.ok()));
+            let workspace = main_split.common.workspace.path.clone();
+            let root = cx.create_memo(move |_| {
+                let root = |work: &PieceOfWork| work.root.clone();
+                let own = work.with(|work| work.as_ref()?.as_ref().map(root));
+                own.or_else(|| workspace.clone()).unwrap_or_default()
+            });
+            let marked = main_split.common.marking.files;
+            let counts = move |names: &[Option<String>], files: &[ReviewFile]| {
+                counts_of(names, files, marked.get(), listed.get())
+            };
+            let is_tree = cx.create_rw_signal(LapceDb::global().is_review_tree());
+            FileRows::new(cx, is_tree, folds, answered, root, counts)
+        };
         Self {
             choice: cx.create_rw_signal(base),
             base: cx.create_rw_signal(None),
             commented,
-            listed: cx.create_rw_signal(None),
+            listed,
             marks: cx.create_rw_signal(None),
+            folds,
+            rows,
             is_list_open: cx
                 .create_rw_signal(LapceDb::global().is_comment_list_open()),
             has_copied: cx.create_rw_signal(0),
@@ -293,11 +321,16 @@ impl ReviewData {
         let marks = work
             .as_ref()
             .map(|work| of_marks.open(machine.clone(), work, clock));
+        let of_folds = &common.window_common.folds;
+        let folds = work
+            .as_ref()
+            .map(|work| of_folds.open(machine.clone(), work, clock));
         let comments = work.as_ref().map(|work| store.open(machine, work, clock));
         Effect::batch(|| {
             self.commented.work.set(Some(work.clone()));
             self.commented.comments.set(comments);
             self.marks.set(marks);
+            self.folds.set(folds);
         });
     }
 
@@ -348,12 +381,13 @@ impl ReviewData {
         texts.with(|texts| texts.get(file).cloned().flatten())
     }
 
-    /// Opens a file of the list. None where there is nothing to show.
+    /// Opens a file of the list, and the folders that it is in. None where there is nothing to show.
     pub fn open(&self, file: &ReviewFile) -> Option<DiffEditorData> {
         let since = self.review.with_untracked(|review| match review {
             Some(Ok(review)) => compared_with(review, file),
             _ => None,
         })?;
+        self.rows.open_to(file.diff.path());
         self.main_split
             .open_changes(file.diff.path(), since, DiffOrigin::List)
     }
@@ -365,54 +399,6 @@ impl ReviewData {
             return;
         }
         if let Some(file) = self.beside_active(step) {
-            self.open(&file);
-        }
-    }
-
-    /// The first file of the list while none of it is in front, tracked. The keys of the list begin
-    /// there.
-    pub fn first_if_none_is_active(&self) -> Option<PathBuf> {
-        let active = self.active_file.get();
-        self.review.with(|review| {
-            let files = &review.as_ref()?.as_ref().ok()?.files;
-            if active.is_some_and(|active| find(files, &active).is_ok()) {
-                return None;
-            }
-            let first = beside(files, None, Step::Next)?;
-            Some(files[first].diff.path().clone())
-        })
-    }
-
-    /// Opens the file beside the row that the keys of the list are at. The first row stays as it is
-    /// for a step up while nothing is open.
-    pub fn step_in_the_list(&self, step: Step) {
-        let first = Effect::untrack(|| self.first_if_none_is_active());
-        let Some(first) = first else {
-            return self.step(step);
-        };
-        let next = self.review.with_untracked(|review| {
-            let files = &review.as_ref()?.as_ref().ok()?.files;
-            let next = beside(files, Some(&first), step);
-            // It can be the only one.
-            let next = next.or_else(|| match step {
-                Step::Next => beside(files, None, step),
-                Step::Previous => None,
-            })?;
-            Some(files[next].clone())
-        });
-        if let Some(file) = next {
-            self.open(&file);
-        }
-    }
-
-    /// Opens the first file of the list or the last one.
-    pub fn open_at_the_end(&self, is_first: bool) {
-        let file = self.review.with_untracked(|review| {
-            let files = &review.as_ref()?.as_ref().ok()?.files;
-            let step = if is_first { Step::Next } else { Step::Previous };
-            Some(files[beside(files, None, step)?].clone())
-        });
-        if let Some(file) = file {
             self.open(&file);
         }
     }
@@ -443,16 +429,38 @@ impl ReviewData {
         let workspace = &self.main_split.common.workspace.path;
         workspace.as_ref().is_some_and(|of| path.starts_with(of))
     }
+}
 
-    /// The place of the active file in the list. Tells of another active file, and not of another
-    /// list.
-    pub fn active_index(&self) -> Option<usize> {
-        let active = self.active_file.get()?;
-        self.review.with_untracked(|review| match review {
-            Some(Ok(review)) => find(&review.files, &active).ok(),
-            _ => None,
-        })
+/// What the files tell the folders that they are in, tracked.
+fn counts_of(
+    names: &[Option<String>],
+    files: &[ReviewFile],
+    marked: Option<ReviewedFiles>,
+    listed: Option<ListedComments>,
+) -> Vec<FileCounts> {
+    let mut comments = HashMap::<String, usize>::new();
+    if let Some(listed) = listed {
+        listed.listed().with(|all| {
+            for comment in all {
+                *comments.entry(comment.file.clone()).or_default() += 1;
+            }
+        });
     }
+    let reviewed = match marked {
+        Some(marked) => marked.reviewed_of(names),
+        None => vec![Some(Reviewed::None); names.len()],
+    };
+    let files = files.iter().zip(names).zip(reviewed);
+    files
+        .map(|((file, name), reviewed)| FileCounts {
+            lines: file.lines,
+            comments: name
+                .as_ref()
+                .and_then(|name| comments.get(name).copied())
+                .unwrap_or(0),
+            reviewed,
+        })
+        .collect()
 }
 
 /// The file at the path of `about`, or if that is gone the one that has the same path in the base.
