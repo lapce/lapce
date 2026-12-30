@@ -260,9 +260,11 @@ fn fetch_by<'a>(
             .current_dir(repo.path())
             // Without an index git tells no progress of a pack that is small in number.
             .args(["-c", "fetch.unpackLimit=1"])
+            // Its upkeep would be quiet too, where a person has it wait for that. An old git has no
+            // option for this.
+            .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(["fetch", "--progress", "--no-tags"])
-            // Its upkeep would be quiet too, where a person has it wait for that.
-            .args(["--no-auto-gc", "--no-recurse-submodules", "--"])
+            .args(["--no-recurse-submodules", "--"])
             .args([from, &format!("+{}:{place}", source.name)]);
         let Some((status, words)) = run_git(&mut command, Some(stalls_after))?
         else {
