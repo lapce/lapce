@@ -357,14 +357,11 @@ impl Ord for FileNodeItem {
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
             _ => {
-                let [self_file_name, other_file_name] = [&self.path, &other.path]
-                    .map(|path| {
-                        path.file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase()
-                    });
-                human_sort::compare(&self_file_name, &other_file_name)
+                compare_names(
+                    self.path.file_name().unwrap_or_default(),
+                    other.path.file_name().unwrap_or_default(),
+                )
+                .then_with(|| self.path.cmp(&other.path))
             }
         }
     }
@@ -664,7 +661,17 @@ impl FileNodeItem {
 mod tests {
     use std::path::Path;
 
-    use super::{path_after_rename, plain_path};
+    use super::{compare_names, path_after_rename, plain_path};
+
+    #[test]
+    fn natural_order_compares_text_after_numbers_and_breaks_case_ties() {
+        let mut names = ["step10.rs", "step2b.rs", "makefile", "step2a.rs", "Makefile"];
+        names.sort_by(|a, b| compare_names(a.as_ref(), b.as_ref()));
+        assert_eq!(
+            names,
+            ["Makefile", "makefile", "step2a.rs", "step2b.rs", "step10.rs"],
+        );
+    }
 
     #[test]
     fn a_renamed_path_does_not_end_in_a_separator() {

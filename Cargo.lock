@@ -2523,11 +2523,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4a1e36c821dbe04574f602848a19f742f4fb3c98d40449f11bcad18d6b17421"
 
 [[package]]
-name = "human-sort"
-version = "0.2.2"
-source = "git+https://github.com/dragazo/human-sort?rev=1e74db1e09e8194ba88ad983723cf6f8b0c365da#1e74db1e09e8194ba88ad983723cf6f8b0c365da"
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3378,7 +3373,6 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "floem_rope",
- "human-sort",
  "indexmap",
  "lsp-types",
  "parking_lot",
