@@ -2780,6 +2780,9 @@ mod tests {
         repo.git("branch -q -D low");
         let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
         assert_eq!(on, (named("refs/remotes/origin/low"), "low".into(), 6, low));
+        // What a remote has goes before a commit that this clone has by chance.
+        let on = high_on(&mut repo, at_github(&[("high", "low", &middle)]));
+        assert_eq!(on.2, 6);
         // It has all of the work: that would leave nothing.
         repo.git("update-ref refs/remotes/origin/low high");
         let on = high_on(&mut repo, at_github(&[("high", "low", UNKNOWN)]));
@@ -2842,10 +2845,7 @@ mod tests {
         let last = LastBases::default();
         let mut reviewed = Reviewed::with(last.clone());
         assert_eq!(reviewed.look(&repo).base, "middle");
-        last.put(at_github(&[
-            ("high", "low", UNKNOWN),
-            ("other", "low", UNKNOWN),
-        ]));
+        last.put(at_github(&[("high", "low", UNKNOWN)]));
         assert_eq!(reviewed.look(&repo).base, "middle");
         // Also as it is looked for anew.
         repo.git("commit -q --amend -m other");
