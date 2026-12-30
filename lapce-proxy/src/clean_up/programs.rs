@@ -37,7 +37,7 @@ impl Programs {
         Some(&found.1)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn run(&mut self, folder: &Path, name: &str) {
         let folders = folder.ancestors().filter_map(|of| {
             folder_of(&std::fs::metadata(of).expect("the folder is there"))
@@ -257,7 +257,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         assert!(super::those_of(root).are_hidden);
-        fs::create_dir_all(root.join("proc/1")).unwrap();
+        fs::create_dir(root.join("proc")).unwrap();
+        assert!(super::those_of(root).are_hidden);
+        fs::create_dir(root.join("proc/1")).unwrap();
         assert!(!super::those_of(root).are_hidden);
         fs::write(root.join(".flatpak-info"), "").unwrap();
         assert!(super::those_of(root).are_hidden);

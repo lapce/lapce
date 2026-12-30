@@ -385,9 +385,8 @@ impl Known {
     /// Whether what stands at its place is this worktree still. It can have been moved by hand, and
     /// something else put there.
     pub(crate) fn is_there(&self) -> bool {
-        self.folder.join(".git").is_file()
-            && Repository::open(&self.folder)
-                .is_ok_and(|found| real(found.path()) == real(&self.own))
+        Repository::open(&self.folder)
+            .is_ok_and(|found| real(found.path()) == real(&self.own))
     }
 }
 

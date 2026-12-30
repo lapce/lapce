@@ -3315,9 +3315,10 @@ mod tests {
             assert_eq!(work.worktree, None);
         };
         fs::rename(&work, &away).unwrap();
-        // A clone, with a commit that is nowhere else.
-        repo.git("clone -q . ../work");
+        // A clone on the same branch, and then with a commit that is nowhere else.
+        repo.git("clone -q -b work . ../work");
         fs::write(work.join("new"), "1\n").unwrap();
+        is_none(&repo);
         repo.git_in(&work, "add -A");
         repo.git_in(&work, "commit -q -m new");
         is_none(&repo);
