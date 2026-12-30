@@ -889,6 +889,13 @@ mod tests {
         use std::io::{Read, Write};
 
         let reads: usize = std::env::var(READS).unwrap().parse().unwrap();
+        // macOS's bash can start it before it gives it the terminal. To set the modes would stop
+        // it then, and nobody would take it up again.
+        // SAFETY: nothing of this process handles the signal, and 0 is the terminal.
+        unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+        wait_until("the agent has the terminal", || unsafe {
+            libc::tcgetpgrp(0) == libc::getpgrp()
+        });
         // SAFETY: `modes` is filled before it is read, and 0 is the terminal.
         let before = unsafe {
             let mut modes = std::mem::zeroed::<libc::termios>();
