@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -79,13 +80,14 @@ struct Waiting {
 
 struct ListOfTexts {
     contents: Arc<dyn Contents>,
-    /// Each with its file.
-    texts: Vec<(PathBuf, Rope)>,
+    /// By their files.
+    texts: HashMap<PathBuf, Rope>,
 }
 
 /// A list of texts that are in files of their own: what is wanted, and what the disk has. What is to
 /// be done comes of those two each time, so no older wish can come after a newer one, nor a list
-/// before its texts, nor go a text that the list on the disk names.
+/// before its texts, nor go a text that the list on the disk names. There can be many hundreds of
+/// texts, so they are gone through as something else is wanted, and not for each that is written.
 struct List {
     path: PathBuf,
     /// The number of what is wanted last, and that of what was done last.
@@ -94,35 +96,53 @@ struct List {
     /// What `turn` is, till it is done. None if the list is to go.
     wanted: Option<ListOfTexts>,
     /// The files that the list on the disk names, and all that are there.
-    named: Vec<PathBuf>,
-    there: Vec<PathBuf>,
-    /// Those of them that could not be removed, till all is tried again.
-    stay: Vec<PathBuf>,
+    named: HashSet<PathBuf>,
+    there: HashSet<PathBuf>,
+    /// The wanted ones that are not there yet.
+    missing: Vec<PathBuf>,
+    /// Those that are there and are neither wanted nor named.
+    of_no_use: Vec<PathBuf>,
+    /// One of these could not be removed.
+    has_left_one: bool,
     has_failed: bool,
+    #[cfg(test)]
+    went_through: usize,
 }
 
 enum ForList {
     WriteText(PathBuf, Rope),
     RemoveText(PathBuf),
-    Write(Arc<dyn Contents>, Vec<PathBuf>),
+    Write(Arc<dyn Contents>, HashSet<PathBuf>),
     Remove,
 }
 
 impl List {
     /// The wanted text of the file at `path`.
     fn text(&self, path: &Path) -> Option<&Rope> {
-        let mut texts = self.wanted.iter().flat_map(|wanted| &wanted.texts);
-        texts.find_map(|(of, text)| (of == path).then_some(text))
+        self.wanted.as_ref()?.texts.get(path)
+    }
+
+    fn go_through(&mut self) {
+        let Self { wanted, there, .. } = &*self;
+        let texts = wanted.iter().flat_map(|wanted| wanted.texts.keys());
+        let missing = texts.filter(|path| !there.contains(*path));
+        let missing = missing.cloned().collect();
+        let is_of_no_use = |path: &&PathBuf| {
+            self.text(path).is_none() && !self.named.contains(*path)
+        };
+        let of_no_use = there.iter().filter(is_of_no_use);
+        let of_no_use = of_no_use.cloned().collect();
+        (self.missing, self.of_no_use) = (missing, of_no_use);
+        self.has_left_one = false;
+        #[cfg(test)]
+        {
+            self.went_through += 1;
+        }
     }
 
     fn next(&self) -> Option<ForList> {
-        let is_of_no_use = |path: &&PathBuf| {
-            self.text(path).is_none()
-                && !self.named.contains(path)
-                && !self.stay.contains(path)
-        };
         // First, as it can take the room that the others need.
-        if let Some(path) = self.there.iter().find(is_of_no_use) {
+        if let Some(path) = self.of_no_use.last() {
             return Some(ForList::RemoveText(path.clone()));
         }
         if self.is_done() {
@@ -131,14 +151,12 @@ impl List {
         let Some(wanted) = &self.wanted else {
             return Some(ForList::Remove);
         };
-        let mut texts = wanted.texts.iter();
-        if let Some((path, text)) =
-            texts.find(|(path, _)| !self.there.contains(path))
-        {
-            return Some(ForList::WriteText(path.clone(), text.clone()));
+        if let Some(path) = self.missing.last() {
+            let text = wanted.texts[path].clone();
+            return Some(ForList::WriteText(path.clone(), text));
         }
-        let names = wanted.texts.iter().map(|(path, _)| path.clone());
-        Some(ForList::Write(wanted.contents.clone(), names.collect()))
+        let names = wanted.texts.keys().cloned().collect();
+        Some(ForList::Write(wanted.contents.clone(), names))
     }
 
     fn is_done(&self) -> bool {
@@ -147,16 +165,38 @@ impl List {
 
     /// `what` of `turn` was done, or was tried.
     fn has_done(&mut self, what: ForList, turn: u64, is_done: bool) {
+        // Else they were gone through since, and it was not done yet then.
+        let is_last = turn == self.turn;
         match what {
-            ForList::RemoveText(path) if !is_done => self.stay.push(path),
-            ForList::RemoveText(path) => self.there.retain(|of| *of != path),
+            ForList::RemoveText(path) => {
+                if is_last {
+                    self.of_no_use.pop();
+                }
+                match is_done {
+                    true => _ = self.there.remove(&path),
+                    false => self.has_left_one = true,
+                }
+            }
             _ if !is_done => self.has_failed = true,
-            ForList::WriteText(path, _) => self.there.push(path),
-            ForList::Write(_, named) => (self.named, self.done) = (named, turn),
-            ForList::Remove => (self.named, self.done) = (Vec::new(), turn),
+            ForList::WriteText(path, _) => {
+                self.there.insert(path);
+                if is_last {
+                    self.missing.pop();
+                }
+            }
+            ForList::Write(_, named) => self.is_on_the_disk(named, turn),
+            ForList::Remove => self.is_on_the_disk(HashSet::new(), turn),
         }
+        if !is_last {
+            self.go_through();
+        }
+    }
+
+    fn is_on_the_disk(&mut self, named: HashSet<PathBuf>, turn: u64) {
+        (self.named, self.done) = (named, turn);
         if self.is_done() {
             self.wanted = None;
+            self.go_through();
         }
     }
 }
@@ -184,16 +224,21 @@ impl Queue {
                 turn: self.turn,
                 done: self.turn,
                 wanted: None,
-                named: Vec::new(),
-                there: Vec::new(),
-                stay: Vec::new(),
+                named: HashSet::new(),
+                there: HashSet::new(),
+                missing: Vec::new(),
+                of_no_use: Vec::new(),
+                has_left_one: false,
                 has_failed: false,
+                #[cfg(test)]
+                went_through: 0,
             });
             self.lists.len() - 1
         });
         self.turn += 1;
         let list = &mut self.lists[at];
         (list.turn, list.wanted, list.has_failed) = (self.turn, wanted, false);
+        list.go_through();
     }
 
     fn try_all_again(&mut self) {
@@ -202,7 +247,9 @@ impl Queue {
         }
         for list in &mut self.lists {
             list.has_failed = false;
-            list.stay.clear();
+            if list.has_left_one {
+                list.go_through();
+            }
         }
     }
 
@@ -349,6 +396,7 @@ impl StoredFiles {
         texts: Vec<(PathBuf, Rope)>,
     ) {
         let contents = Arc::new(Json(contents));
+        let texts = texts.into_iter().collect();
         self.want_list(path, Some(ListOfTexts { contents, texts }));
     }
 
@@ -1127,5 +1175,26 @@ mod tests {
         drop(writing);
         files.write_all().unwrap();
         assert_eq!(names(folder.path()), ["2", "list"]);
+    }
+
+    /// A rename by a language server leaves as many files unsaved.
+    #[test]
+    fn a_long_list_is_not_gone_through_for_each_of_its_texts() {
+        let folder = tempfile::tempdir().unwrap();
+        let in_it = |name: &str| folder.path().join(name);
+        let files = StoredFiles::new();
+        let put = |from: usize| {
+            let names = (from..from + 200).map(|n| n.to_string());
+            let texts = names.map(|name| (in_it(&name), "typed".into()));
+            files.put_list(in_it("list"), 1, texts.collect());
+        };
+        for (from, count) in [(0, 200), (100, 200)] {
+            put(from);
+            files.write_all().unwrap();
+            assert_eq!(names(folder.path()).len(), count + 1);
+        }
+        let queue = files.files.waiting.lock();
+        // As each is wanted, and as each is there.
+        assert_eq!(queue.lists[0].went_through, 4);
     }
 }
