@@ -133,8 +133,27 @@ pub fn keep_back_clicks(
 
 #[cfg(test)]
 mod tests {
-    use super::offset_state;
-    use floem::{kurbo::Vec2, ui_events::pointer::PointerState};
+    use super::{DoneClick, offset_state};
+    use floem::{
+        View,
+        headless::{HeadlessHarness, TestRoot},
+        kurbo::Vec2,
+        ui_events::pointer::PointerState,
+        views::Empty,
+    };
+
+    #[test]
+    fn a_double_click_after_a_done_click_counts_again() {
+        let root = TestRoot::new();
+        let view = Empty::new();
+        let id = view.id();
+        let _harness = HeadlessHarness::new(root, view);
+        let done = DoneClick::default();
+        done.is_done(id);
+        assert!(done.has_also(id, 2), "its own second press");
+        assert!(!done.has_also(id, 1));
+        assert!(!done.has_also(id, 2), "the second press of another");
+    }
 
     /// A pointer state at physical `(x, y)`.
     fn state_at(x: f64, y: f64, scale_factor: f64) -> PointerState {

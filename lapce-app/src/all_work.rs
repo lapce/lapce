@@ -250,16 +250,20 @@ impl AllWorkData {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use floem::reactive::{Effect, Scope, SignalGet};
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::{Effect, Scope, SignalGet, SignalUpdate},
+        views::Empty,
+    };
     use lapce_rpc::{
-        proxy::ProxyRpcHandler,
+        proxy::{ProxyNotification, ProxyRpc, ProxyRpcHandler},
         source_control::{
             AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn,
             WorkId, WorkName,
         },
     };
 
-    use super::AllWorkData;
+    use super::{AllWorkData, Sight};
 
     fn work(n: i64) -> ListedWork {
         let name = format!("refs/heads/b{n}");
@@ -286,6 +290,31 @@ mod tests {
             repository: "/repo/.git".into(),
             list,
         })
+    }
+
+    #[test]
+    fn the_proxy_looks_seldom_only_while_the_window_is_behind_another_app() {
+        let _harness = HeadlessHarness::new(TestRoot::new(), Empty::new());
+        let cx = Scope::new();
+        let proxy = ProxyRpcHandler::new();
+        let data = AllWorkData::new(cx, proxy.clone());
+        let sight = cx.create_rw_signal(Sight::Front);
+        let told = || {
+            let sent = proxy.rx().try_iter().filter_map(|sent| match sent {
+                ProxyRpc::Notification(ProxyNotification::LookSeldom {
+                    is_seldom,
+                }) => Some(is_seldom),
+                _ => None,
+            });
+            sent.collect::<Vec<_>>()
+        };
+        data.ask_while(cx, move || sight.get(), Vec::new);
+        assert!(told().is_empty());
+        sight.set(Sight::Behind);
+        assert_eq!(told(), [true]);
+        sight.set(Sight::Front);
+        assert_eq!(told(), [false]);
+        cx.dispose();
     }
 
     #[test]
