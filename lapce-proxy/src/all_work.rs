@@ -47,6 +47,9 @@ const PAUSE_BY_LOOK: u32 = 10;
 /// How long lines that were counted wait for others, to be told together.
 const TOGETHER: Duration = Duration::from_millis(100);
 
+/// How long the default branch is read at once, before what else is to be told and looked at.
+const READS_FOR: Duration = Duration::from_millis(250);
+
 /// How long the looks fail before it is told: git can be at work, and the next one finds all.
 const FAILS_FOR: Duration = Duration::from_secs(3);
 
@@ -127,6 +130,7 @@ fn run(
 ) {
     let mut is_asked = false;
     let mut is_left = false;
+    let mut is_reading = false;
     let mut rest = PAUSE;
     let mut next_look = Instant::now();
     let mut told_at = Instant::now();
@@ -186,9 +190,11 @@ fn run(
             told_at = Instant::now();
         }
         let begun = Instant::now();
-        let has_looked = if is_left {
-            let done = looker.go_on();
+        let has_looked = if is_left && !(is_reading && begun >= next_look) {
+            let is_to_stop = || !news.is_empty() || begun.elapsed() >= READS_FOR;
+            let done = looker.go_on(&is_to_stop);
             is_left = done != Done::All;
+            is_reading = done == Done::Reading;
             done == Done::Worktree
         } else if begun >= next_look {
             if let Err(err) = looker.look_at_branches() {
@@ -196,6 +202,7 @@ fn run(
             }
             looker.look_at_next();
             is_left = true;
+            is_reading = false;
             true
         } else {
             false
@@ -215,6 +222,8 @@ fn run(
 enum Done {
     Worktree,
     Some,
+    /// It stopped, and goes on from there the next time.
+    Reading,
     /// Nothing is left.
     All,
 }
@@ -1546,7 +1555,7 @@ impl Looker {
     }
 
     /// Does the next thing that is still to be found out.
-    fn go_on(&mut self) -> Done {
+    fn go_on(&mut self, is_to_stop: &dyn Fn() -> bool) -> Done {
         // One that is opened anew has read nothing of git's packs yet.
         let known = self.files.take();
         let Some(files) =
@@ -1554,12 +1563,16 @@ impl Looker {
         else {
             return Done::All;
         };
-        let done = self.find_next(&files);
+        let done = self.find_next(&files, is_to_stop);
         self.files = (done != Done::All).then_some(files);
         done
     }
 
-    fn find_next(&mut self, files: &WorkspaceRepository) -> Done {
+    fn find_next(
+        &mut self,
+        files: &WorkspaceRepository,
+        is_to_stop: &dyn Fn() -> bool,
+    ) -> Done {
         let due = self.rows.iter().position(|row| {
             let Some(folder) = &row.worktree else {
                 return false;
@@ -1609,8 +1622,10 @@ impl Looker {
         if let Some(row) = self.rows.iter().find(is_new)
             && let (Merged::ByContentOf(tip), Some(head)) = (row.merged, row.head)
         {
-            self.find_in_default(&files.repo, head, tip, &|| false);
-            return Done::Some;
+            return match self.find_in_default(&files.repo, head, tip, is_to_stop) {
+                true => Done::Some,
+                false => Done::Reading,
+            };
         }
         if self.is_to_arrange {
             self.arrange_again(&files.repo);
@@ -2085,7 +2100,7 @@ mod tests {
         path::{Path, PathBuf},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         thread,
         time::{Duration, Instant},
@@ -2115,7 +2130,7 @@ mod tests {
         fn see_all(&mut self) {
             self.has_news = true;
             self.look_at_branches().unwrap();
-            while self.go_on() != Done::All {}
+            while self.go_on(&|| false) != Done::All {}
         }
     }
 
@@ -3767,6 +3782,68 @@ mod tests {
     }
 
     #[test]
+    fn the_list_goes_on_while_the_default_branch_is_read() {
+        let mut repo = Repo::new();
+        repo.git("worktree add -q ../work -b work main");
+        let folder = repo.root.with_file_name("work");
+        repo.git("checkout -q -b picked");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        repo.git(&format!("cherry-pick {picked}"));
+        for n in 0..98 {
+            repo.git(&format!("commit -q --allow-empty -m c{n}"));
+        }
+        repo.git("checkout -q -b own");
+        repo.add("own", 1);
+        repo.git("checkout -q main");
+        // With the first one and the picked one twice.
+        let to_read = 100 + 2;
+
+        let core_rpc = CoreRpcHandler::new();
+        let mut looker = Looker::new(&repo.root);
+        let read = Arc::new(AtomicUsize::new(0));
+        let count = read.clone();
+        looker.reads = Some(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(50));
+        }));
+        let (sender, news) = unbounded();
+        let tells = core_rpc.clone();
+        thread::spawn(move || run(looker, news, &LastBases::default(), &tells));
+        sender.send(News::Want(Some(Vec::new()))).unwrap();
+        let wait = |what: &str, name: &str, is_it: &dyn Fn(&ListedWork) -> bool| {
+            wait_for(&core_rpc, what, |heard| {
+                changes(heard, name).is_some_and(|work| is_it(&work))
+            });
+            read.load(Ordering::SeqCst)
+        };
+        let has_lines = |work: &ListedWork| work.lines.is_some();
+        let at = wait("the lines", "own", &has_lines);
+        assert!(at < to_read, "only after all was read");
+        repo.git("checkout -q own");
+        repo.add("more", 1);
+        sender.send(News::Git).unwrap();
+        let is_more = |work: &ListedWork| work.title.as_deref() == Some("more");
+        let at = wait("the commit", "own", &is_more);
+        assert!(at < to_read, "only after all was read");
+        // Of a file in another worktree there is no news but by a look.
+        fs::write(folder.join("new"), "1\n").unwrap();
+        let at = wait("the file", "work", &has_lines);
+        assert!(at < to_read, "only after all was read");
+        wait("that it is merged", "picked", &|work| work.is_merged);
+        // The commit that was made meanwhile is one more.
+        while read.load(Ordering::SeqCst) < to_read + 1 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            read.load(Ordering::SeqCst),
+            to_read + 1,
+            "none is read twice"
+        );
+    }
+
+    #[test]
     fn a_folder_without_a_repository_is_told_as_that() {
         let repo = Repo::with_stack();
         let core_rpc = CoreRpcHandler::new();
@@ -4106,17 +4183,17 @@ mod tests {
         let names = looker.list().len();
         println!("{names} names: {:?}", begun.elapsed());
         let begun = Instant::now();
-        while looker.go_on() == Done::Worktree {}
+        while looker.go_on(&|| false) == Done::Worktree {}
         println!("15 worktrees: {:?}", begun.elapsed());
         while looker.counted < 30 {
-            looker.go_on();
+            looker.go_on(&|| false);
         }
         println!("the lines of 30: {:?}", begun.elapsed());
         while looker.is_in_by_content.is_empty() {
-            looker.go_on();
+            looker.go_on(&|| false);
         }
         println!("the lines of all: {:?}", begun.elapsed());
-        while looker.go_on() != Done::All {}
+        while looker.go_on(&|| false) != Done::All {}
         println!("what is merged: {:?}", begun.elapsed());
         let begun = Instant::now();
         looker.see_all();
