@@ -1421,6 +1421,8 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_terminal_that_gets_none_is_dim_and_last_and_passed_over", crate::send_comments::a_terminal_that_gets_none_is_dim_and_last_and_passed_over),
     #[cfg(unix)]
+    Test::headless_only("the_button_and_its_menu_tell_where_the_comments_go", crate::send_comments::the_button_and_its_menu_tell_where_the_comments_go),
+    #[cfg(unix)]
     Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
     #[cfg(unix)]
     Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),

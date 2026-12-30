@@ -72,7 +72,7 @@ fn in_a_line(comment: &str) -> String {
             || is_separator(letter)
     };
     let lines = comment.trim().split(is_break);
-    let lines = lines.filter(|line| line.chars().any(|it| is_seen(it)));
+    let lines = lines.filter(|line| line.chars().any(is_seen));
     lines.collect::<Vec<_>>().join(" / ")
 }
 
@@ -107,7 +107,7 @@ mod tests {
     fn lines(path: &str, first: usize, quote: &[&str]) -> LinesToCopy {
         LinesToCopy {
             path: path.into(),
-            lines: vec![first..first + quote.len()],
+            lines: std::iter::once(first..first + quote.len()).collect(),
             sign: None,
             written_on: quote.len(),
             quote: quote.iter().map(|line| line.to_string()).collect(),
@@ -160,6 +160,25 @@ mod tests {
              lapce-app/src/window_tab.rs:3172-3175 “let path = doc.path();” ... Share \
              it. End of 2 comments, the last is 2)."
         );
+    }
+
+    /// Shells get this one in the tests of the terminal, and must carry nothing of it out.
+    #[test]
+    fn a_text_full_of_commands_is_as_shells_are_tried_with() {
+        let code = ["`touch ran`;touch ran", "touch ran"];
+        let one = comment(
+            1,
+            ";touch ran\ntouch ran&touch ran||touch ran",
+            None,
+            Some(lines("src/$(touch ran).rs", 11, &code)),
+        );
+        let heading =
+            heading(";touch${IFS}ran;`touch${IFS}ran`", "master", "3e7ae41");
+        let tried = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../lapce-proxy/src/terminal/testdata/comments.txt"
+        ));
+        assert_eq!(text_to_send(&heading, &[one]), tried);
     }
 
     /// In vi's command mode of a shell that does not know the marks of a paste "R" begins to type.

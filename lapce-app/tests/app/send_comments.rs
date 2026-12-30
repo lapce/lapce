@@ -8,6 +8,7 @@ use std::{
     rc::Rc,
 };
 
+use alacritty_terminal::grid::Scroll;
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
     app::AppCommand,
@@ -24,10 +25,11 @@ use lapce_rpc::terminal::TermId;
 
 use crate::{
     comment_box::{in_review, is_open, press, put},
-    comment_list::{caret, wait_for_numbers, write},
+    comment_list::{caret, menu, wait_for_numbers, write},
     driver::{Lapce, has_node, nodes},
     edit_menu::{clipboard, set_clipboard},
     review_files::{files, go_to, wait_for_kind},
+    tests::{move_pointer, pass_time},
 };
 
 /// The argument that has this program be an agent.
@@ -102,8 +104,19 @@ fn type_into(lapce: &Lapce, tab: usize, id: TermId, text: &str) {
 
 /// Starts an agent in the terminal `id` of a window tab, and gives the file of what it gets.
 fn start_agent(lapce: &mut Lapce, tab: usize, id: TermId, name: &str) -> PathBuf {
+    start(lapce, tab, id, "agent", name)
+}
+
+/// As [`start_agent`], for a program of the name `program`.
+fn start(
+    lapce: &mut Lapce,
+    tab: usize,
+    id: TermId,
+    program: &str,
+    name: &str,
+) -> PathBuf {
     let folder = lapce.fixture.profile().to_path_buf();
-    let agent = folder.join("agent");
+    let agent = folder.join(program);
     if !agent.exists() {
         std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &agent)
             .unwrap();
@@ -337,6 +350,86 @@ pub fn a_shell_gets_none_of_the_comments() {
     let why = Why::NotSent(NotSent::NoPastes("agent".to_string()));
     lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
     assert_eq!(got(&out), "");
+    press(&mut lapce, "Escape");
+    type_into(&lapce, 0, id, "\x04");
+
+    // Nobody can tell what is in front inside this one.
+    let out = start(&mut lapce, 0, id, "tmux", "inside");
+    shift_p(&mut lapce);
+    let why = Why::NotSent(NotSent::LeadsElsewhere("tmux".to_string()));
+    lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
+    assert_eq!(got(&out), "");
+}
+
+/// The tip of the button with this name.
+#[track_caller]
+fn assert_tip(lapce: &mut Lapce, button: &str, tip: &str) {
+    lapce.settle();
+    let (x, y, w, h) = lapce.node_bounds(&format!("Button \"{button}\""));
+    move_pointer(lapce, 1.0, 1.0);
+    pass_time(lapce, 1000);
+    move_pointer(lapce, x + w / 2.0, y + h / 2.0);
+    pass_time(lapce, 1000);
+    let tip = format!("Label value={tip:?}");
+    lapce.wait_for(&tip, |o| has_node(o, &tip));
+    move_pointer(lapce, 1.0, 1.0);
+    pass_time(lapce, 1000);
+}
+
+/// It is scrolled up in a tab behind another too, and comes to the front at its input.
+pub fn the_button_and_its_menu_tell_where_the_comments_go() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    for n in 0..60 {
+        type_into(&lapce, 0, id, &format!("echo {n}\r"));
+    }
+    let out = start_agent(&mut lapce, 0, id, "got");
+    assert_eq!(
+        menu(&mut lapce),
+        ["Send 1 Comment", "Send To...", "Copy 1 Comment"]
+    );
+    assert_tip(&mut lapce, "Send", "To a terminal of your choice");
+    let offset = |lapce: &Lapce| {
+        in_tab(lapce, 0, move |tab| {
+            let raw = tab.terminal.get_terminal(&id).unwrap().raw;
+            let raw = raw.get_untracked();
+            let raw = raw.read();
+            raw.term.grid().display_offset()
+        })
+    };
+    in_tab(&lapce, 0, move |tab| {
+        let raw = tab.terminal.get_terminal(&id).unwrap().raw;
+        let raw = raw.get_untracked();
+        raw.write().term.scroll_display(Scroll::Top);
+        tab.terminal.new_tab(None);
+    });
+    lapce.settle();
+    assert!(offset(&lapce) > 0);
+    lapce.focus_editor();
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", move |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+            && in_tab(lapce, 0, |tab| {
+                let group = tab.terminal.active_tab(false).unwrap();
+                group.active_terminal(false).unwrap().term_id
+            }) == id
+    });
+    assert_eq!(offset(&lapce), 0);
+    assert_tip(&mut lapce, "Send Again", "To agent on main");
+    assert_eq!(menu(&mut lapce), ["Send Again", "Send To...", "Copy Again"]);
+    write(&mut lapce, Side::Right, 22, "And this?");
+    wait_for_numbers(&mut lapce);
+    let all = [
+        "Send 1 New",
+        "Send All 2",
+        "Send To...",
+        "Copy 1 New",
+        "Copy All 2",
+    ];
+    assert_eq!(menu(&mut lapce), all);
 }
 
 pub fn a_terminal_that_gets_none_is_dim_and_last_and_passed_over() {

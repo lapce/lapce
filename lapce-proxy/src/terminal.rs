@@ -1049,6 +1049,8 @@ mod tests {
         // With no R before them, these two run the last line of the history.
         const TEXT_IN_VI: &str =
             "R kvZZ k0xPP0r#1# \u{5168};`touch ran` \u{445};touch ran&touch ran";
+        // As Lapce sends the comments of a review, with commands in all that is not its own.
+        const COMMENTS: &str = include_str!("terminal/testdata/comments.txt");
         let rounds = std::env::var("LAPCE_TEST_ROUNDS");
         let rounds: usize = rounds.map_or(1, |rounds| rounds.parse().unwrap());
         let ends = Arc::new(AtomicBool::new(false));
@@ -1065,16 +1067,22 @@ mod tests {
                 })
             })
             .collect();
-        let modes = [("set -o emacs", TEXT), ("set -o vi", TEXT_IN_VI)];
+        let step = if rounds > 1 { 1 } else { 17 };
+        let modes = [
+            ("set -o emacs", TEXT, 1),
+            ("set -o vi", TEXT_IN_VI, 1),
+            ("set -o emacs", COMMENTS, step),
+            ("set -o vi", COMMENTS, step),
+        ];
         const AT_A_TIME: usize = 4;
         let tried: Vec<_> = shells()
             .into_iter()
             .flat_map(|(path, shell)| modes.map(|mode| (path.clone(), shell, mode)))
             .flat_map(|it| (0..AT_A_TIME).map(move |first| (it.clone(), first)))
-            .map(|((path, shell, (mode, text)), first)| {
+            .map(|((path, shell, (mode, text, step)), first)| {
                 thread::spawn(move || {
                     let whole = text.len() + "\x1b[200~\x1b[201~".len();
-                    let all = (0..rounds).flat_map(|_| 0..=whole);
+                    let all = (0..rounds).flat_map(|_| (0..=whole).step_by(step));
                     for reads in all.skip(first).step_by(AT_A_TIME) {
                         // Ctrl-C does not always clear the prompt of a bash, so each has its own.
                         let live = Live::start(&path);

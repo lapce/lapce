@@ -150,6 +150,7 @@ common	s	next_diff_view	Some("review_focus || review_on && diff_focus")	0
 common	c	comment	Some("review_on || review_focus")	0
 common	Shift+c	next_comment	Some("review_on || review_focus")	0
 common	Shift+y	copy_comments	Some("review_on || review_focus")	0
+common	Shift+p	send_comments	Some("review_on || review_focus")	0
 common	u	undo_review	Some("review_focus || review_on")	0
 common	r	mark_change	Some("review_on || review_focus")	0
 common	Shift+r	mark_function	Some("review_on || review_focus")	0
