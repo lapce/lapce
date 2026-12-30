@@ -25,7 +25,7 @@ use crate::{
     },
     driver::{Fixture, Lapce, bounds, has_node, nodes},
     review_panel::{rows, start},
-    tests::{git_in, read_first_tab, with_first_tab},
+    tests::{git_in, has_warning, read_first_tab, with_first_tab},
 };
 
 const SOON: Duration = Duration::from_secs(20);
@@ -121,7 +121,9 @@ pub fn key(
 
 fn ask(lapce: &mut Lapce) -> String {
     lapce.press_key("Enter", &[]);
-    lapce.wait_for("the question", |o| has_node(o, ASKED))
+    let o = lapce.wait_for("the question", |o| has_node(o, ASKED));
+    assert!(!has_warning(&o), "nothing is lost: {o}");
+    o
 }
 
 /// Says yes, and waits till git is at its first file.

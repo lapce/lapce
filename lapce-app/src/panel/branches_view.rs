@@ -2,6 +2,7 @@
 
 use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
+use chrono::{DateTime, Local};
 use floem::{
     IntoView, ParentView, View,
     accesskit::Role,
@@ -27,11 +28,12 @@ use super::{
     github_note::{self, GithubNote},
     kind::PanelKind,
     review_view::{
-        Counts, GAP, Kind, ListKey, Message, PADDING, RowParts, Said, counts_width,
-        list_key, text_width,
+        Counts, GAP, Kind, ListKey, Message, MessageButton, PADDING, RowParts, Said,
+        counts_width, list_key, text_width,
     },
 };
 use crate::{
+    alert::wrapped,
     all_work::{AllWorkData, More, PullRequestOfRow, RowId, WorkRow},
     app::tooltip_label,
     command::InternalCommand,
@@ -532,6 +534,7 @@ impl IntoView for WorkList {
             has_keys.get()
                 && at.with(|at| at.as_ref().is_some_and(|(_, at)| at == item))
         };
+        let height_of_why = RwSignal::new(0.0);
         let row = {
             let it = self.clone();
             move |item: Item| match &item {
@@ -559,11 +562,12 @@ impl IntoView for WorkList {
                 }
                 Item::More(after) => {
                     let (it, of_press) = (it.clone(), item.clone());
-                    MoreRow::new(*after, it.tab.all_work.clone(), config)
+                    let all_work = it.tab.all_work.clone();
+                    MoreRow::new(*after, all_work, height_of_why, config)
                         .has_keys(move || is_at(&item))
                         .on_press(move || it.wanted.set(Some(of_press.clone())))
                         .into_view()
-                        .style(move |s| s.height(line_height.get() as f32))
+                        .style(move |s| s.min_height(line_height.get() as f32))
                 }
                 Item::Work(id) => {
                     let id = id.clone();
@@ -618,7 +622,8 @@ impl IntoView for WorkList {
         let list = VirtualStack::full(move || Items(items.get()), Item::clone, row)
             .item_size_fn(move |item| match item {
                 Item::Work(_) => row_height(&config.get()),
-                Item::Others | Item::More(_) | Item::Done => line_height.get(),
+                Item::More(_) => line_height.get().max(height_of_why.get()),
+                Item::Others | Item::Done => line_height.get(),
             })
             .scroll_to_item(shown)
             .style(|s| s.flex_col().width_full());
@@ -763,16 +768,24 @@ struct MoreRow {
     /// How many are known before it.
     after: usize,
     all_work: AllWorkData,
+    /// Of what says why, and of nothing where it asks.
+    height: RwSignal<f64>,
     has_keys: Box<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
     config: Config,
 }
 
 impl MoreRow {
-    fn new(after: usize, all_work: AllWorkData, config: Config) -> Self {
+    fn new(
+        after: usize,
+        all_work: AllWorkData,
+        height: RwSignal<f64>,
+        config: Config,
+    ) -> Self {
         Self {
             after,
             all_work,
+            height,
             has_keys: Box::new(|| false),
             on_press: Box::new(|| {}),
             config,
@@ -799,6 +812,7 @@ impl IntoView for MoreRow {
         let Self {
             after,
             all_work,
+            height,
             has_keys,
             on_press,
             config,
@@ -814,37 +828,69 @@ impl IntoView for MoreRow {
                 asks.ask_for_others();
             }
         });
-        let words = Memo::new(move |_| {
+        let why = Memo::new(move |_| {
             others.with(|others| match &others.more {
-                Some(More::Failed(err)) => {
-                    format!("{} Try again.", github_note::why(err))
-                }
-                _ => "Asking GitHub...".to_string(),
+                Some(More::Failed(err)) => Some(github_note::why(err)),
+                _ => None,
             })
         });
-        let label = Label::new(move || words.get())
-            .style(|s| s.width_full().text_ellipsis());
-        Stack::horizontal()
-            .children((
-                bar_of_keys(has_keys, config),
-                tooltip_label(config, label, move || words.get_untracked())
-                    .style(|s| s.flex_grow(1.0f32).flex_basis(0.0).min_width(0.0)),
-            ))
-            .on_event_stop(listener::Click, move |_, _| {
-                on_press();
-                all_work.try_for_others();
+        let has_failed = move || why.with(Option::is_some);
+        let words =
+            move || why.get().unwrap_or_else(|| "Asking GitHub...".to_string());
+        let press = Rc::new(move || {
+            on_press();
+            all_work.try_for_others();
+        });
+        let of_button = press.clone();
+        // Not for Tab: the list has the keys, and Enter in it does the same.
+        let button = MessageButton::new(
+            || "Try Again".to_string(),
+            move || of_button(),
+            config,
+        )
+        .into_view()
+        .style(move |s| s.focus_none().apply_if(!has_failed(), |s| s.hide()));
+        let text = Label::new(words).style(move |s| match has_failed() {
+            true => wrapped(s).line_height(1.4).max_width_full(),
+            false => s.max_width_full().text_ellipsis(),
+        });
+        let content = Stack::vertical()
+            .children((text, button))
+            .on_event_cont(listener::LayoutChanged, move |_, event| {
+                let now = match why.with_untracked(Option::is_some) {
+                    true => event.new_box.height(),
+                    false => 0.0,
+                };
+                if height.get_untracked() != now {
+                    height.set(now);
+                }
             })
+            .style(move |s| {
+                s.width_full()
+                    .min_width(0.0)
+                    .items_start()
+                    .apply_if(has_failed(), |s| {
+                        s.padding_top(2.0).padding_bottom(6.0)
+                    })
+            });
+        Stack::horizontal()
+            .children((bar_of_keys(has_keys, config), content))
+            .on_event_stop(listener::Click, move |_, _| press())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
-                node.set_label(words.get());
+                node.set_label(words());
             })
             .style(move |s| {
                 let config = config.get();
                 let icon = config.ui.icon_size() as f64;
+                let color = match has_failed() {
+                    true => LapceColor::PANEL_FOREGROUND,
+                    false => LapceColor::PANEL_FOREGROUND_DIM,
+                };
                 row_style(s, &config, false)
                     .items_center()
                     .padding_left(EDGE + icon + AFTER_ICON)
-                    .color(config.color(LapceColor::PANEL_FOREGROUND_DIM))
+                    .color(config.color(color))
             })
     }
 }
@@ -1074,6 +1120,7 @@ impl Words {
             no_title: match () {
                 () if is_new => "no commit yet",
                 () if !work.has_commits && work.has_changes => UNCOMMITTED,
+                () if work.has_commits && work.title.is_none() => "only merges",
                 () => "",
             },
             by: None,
@@ -1311,17 +1358,30 @@ impl Fits {
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
+const MONTH: i64 = 30 * DAY;
+const YEAR: i64 = 365 * DAY;
 
 /// How long ago, as it is shown and as it is said.
 fn ago(seconds: i64) -> (String, String) {
     let (count, letter, word) = match seconds {
         ..MINUTE => return ("now".to_string(), "now".to_string()),
-        MINUTE..HOUR => (seconds / MINUTE, 'm', "minute"),
-        HOUR..DAY => (seconds / HOUR, 'h', "hour"),
-        _ => (seconds / DAY, 'd', "day"),
+        MINUTE..HOUR => (seconds / MINUTE, "m", "minute"),
+        HOUR..DAY => (seconds / HOUR, "h", "hour"),
+        DAY..MONTH => (seconds / DAY, "d", "day"),
+        MONTH..YEAR => (seconds / MONTH, "mo", "month"),
+        _ => (seconds / YEAR, "y", "year"),
     };
     let s = if count == 1 { "" } else { "s" };
     (format!("{count}{letter}"), format!("{count} {word}{s} ago"))
+}
+
+/// "30 Dec 2026, 14:02", of a time in seconds since 1970.
+fn date(seconds: i64) -> String {
+    let time = DateTime::from_timestamp(seconds, 0);
+    let time = time.map(|time| time.with_timezone(&Local));
+    time.map_or(String::new(), |time| {
+        time.format("%-d %b %Y, %H:%M").to_string()
+    })
 }
 
 /// One piece of work in two lines.
@@ -1417,9 +1477,9 @@ impl IntoView for WorkRowView {
             words.shows_merged &= !is_under_done();
             words
         });
+        let changed = Memo::new(move |_| of_time.try_with(|row| row?.changed()));
         let time = Memo::new(move |_| {
-            let changed = of_time.try_with(|row| row?.changed());
-            ago(changed.map_or(0, |changed| now.get() - changed))
+            ago(changed.get().map_or(0, |changed| now.get() - changed))
         });
         let fits = Memo::new(move |_| {
             let config = config.get();
@@ -1438,6 +1498,8 @@ impl IntoView for WorkRowView {
             move || words.with_untracked(|words| words.first().whole()),
             config,
         );
+        let shown_time = Label::new(move || time.with(|(shown, _)| shown.clone()))
+            .style(|s| s.selectable(false));
         let first_line = Stack::horizontal()
             .children((
                 ChecksSign::new(
@@ -1446,14 +1508,15 @@ impl IntoView for WorkRowView {
                 ),
                 PrNumber::new(words, config),
                 first,
-                Label::new(move || time.with(|(shown, _)| shown.clone())).style(
-                    move |s| {
-                        dim(s)
-                            .margin_left(GAP)
-                            .flex_shrink(0.0f32)
-                            .apply_if(!fits.with(|fits| fits.lines), |s| s.hide())
-                    },
-                ),
+                tooltip_label(config, shown_time, move || {
+                    changed.get_untracked().map(date).unwrap_or_default()
+                })
+                .style(move |s| {
+                    dim(s)
+                        .margin_left(GAP)
+                        .flex_shrink(0.0f32)
+                        .apply_if(!fits.with(|fits| fits.lines), |s| s.hide())
+                }),
             ))
             .style(move |s| {
                 s.width_full()
@@ -1708,6 +1771,7 @@ impl IntoView for PrNumber {
 
 #[cfg(test)]
 mod tests {
+    use chrono::{Local, TimeZone};
     use lapce_rpc::{
         github::{Checks, PullRequest, PullRequestState},
         source_control::{
@@ -1718,7 +1782,7 @@ mod tests {
 
     use super::{
         Fits, Item, Line, Order, Place, PrWords, Shown, Words, ago, at, by_others,
-        in_place_of_list,
+        date, in_place_of_list,
     };
     use crate::{
         all_work::{PullRequestOfRow, RowId, WorkRow},
@@ -1965,8 +2029,9 @@ mod tests {
             git.is_default = true;
         });
         assert_eq!(of_empty, ["b", "", lines]);
-        // Merges alone, or a commit without words.
-        assert_eq!(of(|_, git| git.title = None), ["b", "", lines]);
+        let merges = ["b", "only merges", &format!("only merges, {lines}")];
+        assert_eq!(of(|_, git| git.title = None), merges);
+        // A commit without words.
         assert_eq!(of(|_, git| git.title = Some(" ".into())), ["b", "", lines]);
         let of_all = of(|_, git| {
             git.name = WorkName::Commit("12".into());
@@ -2232,6 +2297,12 @@ mod tests {
     }
 
     #[test]
+    fn the_date_has_the_year() {
+        let time = Local.with_ymd_and_hms(2024, 3, 9, 14, 2, 0).unwrap();
+        assert_eq!(date(time.timestamp()), "9 Mar 2024, 14:02");
+    }
+
+    #[test]
     fn the_time_is_in_the_largest_unit_that_has_one() {
         let hour = 3600;
         for (seconds, shown, said) in [
@@ -2243,6 +2314,12 @@ mod tests {
             (hour, "1h", "1 hour ago"),
             (24 * hour - 1, "23h", "23 hours ago"),
             (48 * hour, "2d", "2 days ago"),
+            (30 * 24 * hour - 1, "29d", "29 days ago"),
+            (30 * 24 * hour, "1mo", "1 month ago"),
+            (90 * 24 * hour, "3mo", "3 months ago"),
+            (365 * 24 * hour - 1, "12mo", "12 months ago"),
+            (365 * 24 * hour, "1y", "1 year ago"),
+            (800 * 24 * hour, "2y", "2 years ago"),
         ] {
             let ago = ago(seconds);
             assert_eq!((ago.0.as_str(), ago.1.as_str()), (shown, said));

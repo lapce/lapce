@@ -189,6 +189,7 @@ impl AppData {
             format!("Do you want to save the changes you made to {what}?"),
             message,
             buttons,
+            true,
         );
         front.alert_data.enter_answers.set(enter_saves);
         front.alert_data.is_leaving.set(true);
