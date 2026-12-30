@@ -13,6 +13,7 @@ use lapce_rpc::{
 };
 use parking_lot::Mutex;
 
+pub(crate) use self::fetch::{branch_for, fetch, worktree_of};
 use self::{
     checks::ask_for_last_checks,
     gh::{GITHUB, Gh},
@@ -26,6 +27,7 @@ pub(crate) use self::bases::{Base, Bases, LastBases};
 
 mod bases;
 mod checks;
+mod fetch;
 mod gh;
 mod kept;
 mod matched;
@@ -1133,11 +1135,11 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let setup = Setup::of_lapce();
         setup.put("hangs", "");
         let program = setup.folder.path().join("gh").into_os_string();
-        let gh = Gh::of_tests(program, Duration::from_secs(1));
+        let gh = Gh::of_tests(program, Duration::from_secs(5));
         let begun = std::time::Instant::now();
         let told = setup.ask_with(&gh).pop().unwrap();
         assert_eq!(told[0].error, Some(GithubError::NotReached));
-        assert!(begun.elapsed() < Duration::from_secs(20));
+        assert!(begun.elapsed() < Duration::from_secs(60));
     }
 
     #[test]

@@ -139,7 +139,7 @@ struct Told {
     github: Vec<FromGithub>,
     /// Those of the branches that are here.
     of_branches: Vec<OfBranch>,
-    makes_worktree: HashSet<WorkId>,
+    makes_worktree: HashSet<RowId>,
     /// What came of all that are open.
     open: Vec<OpenOnes>,
     is_asking: bool,
@@ -224,6 +224,7 @@ impl Told {
             .work
             .iter()
             .map(|work| {
+                let id = RowId::Work(work.id.clone());
                 let of_it = match &work.name {
                     WorkName::Branch(name) => of_branches.get(name),
                     WorkName::Commit(_) => None,
@@ -232,10 +233,10 @@ impl Told {
                     of_it.and_then(|(id, not_pushed)| of_row(id, *not_pushed));
                 has_a_branch.extend(of_it.map(|(id, _)| id));
                 WorkRow {
-                    id: RowId::Work(work.id.clone()),
                     git: Some(work.clone()),
                     pull_request,
-                    makes_worktree: self.makes_worktree.contains(&work.id),
+                    makes_worktree: self.makes_worktree.contains(&id),
+                    id,
                     is_others: false,
                 }
             })
@@ -245,12 +246,15 @@ impl Told {
             let (from, of) = all.get(id)?;
             let pr = alone(from, of, id);
             let is_wanted = pr.is_own || pr.of.asks_review || pr.of.is_reviewed;
-            (is_wanted && pr.of.state == PullRequestState::Open).then(|| WorkRow {
-                id: RowId::PullRequest(id.clone()),
-                git: None,
-                pull_request: Some(pr),
-                makes_worktree: false,
-                is_others: false,
+            (is_wanted && pr.of.state == PullRequestState::Open).then(|| {
+                let id = RowId::PullRequest(id.clone());
+                WorkRow {
+                    git: None,
+                    pull_request: Some(pr),
+                    makes_worktree: self.makes_worktree.contains(&id),
+                    is_others: false,
+                    id,
+                }
             })
         }));
         let listed: HashSet<PullRequestId> = rows
@@ -282,12 +286,16 @@ impl Told {
                 };
                 // One can come twice, as they are in the order of their last change.
                 let is_new = !listed.contains(&id) && had.insert(of.number);
-                is_new.then(|| WorkRow {
-                    pull_request: Some(alone(from, of, &id)),
-                    id: RowId::PullRequest(id),
-                    git: None,
-                    makes_worktree: false,
-                    is_others: true,
+                is_new.then(|| {
+                    let pull_request = Some(alone(from, of, &id));
+                    let id = RowId::PullRequest(id);
+                    WorkRow {
+                        git: None,
+                        pull_request,
+                        makes_worktree: self.makes_worktree.contains(&id),
+                        is_others: true,
+                        id,
+                    }
                 })
             });
             let before = rows.len();
@@ -686,11 +694,11 @@ impl AllWorkData {
         }
     }
 
-    pub(crate) fn makes_worktree_of(&self, id: &WorkId) -> bool {
+    pub(crate) fn makes_worktree_of(&self, id: &RowId) -> bool {
         self.told.borrow().makes_worktree.contains(id)
     }
 
-    pub(crate) fn set_makes_worktree(&self, id: &WorkId, makes: bool) {
+    pub(crate) fn set_makes_worktree(&self, id: &RowId, makes: bool) {
         {
             let of = &mut self.told.borrow_mut().makes_worktree;
             match makes {
@@ -1098,6 +1106,8 @@ mod tests {
             short: format!("b{n}"),
             worktree: None,
             is_this_windows: false,
+            has_commits: false,
+            is_default: false,
             title: None,
             stands_on: StandsOn {
                 base: ReviewBase::Automatic,
@@ -1204,9 +1214,9 @@ mod tests {
         let cx = Scope::new();
         let data = AllWorkData::new(cx, ProxyRpcHandler::new());
         data.receive(&all(vec![work(1), work(2)]), 1);
-        let id = work(2).id;
+        let id = RowId::Work(work(2).id);
         let now = || {
-            let row = data.rows.by_key(RowId::Work(id.clone())).get_untracked();
+            let row = data.rows.by_key(id.clone()).get_untracked();
             (row.git.unwrap(), row.makes_worktree)
         };
         data.set_makes_worktree(&id, true);
