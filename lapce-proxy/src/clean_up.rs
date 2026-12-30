@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::Result;
 use git2::{Oid, Repository};
+use lapce_core::directory::Directory;
 use lapce_rpc::{
     clean_up::{CanGo, DoneWork, ItsPullRequest, Reason, WhatCanGo},
     github::PullRequestState,
@@ -17,7 +18,7 @@ use lapce_rpc::{
 };
 
 use self::programs::Programs;
-pub(crate) use self::walk::WalksWorktrees;
+pub(crate) use self::{by_app::CleansUp, walk::WalksWorktrees};
 use crate::{
     all_work::{Branch, InDefault, Looker},
     dispatch::{WorkspaceRepository, git_message},
@@ -25,6 +26,7 @@ use crate::{
     new_worktree::{Known, real},
 };
 
+mod by_app;
 mod cleaner;
 mod folder;
 mod note;
@@ -48,6 +50,11 @@ impl Machine {
             disks: folder::disks(),
         }
     }
+}
+
+pub(crate) fn is_being_cleaned_up(folder: &Path) -> bool {
+    Directory::data_local_directory()
+        .is_some_and(|data| cleaner::is_being_cleaned_up(&data, folder))
 }
 
 pub(crate) fn what_can_go(

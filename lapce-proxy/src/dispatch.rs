@@ -49,7 +49,7 @@ use parking_lot::Mutex;
 use crate::{
     all_work::TellsAllWork,
     buffer::{Buffer, Saved, get_mod_time},
-    clean_up::{self, WalksWorktrees},
+    clean_up::{self, CleansUp, WalksWorktrees},
     disk,
     github::{self, AsksGithub},
     new_worktree,
@@ -66,6 +66,7 @@ const GIT_EVENT_TOKEN: WatchToken = WatchToken(3);
 
 pub struct Dispatcher {
     walks: WalksWorktrees,
+    cleans_up: CleansUp,
     workspace: Option<PathBuf>,
     pub proxy_rpc: ProxyRpcHandler,
     core_rpc: CoreRpcHandler,
@@ -428,6 +429,7 @@ impl ProxyHandler for Dispatcher {
                 }
             }
             LookSeldom { is_seldom } => self.all_work.look_seldom(is_seldom),
+            AppHas { app } => self.cleans_up.has(app),
             WalkWorktrees { folders, within } => {
                 self.walks.want(folders, within, &self.core_rpc);
             }
@@ -668,6 +670,67 @@ impl ProxyHandler for Dispatcher {
                     let at_github = at_github.now_or_kept(workspace);
                     let can_go = clean_up::what_can_go(workspace, &of, at_github)?;
                     Ok(ProxyResponse::WhatCanGo { can_go })
+                });
+            }
+            CleanUp { of, to_go } => {
+                let cleans_up = self.cleans_up.clone();
+                let at_github = self.github.bases().clone();
+                let (core_rpc, proxy_rpc) =
+                    (self.core_rpc.clone(), self.proxy_rpc.clone());
+                let has_news = self.has_news_of_work();
+                let answer = move |line| {
+                    let line = ProxyResponse::CleanUp { line };
+                    proxy_rpc.handle_response(id, Ok(line));
+                };
+                let failed = self.proxy_rpc.clone();
+                let workspace = self.workspace.clone();
+                thread::spawn(move || {
+                    let workspace =
+                        workspace.ok_or_else(|| anyhow!("There is no folder"));
+                    let done = workspace.and_then(|workspace| {
+                        let at_github = at_github.now_or_kept(&workspace);
+                        cleans_up.delete(
+                            &workspace, at_github, &core_rpc, &of, &to_go, answer,
+                        )
+                    });
+                    has_news();
+                    if let Err(err) = done {
+                        let message = git_message(&err);
+                        let err = RpcError { code: 0, message };
+                        failed.handle_response(id, Err(err));
+                    }
+                });
+            }
+            UndoCleanUp { number } => {
+                let cleans_up = self.cleans_up.clone();
+                let core_rpc = self.core_rpc.clone();
+                let has_news = self.has_news_of_work();
+                self.answer_beside(id, move |workspace| {
+                    let line = cleans_up.undo(workspace, &core_rpc, number);
+                    has_news();
+                    Ok(ProxyResponse::CleanUp { line: line? })
+                });
+            }
+            CloseCleanUp { number } => {
+                let cleans_up = self.cleans_up.clone();
+                let core_rpc = self.core_rpc.clone();
+                self.answer_beside(id, move |workspace| {
+                    let line = cleans_up.close(workspace, &core_rpc, number)?;
+                    Ok(ProxyResponse::CleanUp { line })
+                });
+            }
+            CleanUps {} => {
+                let cleans_up = self.cleans_up.clone();
+                let core_rpc = self.core_rpc.clone();
+                self.answer_beside(id, move |workspace| {
+                    let open = cleans_up.start(workspace, &core_rpc)?;
+                    Ok(ProxyResponse::CleanUps { open })
+                });
+            }
+            IsBeingCleanedUp { folder } => {
+                self.answer_beside(id, move |_| {
+                    let is_it = clean_up::is_being_cleaned_up(&folder);
+                    Ok(ProxyResponse::IsBeingCleanedUp { is_it })
                 });
             }
             MakeWorktree { of, new } => {
@@ -1511,6 +1574,7 @@ impl Dispatcher {
             reviews: Arc::new(Reviews::new(github.bases().clone())),
             all_work: Arc::new(TellsAllWork::new(github.bases().clone())),
             walks: WalksWorktrees::default(),
+            cleans_up: CleansUp::default(),
             github,
             window_id: 1,
             tab_id: 1,
@@ -1730,6 +1794,15 @@ impl Dispatcher {
         self.file_watcher.unwatch(path, OPEN_FILE_EVENT_TOKEN);
         if let Some(folder) = self.awaited_in.remove(path) {
             self.file_watcher.unwatch(&folder, OPEN_FILE_EVENT_TOKEN);
+        }
+    }
+
+    /// What to call once branches or worktrees were made or deleted.
+    fn has_news_of_work(&self) -> impl Fn() + Send + use<> {
+        let (all_work, github) = (self.all_work.clone(), self.github.clone());
+        move || {
+            all_work.has_news();
+            github.has_news();
         }
     }
 

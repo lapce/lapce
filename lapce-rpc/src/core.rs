@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     RequestId, RpcError, RpcMessage,
-    clean_up::Walked,
+    clean_up::{CleanedUp, Walked},
     dap_types::{
         self, DapId, RunDebugConfig, Scope, StackFrame, Stopped, ThreadId, Variable,
     },
@@ -147,6 +147,10 @@ pub enum CoreNotification {
     },
     WorktreeWalked {
         walked: Walked,
+    },
+    /// How far it is with work that is deleted or made again.
+    CleanedUp {
+        line: CleanedUp,
     },
     /// What GitHub has told of the repositories that this one has remotes of, all of them each time.
     FromGithub {
