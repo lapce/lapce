@@ -780,3 +780,27 @@ impl MarkedLines {
         self.judged.get()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AllReviewed, Reviewed};
+
+    #[test]
+    fn a_list_is_reviewed_once_all_of_its_files_are() {
+        for (files, reviewed, in_part, state) in [
+            (0, 0, 0, Reviewed::None),
+            (3, 0, 0, Reviewed::None),
+            (3, 0, 1, Reviewed::Part),
+            (3, 2, 0, Reviewed::Part),
+            (3, 2, 1, Reviewed::Part),
+            (3, 3, 0, Reviewed::All),
+        ] {
+            let all = AllReviewed {
+                files,
+                reviewed,
+                in_part,
+            };
+            assert_eq!(all.state(), state, "{all:?}");
+        }
+    }
+}
