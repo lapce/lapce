@@ -357,8 +357,6 @@ impl ReviewData {
         {
             self.open(&file);
         }
-        let front = Effect::untrack(|| self.main_split.active_path());
-        rows.known.replace(front);
     }
 
     /// Goes to the row beside the one with the keys. The first one stays as it is for a step up

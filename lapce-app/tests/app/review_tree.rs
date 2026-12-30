@@ -792,17 +792,23 @@ pub fn the_button_changes_the_rows_and_leaves_the_keys() {
     });
 }
 
-/// A file that a key has opened is told to be in front once the next key has been.
+/// One step right after another, before anything is drawn.
 pub fn a_folder_after_a_file_keeps_the_keys() {
     let mut lapce = in_a_tree();
-    press(&mut lapce, "ArrowDown");
-    read_first_tab(&lapce, |tab| {
-        for _ in 0..2 {
-            tab.review.step_in_the_list(lapce_app::review::Step::Next);
-        }
-    });
     let rows = [
         "-a", "  x.txt", "  y.txt*", "-b/c<", "  z.txt", "  zz.txt", "m.txt",
     ];
-    wait_for(&mut lapce, &rows);
+    for is_reviewing in [false, true] {
+        if is_reviewing {
+            send(&mut lapce, LapceWorkbenchCommand::ToggleReview);
+        }
+        lapce.click_node("TreeItem \"x.txt\"");
+        lapce.settle();
+        read_first_tab(&lapce, |tab| {
+            for _ in 0..2 {
+                tab.review.step_in_the_list(lapce_app::review::Step::Next);
+            }
+        });
+        wait_for(&mut lapce, &rows);
+    }
 }
