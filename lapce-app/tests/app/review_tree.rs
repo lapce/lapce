@@ -702,3 +702,107 @@ pub fn the_parts_of_a_folder_stand_under_those_of_its_files() {
         assert_eq!(drawn(&o), ["a", "x.txt", "y.txt", "b/c", "m.txt"]);
     }
 }
+
+/// Left leads out of them one by one, and what goes to a file opens all that it is in.
+pub fn folders_in_folders_are_left_and_opened() {
+    use LapceWorkbenchCommand::*;
+    let names = ["0/z.txt", "a/b/1.txt", "a/b/2.txt", "a/x.txt", "m.txt"];
+    let mut lapce = listed(files(&names, &[]));
+    let open = [
+        "-0<",
+        "  z.txt",
+        "-a",
+        "  -b",
+        "    1.txt",
+        "    2.txt",
+        "  x.txt",
+        "m.txt",
+    ];
+    wait_for(&mut lapce, &open);
+    lapce.click_node("TreeItem \"b\"");
+    let b = ["-0", "  z.txt", "-a", "  +b<", "  x.txt", "m.txt"];
+    wait_for(&mut lapce, &b);
+    press(&mut lapce, "ArrowLeft");
+    let a = ["-0", "  z.txt", "-a<", "  +b", "  x.txt", "m.txt"];
+    wait_for(&mut lapce, &a);
+    press(&mut lapce, "ArrowLeft");
+    wait_for(&mut lapce, &["-0", "  z.txt", "+a<", "m.txt"]);
+    lapce.click_node("TreeItem \"z.txt\"");
+    lapce.settle();
+    send(&mut lapce, ReviewNextFile);
+    let at_1 = [
+        "-0",
+        "  z.txt",
+        "-a",
+        "  -b",
+        "    1.txt*<",
+        "    2.txt",
+        "  x.txt",
+        "m.txt",
+    ];
+    wait_for(&mut lapce, &at_1);
+}
+
+pub fn the_button_changes_the_rows_and_leaves_the_keys() {
+    const BUTTON: &str = "Button \"Show as Tree\"";
+    let mut lapce = in_a_tree();
+    lapce.click_node("TreeItem \"x.txt\"");
+    lapce.settle();
+    let in_tree = "modified, 2 added, 2 removed";
+    assert_eq!(said(&lapce.snapshot(), "x.txt"), in_tree);
+    lapce.click_node(BUTTON);
+    let flat = "ListBoxOption \"x.txt\"";
+    let with_folder = "description=\"modified, a, 2 added, 2 removed\"";
+    lapce.wait_for("its folder is told", |o| {
+        find_node(o, flat).is_some_and(|row| row.contains(with_folder))
+            && has_node(o, "Label value=\"a\"")
+    });
+    press(&mut lapce, "ArrowDown");
+    let rows = ["x.txt", "y.txt*<", "z.txt", "zz.txt", "m.txt"];
+    lapce.wait_until_app("the next file", |lapce| shown(lapce) == rows);
+    lapce.click_node(BUTTON);
+    let rows = [
+        "-a",
+        "  x.txt",
+        "  y.txt*<",
+        "-b/c",
+        "  z.txt",
+        "  zz.txt",
+        "m.txt",
+    ];
+    wait_for(&mut lapce, &rows);
+    let o = lapce.snapshot();
+    assert_eq!(said(&o, "x.txt"), in_tree);
+    press(&mut lapce, "ArrowUp");
+    let rows = [
+        "-a",
+        "  x.txt*<",
+        "  y.txt",
+        "-b/c",
+        "  z.txt",
+        "  zz.txt",
+        "m.txt",
+    ];
+    wait_for(&mut lapce, &rows);
+    for name in FILES {
+        std::fs::write(path_of(&lapce, name), text(name, false)).unwrap();
+    }
+    lapce.wait_for("no files, no button", |o| {
+        drawn(o).is_empty() && !has_node(o, BUTTON)
+    });
+}
+
+/// A file that a key has opened is told to be in front once the next key has been.
+pub fn a_folder_after_a_file_keeps_the_keys() {
+    let mut lapce = in_a_tree();
+    press(&mut lapce, "ArrowDown");
+    read_first_tab(&lapce, |tab| {
+        for _ in 0..2 {
+            tab.review.step_in_the_list(lapce_app::review::Step::Next);
+        }
+    });
+    let rows = [
+        "-a", "  x.txt", "  y.txt*", "-b/c<", "  z.txt", "  zz.txt", "m.txt",
+    ];
+    wait_for(&mut lapce, &rows);
+}

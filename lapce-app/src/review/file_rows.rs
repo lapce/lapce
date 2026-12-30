@@ -501,3 +501,68 @@ impl ReviewData {
         self.go_to_next_comment_among(|file| names.contains(file));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use lapce_rpc::source_control::FileDiff;
+
+    use super::*;
+
+    const ROOT: &str = "/r";
+
+    /// The keys of a list with the files of `before` are brought to `path`, and then its files are
+    /// those of `after` with the folder of `closed` closed. Gives the row that has the keys and
+    /// whether they were brought there.
+    fn keys_after(
+        before: &[&str],
+        key: fn(PathBuf) -> RowKey,
+        path: &str,
+        (after, closed): (&[&str], &[&str]),
+    ) -> (RowKey, bool) {
+        let root = Path::new(ROOT);
+        let review = |paths: &[&str]| {
+            let of = |path: &&str| ReviewFile {
+                diff: FileDiff::Modified(root.join(path)),
+                lines: None,
+                is_repository: false,
+                left_out: None,
+                texts: None,
+            };
+            Arc::new(Review {
+                base: "main".into(),
+                commit: None,
+                is_related: true,
+                files: paths.iter().map(of).collect(),
+            })
+        };
+        let mut rows = Rows::default();
+        let first = review(before);
+        rows.follow(Some(first.clone()), root, true, &HashSet::new());
+        rows.bring(&key(root.join(path)), true).unwrap();
+        let then = if after == before {
+            first
+        } else {
+            review(after)
+        };
+        let closed = closed.iter().map(|name| name.to_string()).collect();
+        rows.follow(Some(then), root, true, &closed);
+        let keys = rows.keys.unwrap();
+        (keys.key, keys.is_brought)
+    }
+
+    /// Space marks no folder that nobody has chosen.
+    #[test]
+    fn a_row_that_is_left_with_the_keys_was_not_brought_them() {
+        let folder = |path: &str| RowKey::Folder(Path::new(ROOT).join(path));
+        let all = ["a/x", "a/y", "b/z", "m"];
+        let to = |key, path, now| keys_after(&all, key, path, now);
+        let stays = to(RowKey::Folder, "a", (&["a/x", "b/z", "m"], &[]));
+        assert_eq!(stays, (folder("a"), true));
+        let gone = to(RowKey::Folder, "a", (&["b/z", "m"], &[]));
+        assert_eq!(gone, (folder("b"), false));
+        let in_a_closed_one = to(RowKey::File, "a/y", (&all, &["a"]));
+        assert_eq!(in_a_closed_one, (folder("a"), false));
+        let itself = to(RowKey::Folder, "a", (&all, &["a"]));
+        assert_eq!(itself, (folder("a"), true));
+    }
+}
