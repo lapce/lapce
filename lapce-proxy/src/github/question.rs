@@ -339,7 +339,7 @@ fn checks_of(commit: &Value) -> Checks {
 
 #[cfg(test)]
 mod tests {
-    use lapce_rpc::github::{Checks, GithubError, clean};
+    use lapce_rpc::github::{Checks, GithubError};
     use serde_json::{Value, json};
 
     use super::{About, answer_of_heads, pull_request};

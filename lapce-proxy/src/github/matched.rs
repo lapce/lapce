@@ -1,5 +1,7 @@
 //! Which pull request is that of a branch.
 
+use std::{cmp::Reverse, collections::HashMap};
+
 use git2::{Oid, Repository};
 use lapce_rpc::github::{FromGithub, OfBranch, PullRequest, PullRequestState};
 
@@ -7,22 +9,39 @@ use super::remotes::{Branch, number_of};
 
 type Found<'a> = (&'a FromGithub, &'a PullRequest);
 
-/// For each of `branches` that has one the pull request among `told`.
+/// For each of `branches` that has one the pull request among `told`. One is that of one branch
+/// alone, the nearest: one that goes by its number or has its head's name, then one at its head,
+/// then the latest.
 pub(super) fn matched(
     repo: &Repository,
     branches: &[Branch],
     told: &[FromGithub],
 ) -> Vec<OfBranch> {
-    let of = |branch: &Branch| {
-        let (from, of) = pull_request_of(repo, branch, told)?;
-        Some(OfBranch {
-            branch: branch.name.clone(),
-            repository: from.repository.clone(),
-            number: of.number,
-            not_pushed: not_pushed(repo, branch, told, (from, of)),
-        })
+    let mut nearest = HashMap::new();
+    for (place, branch) in branches.iter().enumerate() {
+        let Some((from, of)) = pull_request_of(repo, branch, told) else {
+            continue;
+        };
+        let own = branch.name.strip_prefix("refs/heads/");
+        let is_its = branch.of.is_some() || own == Some(&of.head);
+        let is_at_head = branch.commit == of.head_commit;
+        // The latest is the first of them.
+        let near = (is_its, is_at_head, Reverse(place));
+        let known = nearest.entry((&from.repository, of.number));
+        let known = known.or_insert((near, branch, (from, of)));
+        if known.0 < near {
+            *known = (near, branch, (from, of));
+        }
+    }
+    let mut all: Vec<_> = nearest.into_values().collect();
+    all.sort_by_key(|((.., place), ..)| Reverse(*place));
+    let of = |(_, branch, found): (_, &Branch, Found)| OfBranch {
+        branch: branch.name.clone(),
+        repository: found.0.repository.clone(),
+        number: found.1.number,
+        not_pushed: not_pushed(repo, branch, told, found),
     };
-    branches.iter().filter_map(of).collect()
+    all.into_iter().map(of).collect()
 }
 
 /// The one whose number the branch follows, else that of the branch that it follows, else the one of
@@ -246,12 +265,28 @@ mod tests {
         assert_eq!(found(&repo, &of_all(&all)), ["work #7 Some(0)"]);
         all.retain(|of| of.number == 9);
         assert_eq!(found(&repo, &of_all(&all)), ["work #9 Some(0)"]);
-        // Two branches can follow one head.
-        for name in ["work", "also"] {
-            follow(&mut repo, name, "origin", "refs/heads/work");
+    }
+
+    #[test]
+    fn it_is_that_of_the_nearest_branch_alone() {
+        let mut repo = Repo::new();
+        repo.git(&format!("remote add origin {LAPCE}"));
+        let head = work(&mut repo, "below");
+        for name in ["first", "second"] {
+            repo.git(&format!("checkout -q -b {name} below"));
+            repo.commit();
+            follow(&mut repo, name, "origin", "refs/heads/below");
         }
-        let both = ["also #9 Some(0)", "work #9 Some(0)"];
-        assert_eq!(found(&repo, &of_all(&all)), both);
+        let all = vec![of(1, "below", &head, "lapce")];
+        let told = told(&[("origin", "lapce")], all);
+        assert_eq!(found(&repo, &told), ["below #1 Some(0)"]);
+        repo.git("branch -q -D below");
+        assert_eq!(found(&repo, &told), ["second #1 Some(1)"], "the latest");
+        repo.git(&format!("branch -q -f first {head}"));
+        assert_eq!(found(&repo, &told), ["first #1 Some(0)"], "at its head");
+        work(&mut repo, "number");
+        follow(&mut repo, "number", "origin", "refs/pull/1/head");
+        assert_eq!(found(&repo, &told), ["number #1 Some(1)"]);
     }
 
     #[test]

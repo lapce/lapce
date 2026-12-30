@@ -8,20 +8,27 @@ use std::{
 };
 
 use floem::reactive::{SignalGet, SignalWith};
+use lapce_app::all_work::WorkRow;
+use lapce_core::process::Start as _;
 use lapce_rpc::github::GithubError;
 use serde_json::{Value, json};
 
 use crate::{
-    branches_panel::{open_panel, work_of_each_kind},
-    driver::{Fixture, Lapce},
-    review_panel::{rows, start},
-    tests::{git_in, pass_time, read_first_tab},
+    branches_panel::{
+        LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows, work_of_each_kind,
+    },
+    driver::{Fixture, Lapce, has_node},
+    review_panel::{rows, set_panel_width, start},
+    tests::{git_in, move_pointer, pass_time, read_first_tab},
 };
 
 /// The folder that a test puts its answers into. Without it nobody is signed in.
 pub const ANSWERS: &str = "LAPCE_TEST_GH";
 
 const PROGRAM: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
+
+/// What opens a page on Linux.
+const OPENS: &str = "xdg-open";
 
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("gh")
@@ -37,11 +44,13 @@ pub fn path() -> OsString {
     let path = PATH.get_or_init(|| {
         let of_this = folder().join(format!("of-{}", std::process::id()));
         std::fs::create_dir_all(&of_this).unwrap();
-        let program = of_this.join(PROGRAM);
-        let _ = std::fs::remove_file(&program);
         let this = std::env::current_exe().unwrap();
-        if std::fs::hard_link(&this, &program).is_err() {
-            std::fs::copy(&this, &program).unwrap();
+        for name in [PROGRAM, OPENS] {
+            let program = of_this.join(name);
+            let _ = std::fs::remove_file(&program);
+            if std::fs::hard_link(&this, &program).is_err() {
+                std::fs::copy(&this, &program).unwrap();
+            }
         }
         let path = std::env::var_os("PATH").unwrap_or_default();
         let all = std::iter::once(of_this).chain(std::env::split_paths(&path));
@@ -56,15 +65,23 @@ pub fn clean_up() {
     let _ = std::fs::remove_dir_all(of_this);
 }
 
-pub fn is_gh() -> bool {
+fn is(program: &str) -> bool {
     let name = std::env::args_os().next().unwrap_or_default();
-    Path::new(&name).file_stem() == Some("gh".as_ref())
+    Path::new(&name).file_stem() == Some(program.as_ref())
+}
+
+pub fn is_gh() -> bool {
+    is("gh") || is(OPENS)
 }
 
 pub fn play() -> ! {
     let folder = PathBuf::from(std::env::var_os(ANSWERS).unwrap());
     let words: Vec<_> = std::env::args().skip(1).collect();
     let is_there = folder.exists();
+    if is(OPENS) {
+        std::fs::write(folder.join("opened"), &words[0]).unwrap();
+        std::process::exit(0);
+    }
     if is_there {
         let mut calls = std::fs::OpenOptions::new()
             .append(true)
@@ -86,10 +103,27 @@ pub fn play() -> ! {
             let variables = question["variables"].as_object().unwrap();
             let answer = match variables.contains_key("h0") {
                 true => {
-                    let heads = variables.keys().filter(|of| of.starts_with('h'));
-                    let none = heads.map(|of| (of.clone(), json!({ "nodes": [] })));
-                    let none: serde_json::Map<_, _> = none.collect();
-                    json!({"data": {"repository": none}}).to_string()
+                    let known = std::fs::read_to_string(folder.join("heads"));
+                    let known = known.unwrap_or_else(|_| "{}".to_string());
+                    let known: Value = serde_json::from_str(&known).unwrap();
+                    let heads =
+                        variables.iter().filter(|(of, _)| of.starts_with('h'));
+                    let all = heads.map(|(of, head)| {
+                        let answer = match head {
+                            Value::String(name) => match &known[name] {
+                                Value::Null => json!({ "nodes": [] }),
+                                node => json!({ "nodes": [node] }),
+                            },
+                            number => {
+                                let mut all = known.as_object().unwrap().values();
+                                let node = all.find(|of| of["number"] == *number);
+                                node.unwrap().clone()
+                            }
+                        };
+                        (of.clone(), answer)
+                    });
+                    let all: serde_json::Map<_, _> = all.collect();
+                    json!({"data": {"repository": all}}).to_string()
                 }
                 false => std::fs::read_to_string(folder.join("answer")).unwrap(),
             };
@@ -105,38 +139,197 @@ fn answers() -> PathBuf {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let node = |number: u64, running: usize| {
-        let states = json!([{"state": "QUEUED", "count": running}]);
-        json!({
-            "number": number,
-            "url": format!("https://github.com/lapce/lapce/pull/{number}"),
-            "title": "A title", "state": "OPEN", "isDraft": false,
-            "author": {"login": "me"},
-            "headRefName": "review-keys", "headRefOid": "1",
-            "headRepository": {"nameWithOwner": "lapce/lapce"},
-            "headRepositoryOwner": {"login": "lapce"},
-            "baseRefName": "main", "baseRefOid": "2",
-            "isCrossRepository": false, "additions": 1, "deletions": 2,
-            "updatedAt": "2026-12-29T23:10:05Z",
-            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
-                "checkRunCountsByState": states,
-            }}}}]},
-        })
+        let mut node = pull_request(number, "review-keys");
+        node["commits"] = checks("QUEUED", running);
+        node
     };
     let answer = |running: usize| {
-        json!({"data": {
-            "viewer": {"login": "me"},
-            "repository": {
-                "defaultBranchRef": {"name": "main"},
-                "parent": null,
-                "open": {"totalCount": 7},
-            },
-            "own": {"nodes": [node(12, running), node(11, 0)]},
-        }})
-        .to_string()
+        let own = [node(12, running), node(11, 0)];
+        answer(&json!({ "own": { "nodes": own } }))
     };
     std::fs::write(folder.join("answer"), answer(1)).unwrap();
     std::fs::write(folder.join("done"), answer(0)).unwrap();
     folder
+}
+
+fn answer(lists: &Value) -> String {
+    let mut data = json!({
+        "viewer": {"login": "me"},
+        "repository": {
+            "defaultBranchRef": {"name": "main"},
+            "parent": null,
+            "open": {"totalCount": 7},
+        },
+    });
+    let lists = lists.as_object().unwrap().clone();
+    data.as_object_mut().unwrap().extend(lists);
+    json!({ "data": data }).to_string()
+}
+
+/// One of `me`, which is open and has changed long ago.
+fn pull_request(number: u64, head: &str) -> Value {
+    json!({
+        "number": number,
+        "url": format!("https://github.com/lapce/lapce/pull/{number}"),
+        "title": format!("The title of {number}"),
+        "state": "OPEN", "isDraft": false,
+        "author": {"login": "me"},
+        "headRefName": head, "headRefOid": "1",
+        "headRepository": {"nameWithOwner": "lapce/lapce"},
+        "headRepositoryOwner": {"login": "lapce"},
+        "baseRefName": "main", "baseRefOid": "2",
+        "isCrossRepository": false, "additions": 1, "deletions": 2,
+        "updatedAt": "2020-01-01T00:00:00Z",
+        "commits": checks("SUCCESS", 0),
+    })
+}
+
+fn checks(state: &str, count: usize) -> Value {
+    json!({"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+        "checkRunCountsByState": [{"state": state, "count": count}],
+    }}}}]})
+}
+
+fn at(seconds_ago: i64) -> String {
+    let time = chrono::Utc::now() - chrono::Duration::seconds(seconds_ago);
+    time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// As pushed without `-u`. Its commit.
+fn push(fixture: &Fixture, name: &str, commit: &str) -> String {
+    let folder = fixture.workspace();
+    let to = format!("refs/remotes/origin/{name}");
+    git_in(folder, &["update-ref", &to, commit]);
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", &to])
+        .current_dir(folder)
+        .start_for_output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// One in each state: with two commits that are not pushed and a check that failed, a draft whose
+/// checks run, one that was squashed, one without a branch here, and those of somebody else.
+fn of_each_state() -> (Fixture, PathBuf) {
+    let folder = PathBuf::from(std::env::var_os(ANSWERS).unwrap());
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let fixture = of_lapce();
+    let repository = fixture.workspace().to_path_buf();
+    git_in(&repository, &["branch", "squashed", "main"]);
+    git_in(&repository, &["checkout", "-q", "squashed"]);
+    commit(&repository, "d.txt", "Squashed", 40 * 3600);
+    git_in(&repository, &["checkout", "-q", "work"]);
+
+    let mut keys = pull_request(12, "review-keys");
+    keys["headRefOid"] = push(&fixture, "review-keys", "review-keys~1").into();
+    keys["commits"] = checks("FAILURE", 1);
+    let mut panel = pull_request(13, "review-panel");
+    panel["headRefOid"] = push(&fixture, "review-panel", "review-panel").into();
+    panel["commits"] = checks("QUEUED", 1);
+    panel["isDraft"] = true.into();
+    let mut squashed = pull_request(14, "squashed");
+    squashed["headRefOid"] = push(&fixture, "squashed", "squashed").into();
+    squashed["state"] = "MERGED".into();
+    let heads = json!({
+        "review-keys": keys, "review-panel": panel, "squashed": squashed,
+    });
+    std::fs::write(folder.join("heads"), heads.to_string()).unwrap();
+
+    let mut elsewhere = pull_request(21, "elsewhere");
+    elsewhere["updatedAt"] = at(30 * 60 + 20).into();
+    elsewhere["baseRefName"] = "a-base".into();
+    elsewhere["commits"] = checks("SUCCESS", 4);
+    let mut theirs = pull_request(22, "theirs");
+    theirs["updatedAt"] = at(5 * 60 + 20).into();
+    theirs["author"]["login"] = "ann".into();
+    let lists = json!({
+        "own": {"nodes": [keys, panel, elsewhere]},
+        "asked": {"nodes": [theirs]},
+    });
+    std::fs::write(folder.join("answer"), answer(&lists)).unwrap();
+    (fixture, folder)
+}
+
+const THEIRS: &str = "Pull request 22, The title of 22: by ann, theirs, \
+                      pull request only, 1 added, 2 removed, 5 minutes ago";
+const ELSEWHERE: &str = "Pull request 21, The title of 21: Checks passed, elsewhere, \
+                         on a-base, pull request only, 1 added, 2 removed, 30 minutes ago";
+const KEYS_12: &str = "Pull request 12, The title of 12: Checks failed, \
+                       1 commit not pushed, review-keys, on review-panel, \
+                       1 added, 0 removed, 12 minutes ago";
+const PANEL_13: &str = "Pull request 13, The title of 13: draft, Checks running, \
+                        review-panel, 1 added, 0 removed, 3 hours ago";
+const SQUASHED_14: &str = "Pull request 14, The title of 14: merged, squashed, \
+                           1 added, 0 removed, 1 day ago";
+const OF_ALL: [&str; 6] = [LOOSE, THEIRS, KEYS_12, ELSEWHERE, PANEL_13, WORK];
+
+pub fn a_pull_request_is_in_the_row_of_its_branch() {
+    let (fixture, _) = of_each_state();
+    let mut lapce = start(fixture);
+    set_panel_width(&mut lapce, 460.0);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    let o = lapce.snapshot();
+    for text in [
+        "#12",
+        "#21",
+        "The title of 13",
+        "draft",
+        "by ann",
+        "on a-base",
+    ] {
+        assert!(
+            has_node(&o, &format!("Label value=\"{text}\"")),
+            "{text}: {o}"
+        );
+    }
+    lapce.click_node("ListBoxOption \"2 merged\"");
+    let done = |row: &String| row == SQUASHED_14;
+    let o = lapce.wait_for("what is merged", |o| rows(o).iter().any(done));
+    let of_all = rows(&o);
+    assert_eq!(of_all.len(), 8, "{of_all:?}");
+    assert!(of_all[6].starts_with("What went in: went-in, merged"));
+    assert!(!has_node(&o, "Label value=\"merged\""), "{o}");
+    // One commit more, and it goes on. The order stands still under the pointer.
+    move_pointer(&lapce, 700.0, 600.0);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "squashed"]);
+    commit(&folder, "d.txt", "More", 60);
+    git_in(&folder, &["checkout", "-q", "work"]);
+    lapce.wait_for("only one", |o| {
+        has_node(o, "ListBoxOption \"1 merged\"")
+            && rows(o)[1].starts_with("Pull request 14,")
+    });
+}
+
+pub fn a_pull_request_opens_its_page() {
+    let (fixture, folder) = of_each_state();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    let of = |lapce: &mut Lapce, title: &str| menu_of(lapce, title).join(" | ");
+    let theirs = "Pull request 22, The title of 22";
+    assert_eq!(
+        of(&mut lapce, theirs),
+        "(Open) | (Open in New Window) | - | View on GitHub"
+    );
+    let keys = "Pull request 12, The title of 12";
+    assert_eq!(
+        of(&mut lapce, keys),
+        "Open | (Open in New Window) | - | View on GitHub"
+    );
+    assert_eq!(
+        of(&mut lapce, "Work of the window"),
+        "Open | (Open in New Window)"
+    );
+    if cfg!(target_os = "linux") {
+        lapce.click_node(&format!("ListBoxOption \"{theirs}\""));
+        let page = "https://github.com/lapce/lapce/pull/22";
+        lapce.wait_until("its page", || {
+            std::fs::read_to_string(folder.join("opened")).is_ok_and(|of| of == page)
+        });
+    }
 }
 
 fn calls(folder: &Path, of: &str) -> usize {
@@ -153,8 +346,12 @@ fn of_lapce() -> Fixture {
 
 fn numbers(lapce: &Lapce) -> Vec<u64> {
     read_first_tab(lapce, |tab| {
-        let rows = tab.all_work.pull_requests;
-        rows.with_untracked(|rows| rows.iter().map(|row| row.id.number).collect())
+        let numbers = |rows: &Vec<WorkRow>| {
+            let pull_requests =
+                rows.iter().filter_map(|row| row.pull_request.as_ref());
+            pull_requests.map(|pr| pr.of.number).collect()
+        };
+        tab.all_work.rows.with_untracked(numbers)
     })
 }
 
@@ -199,11 +396,12 @@ pub fn github_is_asked_only_while_the_panel_is_seen() {
     window_has_keys(&mut lapce, true);
     lapce.wait_until_app("no check that runs", |lapce| {
         read_first_tab(lapce, |tab| {
-            let rows = tab.all_work.pull_requests;
-            let running = |rows: &Vec<lapce_app::all_work::PullRequestRow>| {
-                rows.iter().map(|row| row.of.checks.running).sum::<usize>()
+            let running = |rows: &Vec<WorkRow>| {
+                let mut all =
+                    rows.iter().filter_map(|row| row.pull_request.as_ref());
+                all.any(|pr| pr.of.checks.running > 0)
             };
-            rows.with_untracked(running) == 0
+            !tab.all_work.rows.with_untracked(running)
         })
     });
     let asked = calls(&folder, "auth");

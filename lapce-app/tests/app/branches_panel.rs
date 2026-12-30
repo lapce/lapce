@@ -13,6 +13,7 @@ use floem::{
     reactive::{SignalGet, SignalUpdate},
 };
 use lapce_app::{
+    all_work::RowId,
     app::AppCommand,
     command::{LapceWorkbenchCommand, WindowCommand},
     config::color::LapceColor,
@@ -36,7 +37,7 @@ const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 
 /// Commits a line more in `file` as if that was `ago` seconds ago.
-fn commit(folder: &Path, file: &str, title: &str, ago: i64) {
+pub fn commit(folder: &Path, file: &str, title: &str, ago: i64) {
     let path = folder.join(file);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     std::fs::write(&path, format!("{text}{title}\n")).unwrap();
@@ -654,6 +655,7 @@ pub fn menu_of(lapce: &mut Lapce, title: &str) -> Vec<String> {
         let name = |item| match item {
             MenuItemKind::MenuItem(item) if item.is_enabled() => item.text(),
             MenuItemKind::MenuItem(item) => format!("({})", item.text()),
+            MenuItemKind::Predefined(_) => "-".to_string(),
             other => panic!("{other:?}"),
         };
         menu.items().into_iter().map(name).collect()
@@ -669,7 +671,8 @@ pub fn a_repository_without_work_says_so() {
     open_panel(&mut lapce);
     let o =
         lapce.wait_for("why", |o| has_node(o, "Label value=\"No branches yet.\""));
-    let more = "A branch or a worktree is listed here once it changes something.";
+    let more = "A branch, a worktree or a pull request is listed here once it changes \
+                something.";
     assert!(has_node(&o, &format!("Label value=\"{more}\"")), "{o}");
     let folder = lapce.fixture.workspace().to_path_buf();
     branch(&folder, "work", "main");
@@ -825,7 +828,7 @@ pub fn the_work_is_looked_for_only_while_it_is_seen() {
     let has = |lapce: &Lapce, name: &'static str| {
         read_first_tab(lapce, move |tab| {
             let id = WorkId::Branch(format!("refs/heads/{name}"));
-            tab.all_work.rows.contains_key(&id)
+            tab.all_work.rows.contains_key(&RowId::Work(id))
         })
     };
     let folder = lapce.fixture.workspace().to_path_buf();

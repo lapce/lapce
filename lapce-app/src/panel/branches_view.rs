@@ -674,6 +674,14 @@ impl Place {
             Self::NotHere => LapceIcons::NOT_HERE,
         }
     }
+
+    fn tip(self) -> &'static str {
+        match self {
+            Self::Worktree => "Worktree",
+            Self::Branch => "Branch without a worktree",
+            Self::NotHere => "View on GitHub",
+        }
+    }
 }
 
 /// What came of the checks of an open pull request.
@@ -1168,13 +1176,14 @@ impl IntoView for WorkRowView {
                     .flex_basis(0.0)
                     .min_width(0.0)
             });
+        let place = Svg::new(move || {
+            config.get().ui_svg(words.with(|words| words.place.icon()))
+        })
+        .style(move |s| icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND));
         let second_line = Stack::horizontal()
             .children((
-                Svg::new(move || {
-                    config.get().ui_svg(words.with(|words| words.place.icon()))
-                })
-                .style(move |s| {
-                    icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND)
+                tooltip_label(config, place, move || {
+                    words.with_untracked(|words| words.place.tip())
                 }),
                 of_words,
                 word(|words| words.is_here.then(|| "here".to_string()))
