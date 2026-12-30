@@ -2038,10 +2038,13 @@ fn title_of_own(
         return Ok(None);
     };
     let Some(parted) = parted.filter(|parted| !parted.own.is_empty()) else {
-        // Of one that is merged only the last commit is known.
+        // Of one that is merged only the last commit is known: whether all are merges is not.
         let commit = repo.find_commit(head)?;
-        let is_merge = commit.parent_count() > 1;
-        return Ok(Some(title_of(&commit).filter(|_| !is_merge)));
+        let title = match commit.parent_count() {
+            0 | 1 => title_of(&commit),
+            _ => String::new(),
+        };
+        return Ok(Some(Some(title)));
     };
     let of_base = row.commit.map(|commit| parted.from.of(commit));
     let of_base = of_base.unwrap_or_default();
@@ -2059,7 +2062,7 @@ fn title_of_own(
     while let Some((_, commit)) = left.pop() {
         let parents = &parted.from.commits[&commit];
         if parents.len() <= 1 {
-            return Ok(Some(title_of(&repo.find_commit(commit)?)));
+            return Ok(Some(Some(title_of(&repo.find_commit(commit)?))));
         }
         for parent in parents {
             add(&mut left, *parent)?;
@@ -2068,9 +2071,10 @@ fn title_of_own(
     Ok((!seen.is_empty()).then_some(None))
 }
 
-fn title_of(commit: &Commit) -> Option<String> {
-    let title = String::from_utf8_lossy(commit.summary_bytes()?).into_owned();
-    (!title.is_empty()).then_some(title)
+/// Empty for a commit without words.
+fn title_of(commit: &Commit) -> String {
+    let title = commit.summary_bytes().unwrap_or_default();
+    String::from_utf8_lossy(title).into_owned()
 }
 
 /// Neither a local one nor one of a remote.
@@ -2450,25 +2454,25 @@ mod tests {
         repo.git("checkout -q -b high low");
         let title = |repo: &Repo, name: &str| {
             let work = &seen(repo, &repo.root)[name];
-            let title = work.title.clone().unwrap_or_default();
-            (work.has_commits, title)
+            (work.has_commits, work.title.clone())
         };
-        assert_eq!(title(&repo, "high"), (false, String::new()));
+        let of = |title: &str| (true, Some(title.to_string()));
+        assert_eq!(title(&repo, "high"), (false, None));
         repo.add("high", 1);
         repo.git("merge -q --no-edit main");
-        assert_eq!(title(&repo, "high"), (true, "high".into()));
+        assert_eq!(title(&repo, "high"), of("high"));
         repo.git("checkout -q low");
         repo.add("lower", 1);
         repo.git("checkout -q high");
         repo.git("merge -q --no-edit low");
-        let of_high = (true, "high".into());
-        assert_eq!(title(&repo, "high"), of_high, "not the lower one's");
+        assert_eq!(title(&repo, "high"), of("high"), "not the lower one's");
         repo.git("checkout -q -b merges low");
         repo.git("merge -q --no-ff --no-edit main");
-        let of_merge = (true, String::new());
-        assert_eq!(title(&repo, "merges"), of_merge, "nothing but a merge");
+        assert_eq!(title(&repo, "merges"), (true, None), "nothing but a merge");
         repo.add("after", 1);
-        assert_eq!(title(&repo, "merges"), (true, "after".into()));
+        assert_eq!(title(&repo, "merges"), of("after"));
+        repo.git("commit -q --allow-empty --allow-empty-message --message=");
+        assert_eq!(title(&repo, "merges"), of(""), "one without words");
         // Without a branch, and then as one that main has.
         repo.git("checkout -q --detach high");
         repo.add("loose", 1);
@@ -2478,7 +2482,7 @@ mod tests {
         assert_eq!(own.title.as_deref(), Some("loose"));
         repo.git("checkout -q main");
         repo.git("merge -q --no-ff --no-edit high");
-        assert_eq!(title(&repo, "high"), of_merge, "of main it has none");
+        assert_eq!(title(&repo, "high"), of(""), "of main it is not known");
     }
 
     #[test]

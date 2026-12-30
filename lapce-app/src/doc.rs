@@ -2417,6 +2417,7 @@ impl Doc {
             msg: "Overwriting it loses what is on disk now. If you use the disk's text, \
                   one undo brings yours back."
                 .to_string(),
+            is_warning: true,
             buttons: vec![
                 AlertButton {
                     text: "Overwrite".to_string(),

@@ -4923,6 +4923,7 @@ fn the_focused_node_follows_an_alert_shown_and_dismissed() {
         "AlertDialog \"Do you want to save the changes you made to a.txt?\"",
         "closing a changed file",
     );
+    assert!(has_warning(&lapce.snapshot()));
     lapce.click_node("Label value=\"Cancel\"");
     lapce.settle();
     assert_focused(&mut lapce, "MultilineTextInput", "cancelling the alert");
@@ -12577,7 +12578,12 @@ fn changed(name: &str) -> String {
 fn asks(outline: &str, name: &str) -> bool {
     let question =
         format!("AlertDialog \"{name} has changed on disk. Overwrite it?\"");
-    has_node(outline, &question)
+    has_node(outline, &question) && has_warning(outline)
+}
+
+/// Whether the question has the sign that something can be lost.
+pub fn has_warning(outline: &str) -> bool {
+    nodes(outline).any(|node| node.starts_with("Image") && node.contains(" 50x50"))
 }
 
 fn write_on_disk(lapce: &Lapce, name: &str, text: impl AsRef<[u8]>) {

@@ -1207,6 +1207,8 @@ pub enum InternalCommand {
         title: String,
         msg: String,
         buttons: Vec<AlertButton>,
+        /// See `AlertBoxData`.
+        is_warning: bool,
     },
     HideAlert,
     ShowError {

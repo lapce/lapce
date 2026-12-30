@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     branches_panel::{give_keys_to_the_panel, open_panel, wait_for_rows},
-    driver::{Lapce, bounds, find_node, has_node},
+    driver::{Lapce, bounds, find_node, has_node, nodes},
     github::{ANSWERS, OF_ALL, of_each_state, pull_request},
     review_panel::{rows, set_panel_width, start},
     terminal,
@@ -240,8 +240,28 @@ pub fn others_are_asked_for_as_one_scrolls() {
     // GitHub is not reached, and then it is.
     put(&folder, "unreached", "");
     lapce.click_node(head);
-    let again = "ListBoxOption \"GitHub can't be reached. Try again.\"";
-    lapce.wait_for("why", |o| has_node(o, again));
+    let why = "ListBoxOption \"GitHub can't be reached.\"";
+    let again = "Button \"Try Again\"";
+    let o = lapce.wait_for("why", |o| has_node(o, why));
+    let bounds_of =
+        |o: &str, node: &str| bounds(find_node(o, node).unwrap()).unwrap();
+    let ((_, top, _, height), (_, y, _, of_button)) =
+        (bounds_of(&o, why), bounds_of(&o, again));
+    assert!(y > top && y + of_button <= top + height, "{o}");
+    // The row under it stands below the button.
+    let next = nodes(&o)
+        .skip_while(|node| !node.starts_with(why))
+        .filter(|node| node.starts_with("ListBoxOption") && !node.starts_with(why));
+    let next = next.filter_map(bounds).next().unwrap();
+    assert!(next.1 >= top + height - 0.5, "{o}");
+    // In a narrow panel the words take more lines.
+    set_panel_width(&mut lapce, 180.0);
+    let o = lapce.wait_for("it has grown", |o| bounds_of(o, why).3 > height + 5.0);
+    let text = "Label value=\"GitHub can't be reached.\"";
+    let ((x, _, width, _), (left, _, all, _)) =
+        (bounds_of(&o, text), bounds_of(&o, why));
+    assert!(x + width <= left + all, "{o}");
+    set_panel_width(&mut lapce, 250.0);
     std::fs::remove_file(folder.join("unreached")).unwrap();
     lapce.click_node(again);
     let o = lapce.wait_for("the first", |o| by_ann(o) > 1);
@@ -345,7 +365,8 @@ pub fn trying_again_asks_for_the_rest_too() {
     open_panel(&mut lapce);
     wait_for_rows(&mut lapce, "all", &OF_ALL);
     let line = "Label value=\"GitHub can't be reached. Pull requests are as of ";
-    let again = "ListBoxOption \"GitHub can't be reached. Try again.\"";
+    let why = "ListBoxOption \"GitHub can't be reached.\"";
+    let again = "Button \"Try Again\"";
     for by_key in [false, true] {
         put(&folder, "unreached", "");
         // An answer that is younger than ten seconds would be taken again.
@@ -360,7 +381,7 @@ pub fn trying_again_asks_for_the_rest_too() {
             let name = head.trim().split('"').nth(1).unwrap();
             lapce.click_node(&format!("ListBoxOption \"{name}\""));
         }
-        lapce.wait_for("why", |o| has_node(o, again));
+        lapce.wait_for("why", |o| has_node(o, why));
         std::fs::remove_file(folder.join("unreached")).unwrap();
         if by_key {
             // Under it is the row over those that are merged, which is open.
@@ -371,7 +392,7 @@ pub fn trying_again_asks_for_the_rest_too() {
         } else {
             lapce.click_node(again);
         }
-        let is_all = |o: &str| !o.contains(line) && !has_node(o, again);
+        let is_all = |o: &str| !o.contains(line) && !has_node(o, why);
         let o = lapce.wait_for("all", is_all);
         assert!(o.contains("Pull request 100,"), "{o}");
     }
