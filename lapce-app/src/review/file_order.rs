@@ -18,15 +18,19 @@ impl Ord for Place<'_> {
         let (mut names, mut others) = (self.0.components(), other.0.components());
         loop {
             let (name, other) = match (names.next(), others.next()) {
-                (Some(name), Some(other)) => (name.as_os_str(), other.as_os_str()),
+                (Some(name), Some(other)) => (name, other),
                 (name, other) => return name.is_some().cmp(&other.is_some()),
             };
             // A path can be that of a file that was deleted and of a new folder.
             let [is_file, is_other_file] =
                 [&names, &others].map(|rest| rest.clone().next().is_none());
-            let order = is_file
-                .cmp(&is_other_file)
-                .then_with(|| compare_names(name, other));
+            let order = is_file.cmp(&is_other_file).then_with(|| {
+                // The letter of a drive can be written small or large.
+                match name == other {
+                    true => Ordering::Equal,
+                    false => compare_names(name.as_os_str(), other.as_os_str()),
+                }
+            });
             if order.is_ne() {
                 return order;
             }
@@ -53,13 +57,30 @@ mod tests {
     fn a_folder_has_its_folders_before_its_files() {
         let sorted = [
             "/w/a/b/c", "/w/a/z", "/w/a-b/a", "/w/B/a", "/w/c/a", "/w/c2/a",
-            "/w/c10/a", "/w/z/a", "/w/A", "/w/a", "/w/b", "/w/z",
+            "/w/c10/a", "/w/z/a", "/w/A", "/w/a", "/w/a1a", "/w/a01b", "/w/a12",
+            "/w/a21", "/w/b", "/w/z",
         ];
         let mut paths = sorted;
         paths.sort();
         assert_ne!(paths, sorted);
         paths.sort_by(|a, b| place(Path::new(a)).cmp(&place(Path::new(b))));
         assert_eq!(paths, sorted);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_is_the_same_by_a_small_and_a_large_letter() {
+        use std::cmp::Ordering;
+
+        let files = [r"C:\w\b\a.rs", r"C:\w\a.rs", r"C:\w\c.rs"].map(Path::new);
+        assert!(files.is_sorted_by_key(|path| place(path)));
+        for (at, file) in files.iter().enumerate() {
+            let small = file.to_str().unwrap().replacen('C', "c", 1);
+            let small = Path::new(&small);
+            assert_eq!(place(small).cmp(&place(file)), Ordering::Equal);
+            let found = files.binary_search_by(|one| place(one).cmp(&place(small)));
+            assert_eq!(found, Ok(at), "{small:?}");
+        }
     }
 
     /// Its letters and its numbers, and then itself.
@@ -111,9 +132,10 @@ mod tests {
 
     #[test]
     fn any_files_stand_as_a_walk_of_their_folders_meets_them() {
-        const NAMES: [&str; 20] = [
+        const NAMES: [&str; 24] = [
             "a", "A", "b", "a1", "a01", "a10", "a2", "a1b", "a1c", "2a", "2b",
             "1bz", "1ca", "a-b", "a b", "a.rs", "\u{e4}", "\u{c4}", "1", "01",
+            "a12", "a21", "a01b", "a1a",
         ];
         let mut random = 7_u64;
         let mut below = |end: usize| {
