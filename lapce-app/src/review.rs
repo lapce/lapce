@@ -21,6 +21,7 @@ pub mod places;
 pub mod reviewed;
 pub mod seen;
 pub mod send_to;
+pub mod sending;
 pub mod sent_text;
 
 use std::{
@@ -50,9 +51,11 @@ use self::{
     commented::CommentedWork,
     listed::ListedComments,
     mark_steps::MarkStep,
+    sending::ToSend,
     turn::{Compared, DiffOrigin},
 };
 use crate::{
+    caret_note::Why,
     db::LapceDb,
     doc::{DocContent, DocHistory},
     editor::diff::DiffEditorData,
@@ -97,6 +100,10 @@ pub struct ReviewData {
     is_list_open: RwSignal<bool>,
     /// How many times something was copied in the last moment.
     has_copied: RwSignal<usize>,
+    /// Why nothing was sent, while the list tells it.
+    note_in_list: RwSignal<Option<Why>>,
+    /// What waits for a person to choose a terminal.
+    to_send: RwSignal<Option<ToSend>>,
     /// Whether an answer has come since there is a review.
     is_answered: RwSignal<bool>,
     /// One that waits for the list.
@@ -175,6 +182,8 @@ impl ReviewData {
             is_list_open: cx
                 .create_rw_signal(LapceDb::global().is_comment_list_open()),
             has_copied: cx.create_rw_signal(0),
+            note_in_list: cx.create_rw_signal(None),
+            to_send: cx.create_rw_signal(None),
             review,
             is_answered: cx.create_rw_signal(false),
             step: cx.create_rw_signal(None),

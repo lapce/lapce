@@ -732,6 +732,18 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "copy_all_comments")]
     CopyAllComments,
 
+    #[strum(message = "Send Comments")]
+    #[strum(serialize = "send_comments")]
+    SendComments,
+
+    #[strum(message = "Send All Comments")]
+    #[strum(serialize = "send_all_comments")]
+    SendAllComments,
+
+    #[strum(message = "Send Comments To...")]
+    #[strum(serialize = "send_comments_to")]
+    SendCommentsTo,
+
     #[strum(message = "Mark Change as Reviewed")]
     #[strum(serialize = "mark_change")]
     MarkChange,
@@ -956,6 +968,9 @@ impl LapceWorkbenchCommand {
             | NextComment
             | CopyComments
             | CopyAllComments
+            | SendComments
+            | SendAllComments
+            | SendCommentsTo
             | MarkChange
             | MarkFunction
             | MarkFile
@@ -1111,6 +1126,8 @@ pub enum InternalCommand {
     },
     /// Tells the person why nothing is edited.
     RefuseEdit,
+    /// Asks to which terminal the comments go.
+    ChooseTerminal,
     ApplyWorkspaceEdit {
         edit: WorkspaceEdit,
     },

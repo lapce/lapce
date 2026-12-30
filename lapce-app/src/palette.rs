@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -53,7 +54,7 @@ use crate::{
     keypress::{KeyPressData, KeyPressFocus, condition::Condition},
     lsp::path_from_url,
     main_split::MainSplitData,
-    review::{ReviewData, UNCOMMITTED},
+    review::{ReviewData, UNCOMMITTED, send_to::Terminal},
     source_control::SourceControlData,
     window_tab::{CommonData, Focus},
     workspace::{LapceWorkspace, LapceWorkspaceType, SshHost},
@@ -456,8 +457,8 @@ impl PaletteData {
     }
 
     /// Get the placeholder text to use in the palette input field.
-    pub fn placeholder_text(&self) -> &'static str {
-        match self.kind.get() {
+    pub fn placeholder_text(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self.kind.get() {
             PaletteKind::SshHost => {
                 "Type [user@]host or select a previously connected workspace below"
             }
@@ -468,8 +469,15 @@ impl PaletteData {
                     "Seleft left file"
                 }
             }
+            PaletteKind::SendTo => {
+                let count = self.review.to_send().map_or(0, |of| of.count());
+                return Cow::Owned(match count {
+                    1 => "Send 1 comment to".to_string(),
+                    count => format!("Send {count} comments to"),
+                });
+            }
             _ => "",
-        }
+        })
     }
 
     /// Execute the internal behavior of the palette for the given kind. This ignores updating and
@@ -533,6 +541,7 @@ impl PaletteData {
                 self.get_scm_references();
             }
             PaletteKind::ReviewBase => self.get_review_bases(),
+            PaletteKind::SendTo => self.get_terminals(),
             PaletteKind::TerminalProfile => self.get_terminal_profiles(),
         }
     }
@@ -1262,6 +1271,18 @@ impl PaletteData {
         self.items.set(items);
     }
 
+    fn get_terminals(&self) {
+        let terminals = self.review.to_send().map(|of| of.terminals);
+        let item = |terminal: Terminal| PaletteItem {
+            filter_text: format!("{} {}", terminal.name(), terminal.hint()),
+            content: PaletteItemContent::SendTo { terminal },
+            score: 0,
+            indices: Vec::new(),
+        };
+        self.items
+            .set(terminals.into_iter().flatten().map(item).collect());
+    }
+
     fn get_review_bases(&self) {
         let item = |base, name: &str, kind| PaletteItem {
             content: PaletteItemContent::ReviewBase {
@@ -1369,6 +1390,9 @@ impl PaletteData {
     fn select(&self) {
         let index = self.index.get_untracked();
         let items = self.filtered_items.get_untracked();
+        if items.get(index).is_some_and(PaletteItem::is_out) {
+            return;
+        }
         if items.get(index).is_some_and(|item| !self.is_enabled(item)) {
             self.common
                 .internal_command
@@ -1613,6 +1637,9 @@ impl PaletteData {
                         data: Some(serde_json::json!(name.to_owned())),
                     });
                 }
+                PaletteItemContent::SendTo { terminal } => {
+                    self.review.send_to(terminal);
+                }
                 PaletteItemContent::ReviewBase { base, .. } => self
                     .common
                     .internal_command
@@ -1746,7 +1773,8 @@ impl PaletteData {
                         save: false,
                     }),
                 PaletteItemContent::SCMReference { .. } => {}
-                PaletteItemContent::ReviewBase { .. } => {}
+                PaletteItemContent::ReviewBase { .. }
+                | PaletteItemContent::SendTo { .. } => {}
                 PaletteItemContent::TerminalProfile { .. } => {}
             }
         }
@@ -1780,10 +1808,7 @@ impl PaletteData {
 
     /// Move to the next entry in the palette list, wrapping around if needed.
     fn next(&self) {
-        let index = self.index.get_untracked();
-        let len = self.filtered_items.with_untracked(|i| i.len());
-        let new_index = Movement::Down.update_index(index, len, 1, true);
-        self.index.set(new_index);
+        self.go_on(Movement::Down);
     }
 
     /// Whether `item` can be chosen. A new file has no use while review is on.
@@ -1797,15 +1822,28 @@ impl PaletteData {
                 }
             }
         );
-        !is_new_file || !self.common.is_reviewing()
+        !item.is_out() && (!is_new_file || !self.common.is_reviewing())
+    }
+
+    /// Goes on in the list till there is one that is not out.
+    fn go_on(&self, movement: Movement) {
+        let first = self.index.get_untracked();
+        let index = self.filtered_items.with_untracked(|items| {
+            let mut index = first;
+            for _ in 0..items.len() {
+                index = movement.update_index(index, items.len(), 1, true);
+                if items.get(index).is_some_and(|item| !item.is_out()) {
+                    return index;
+                }
+            }
+            first
+        });
+        self.index.set(index);
     }
 
     /// Move to the previous entry in the palette list, wrapping around if needed.
     fn previous(&self) {
-        let index = self.index.get_untracked();
-        let len = self.filtered_items.with_untracked(|i| i.len());
-        let new_index = Movement::Up.update_index(index, len, 1, true);
-        self.index.set(new_index);
+        self.go_on(Movement::Up);
     }
 
     fn next_page(&self) {
@@ -1882,7 +1920,9 @@ impl PaletteData {
         }
 
         filtered_items.sort_by(|a, b| {
-            let order = b.score.cmp(&a.score);
+            // What cannot be chosen is last, whatever is typed.
+            let order = a.is_out().cmp(&b.is_out());
+            let order = order.then(b.score.cmp(&a.score));
             match order {
                 std::cmp::Ordering::Equal => a.filter_text.cmp(&b.filter_text),
                 _ => order,

@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{
     action_button::{Action, ActionButton, ActionKey},
+    alert::wrapped,
     app::tooltip_label,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
@@ -42,6 +43,36 @@ const BEFORE_SIGN: f64 = 7.0;
 const BAR: f64 = 3.0;
 /// Below the last row.
 const BELOW: f64 = 4.0;
+
+/// What is done with the comments, in words.
+#[derive(Clone, Copy, PartialEq)]
+enum Gives {
+    Send,
+    Copy,
+}
+
+impl Gives {
+    const fn verb(self) -> &'static str {
+        match self {
+            Gives::Send => "Send",
+            Gives::Copy => "Copy",
+        }
+    }
+
+    /// The commands for the new ones and for all.
+    const fn commands(self) -> [LapceWorkbenchCommand; 2] {
+        match self {
+            Gives::Send => [
+                LapceWorkbenchCommand::SendComments,
+                LapceWorkbenchCommand::SendAllComments,
+            ],
+            Gives::Copy => [
+                LapceWorkbenchCommand::CopyComments,
+                LapceWorkbenchCommand::CopyAllComments,
+            ],
+        }
+    }
+}
 
 /// The comments of the work, while there are any.
 pub struct CommentList {
@@ -132,6 +163,7 @@ impl ListOf {
         Stack::vertical()
             .children((
                 self.head(),
+                self.note(),
                 self.rows()
                     .style(move |s| s.apply_if(!is_open.get(), |s| s.hide())),
             ))
@@ -225,62 +257,118 @@ impl ListOf {
         }
     }
 
+    /// What the button does, tracked.
+    fn gives(&self) -> impl Fn() -> Gives + Clone + use<> {
+        let sending = self.common.window_common.sending.clone();
+        move || match sending.can_send() {
+            true => Gives::Send,
+            false => Gives::Copy,
+        }
+    }
+
     fn button(&self) -> impl View + use<> {
         let config = self.common.config;
         let counts = self.counts();
         let review = self.review.clone();
+        let gives = Memo::new({
+            let gives = self.gives();
+            move |_| gives()
+        });
         let word = Memo::new(move |_| {
             if review.has_just_copied() {
                 return "Copied".to_string();
             }
+            let verb = gives.get().verb();
             match counts() {
-                (_, 0) => "Copy Again".to_string(),
-                (all, new) if new < all => format!("Copy {new} New"),
-                _ => "Copy".to_string(),
+                (_, 0) => format!("{verb} Again"),
+                (all, new) if new < all => format!("{verb} {new} New"),
+                _ => verb.to_string(),
             }
         });
         let commands = self.common.workbench_command;
-        ActionButton::new(&self.common, move || {
+        let button = ActionButton::new(&self.common, move || {
             Some(Action {
                 name: word.get(),
                 key: ActionKey::None,
             })
         })
-        .on_press(move || commands.send(LapceWorkbenchCommand::CopyComments))
+        .on_press(move || {
+            let [new, _] = gives.get_untracked().commands();
+            commands.send(new);
+        })
         .into_view()
         .style(move |s| {
             navigable(s, &config.get())
                 .padding_vert(1.0)
                 .border_top_right_radius(0.0)
                 .border_bottom_right_radius(0.0)
+        });
+        let (review, sending) = (
+            self.review.clone(),
+            self.common.window_common.sending.clone(),
+        );
+        tooltip_label(config, button, move || match gives.get() {
+            Gives::Copy => "To the clipboard".to_string(),
+            Gives::Send => match sending.went_to(&review) {
+                Some(to) => format!("To {to}"),
+                None => "To a terminal of your choice".to_string(),
+            },
         })
+    }
+
+    /// Why nothing was sent.
+    fn note(&self) -> impl View + use<> {
+        let config = self.common.config;
+        let review = self.review.clone();
+        let note = Memo::new(move |_| review.note_in_list());
+        Label::new(move || note.get().map(|why| why.words()).unwrap_or_default())
+            .style(move |s| {
+                wrapped(s)
+                    .width_full()
+                    .padding_horiz(PADDING)
+                    .padding_bottom(5.0)
+                    .selectable(false)
+                    .color(config.get().color(LapceColor::PANEL_FOREGROUND))
+                    .apply_if(note.with(Option::is_none), |s| s.hide())
+            })
     }
 
     fn more(&self) -> impl View + use<> {
         let config = self.common.config;
         let counts = self.counts();
+        let gives = self.gives();
         let commands: Listener<LapceWorkbenchCommand> =
             self.common.workbench_command;
         let menu = move || {
-            let (all, new) = Effect::untrack(&counts);
+            let ((all, new), can_send) =
+                Effect::untrack(|| (counts(), gives() == Gives::Send));
             let send = move |command: LapceWorkbenchCommand| {
                 move || commands.send(command.clone())
             };
-            let first = match new {
-                0 => "Copy Again".to_string(),
-                new if new < all => format!("Copy {new} New"),
-                1 => "Copy 1 Comment".to_string(),
-                new => format!("Copy {new} Comments"),
+            let add = |menu: Menu, gives: Gives| {
+                let verb = gives.verb();
+                let [of_new, of_all] = gives.commands();
+                let first = match new {
+                    0 => format!("{verb} Again"),
+                    new if new < all => format!("{verb} {new} New"),
+                    1 => format!("{verb} 1 Comment"),
+                    new => format!("{verb} {new} Comments"),
+                };
+                let menu = menu.item(first, |item| item.action(send(of_new)));
+                match new > 0 && new < all {
+                    true => menu.item(format!("{verb} All {all}"), |item| {
+                        item.action(send(of_all))
+                    }),
+                    false => menu,
+                }
             };
-            let menu = Menu::new().item(first, |item| {
-                item.action(send(LapceWorkbenchCommand::CopyComments))
-            });
-            match new > 0 && new < all {
-                true => menu.item(format!("Copy All {all}"), |item| {
-                    item.action(send(LapceWorkbenchCommand::CopyAllComments))
+            let menu = match can_send {
+                true => add(Menu::new(), Gives::Send).item("Send To...", |item| {
+                    item.action(send(LapceWorkbenchCommand::SendCommentsTo))
                 }),
-                false => menu,
-            }
+                false => Menu::new(),
+            };
+            add(menu, Gives::Copy)
         };
         let arrow =
             Svg::new(move || config.get().ui_svg(LapceIcons::DROPDOWN_ARROW)).style(
@@ -298,7 +386,7 @@ impl ListOf {
             })
             .semantics(|node| {
                 node.set_role(Role::Button);
-                node.set_label("More Ways to Copy");
+                node.set_label("More Ways");
             })
             .style(move |s| {
                 let config = config.get();
@@ -498,7 +586,7 @@ impl RowSign {
             RowSign::NoChanges => "Its file has no changes any more",
             RowSign::Gone => "Its line is gone",
             RowSign::Changed => "Its line has changed",
-            RowSign::New => "Not copied yet",
+            RowSign::New => "Not sent or copied yet",
         }
     }
 

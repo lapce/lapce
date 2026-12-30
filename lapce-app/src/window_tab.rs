@@ -1527,7 +1527,12 @@ impl WindowTabData {
                 self.toggle_container_visual(&PanelContainerPosition::Bottom);
             }
             ToggleTerminalFocus => {
-                self.toggle_panel_focus(PanelKind::Terminal);
+                let sending = &self.common.window_common.sending;
+                if !(self.is_panel_focused(PanelKind::Terminal)
+                    && sending.go_back(self))
+                {
+                    self.toggle_panel_focus(PanelKind::Terminal);
+                }
             }
             ToggleSourceControlFocus => {
                 self.toggle_panel_focus(PanelKind::SourceControl);
@@ -1651,6 +1656,9 @@ impl WindowTabData {
             NextComment => self.review.go_to_next_comment(),
             CopyComments => self.review.copy_comments(false),
             CopyAllComments => self.review.copy_comments(true),
+            SendComments => self.review.send_comments(false, false),
+            SendAllComments => self.review.send_comments(true, false),
+            SendCommentsTo => self.review.send_comments(false, true),
             OtherSideOfDiff => {
                 if let Some(diff) = Effect::untrack(|| self.main_split.active_diff())
                 {
@@ -2096,6 +2104,9 @@ impl WindowTabData {
                 self.main_split.run_code_action(plugin_id, action);
             }
             InternalCommand::RefuseEdit => self.refuse_edit(),
+            InternalCommand::ChooseTerminal => {
+                self.palette.run(PaletteKind::SendTo);
+            }
             InternalCommand::ApplyWorkspaceEdit { edit } => {
                 self.main_split.apply_workspace_edit(&edit);
             }
@@ -3417,11 +3428,12 @@ impl WindowTabData {
         });
     }
 
-    /// A key or a press of the pointer takes the note under the caret away.
+    /// A key or a press of the pointer takes the note under the caret away, and that in the list.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);
         }
+        self.review.leave_note_in_list();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.
@@ -3552,7 +3564,7 @@ impl WindowTabData {
             && self.panel.is_panel_visible(&kind)
     }
 
-    fn hide_panel(&self, kind: PanelKind) {
+    pub(crate) fn hide_panel(&self, kind: PanelKind) {
         self.panel.hide_panel(&kind);
         self.common.focus.set(Focus::Workbench);
     }

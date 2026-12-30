@@ -756,7 +756,7 @@ pub fn a_copy_without_numbers_says_so_and_ends_with_its_window() {
         lapce.settle();
     };
     wait(&mut lapce);
-    assert_eq!(note(&lapce), Some(Why::NotSavedYet));
+    assert_eq!(note(&lapce), Some(Why::NotSavedYet { sends: false }));
     assert_eq!(clipboard(&lapce), "nothing");
     press_shift(&mut lapce, "Y");
     lapce.with_app(|app| {

@@ -1,6 +1,11 @@
 //! What is done with the comments of the work all together: they are gone through and copied.
 
-use std::{cell::Cell, path::Path, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use floem::reactive::Scope;
 use floem::{
@@ -12,11 +17,13 @@ use super::{
     ReviewData,
     copied_text::text_to_copy,
     listed::{ListedComment, ListedComments},
+    sent_text::text_to_send,
 };
 use crate::{
     caret_note::Why,
     db::LapceDb,
     editor::{
+        EditorData,
         diff_rows::Side,
         location::{EditorLocation, EditorPosition},
     },
@@ -30,6 +37,14 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// How long the button says that it has copied.
 const SAYS_COPIED: Duration = Duration::from_secs(2);
+
+/// Comments of the work, as the texts that are made of them.
+pub(super) struct Chosen {
+    /// Each by its id, with its text.
+    pub ids: Vec<(String, String)>,
+    pub to_copy: String,
+    pub to_send: String,
+}
 
 impl ReviewData {
     /// The comments in their order while the panel is in sight, tracked.
@@ -115,9 +130,14 @@ impl ReviewData {
         });
     }
 
-    /// Puts those that are new since they were last copied on the clipboard, or all of them if none
-    /// is or `takes_all`.
-    pub fn copy_comments(&self, takes_all: bool) {
+    /// Gives `then` those that are new since they were last sent or copied, or all of them if none is
+    /// or `takes_all`. If there is none, or they have no numbers, it says so.
+    pub(super) fn with_chosen(
+        &self,
+        takes_all: bool,
+        sends: bool,
+        then: impl FnOnce(Chosen) + 'static,
+    ) {
         self.commented.close();
         if let Some(comments) = self.commented.comments.get_untracked() {
             // Its number comes from there.
@@ -125,11 +145,21 @@ impl ReviewData {
         }
         let review = self.clone();
         self.once_listed(ListedComments::is_settled, move |listed, is_settled| {
-            review.copy(listed, is_settled, takes_all)
+            match review.chosen(listed, is_settled, takes_all, sends) {
+                Ok(chosen) => then(chosen),
+                Err(why) if sends => review.tell_of_sending(why),
+                Err(why) => review.tell(why),
+            }
         });
     }
 
-    fn copy(&self, listed: &ListedComments, is_settled: bool, takes_all: bool) {
+    fn chosen(
+        &self,
+        listed: &ListedComments,
+        is_settled: bool,
+        takes_all: bool,
+        sends: bool,
+    ) -> Result<Chosen, Why> {
         let all = listed.listed().get_untracked();
         let ids = |is_wanted: &dyn Fn(&ListedComment) -> bool| {
             let wanted = all.iter().filter(|of| is_wanted(of));
@@ -141,34 +171,85 @@ impl ReviewData {
         }
         let (heading, to_copy) = listed.to_copy(&wanted);
         if wanted.is_empty() {
-            return self.tell(Why::NoComments);
+            return Err(Why::NoComments);
         }
         // One without a number would be left out, and nobody would know.
         if !is_settled && to_copy.len() < wanted.len() {
-            return self.tell(Why::NotSavedYet);
+            return Err(Why::NotSavedYet { sends });
         }
-        if let Err(err) = Clipboard::set_contents(text_to_copy(&heading, &to_copy)) {
+        Ok(Chosen {
+            to_copy: text_to_copy(&heading, &to_copy),
+            to_send: text_to_send(&heading, &to_copy),
+            ids: wanted
+                .into_iter()
+                .map(|id| {
+                    let text = self.comment_text(&id);
+                    (id, text)
+                })
+                .collect(),
+        })
+    }
+
+    /// Puts them on the clipboard.
+    pub fn copy_comments(&self, takes_all: bool) {
+        let review = self.clone();
+        self.with_chosen(takes_all, false, move |chosen| {
+            if review.copy(&chosen) {
+                review.tell(Why::Copied(chosen.ids.len()));
+            }
+        });
+    }
+
+    /// The agent has them, or gets them from the clipboard.
+    pub(super) fn are_given(&self, chosen: &Chosen) {
+        for (id, text) in &chosen.ids {
+            // One that was changed meanwhile is new again.
+            if self.comment_text(id) == *text {
+                self.commented.change(id, |comment| comment.set_copied());
+            }
+        }
+    }
+
+    fn comment_text(&self, id: &str) -> String {
+        let comments = self.commented.comments.get_untracked();
+        let text = comments.and_then(|of| of.one(id).text().try_get_untracked());
+        text.unwrap_or_default()
+    }
+
+    pub(super) fn copy(&self, chosen: &Chosen) -> bool {
+        if let Err(err) = Clipboard::set_contents(chosen.to_copy.clone()) {
             let message = format!("The comments could not be copied: {err:?}");
-            return self.main_split.common.show_error("Copy Comments", message);
+            self.main_split.common.show_error("Copy Comments", message);
+            return false;
         }
-        for id in &wanted {
-            self.commented.change(id, |comment| comment.set_copied());
-        }
+        self.are_given(chosen);
         self.has_copied.update(|copied| *copied += 1);
         let has_copied = self.has_copied;
         Timer::after(SAYS_COPIED, move || {
             has_copied.try_update(|copied| *copied -= 1);
         });
-        self.tell(Why::Copied(wanted.len()));
+        true
     }
 
     /// Says it under the caret of the editor that has the keys, if one has them.
     pub(super) fn tell(&self, why: Why) {
-        let has_keys =
-            self.main_split.common.focus.get_untracked() == Focus::Workbench;
-        if let Some(editor) = self.main_split.key_editor().filter(|_| has_keys) {
+        if let Some(editor) = self.editor_with_keys() {
             editor.show_note(why);
         }
+    }
+
+    /// Says it there, or else in the list of comments.
+    pub(super) fn tell_of_sending(&self, why: Why) {
+        match self.editor_with_keys() {
+            Some(editor) => editor.show_note(why),
+            None => self.note_in_list.set(Some(why)),
+        }
+    }
+
+    fn editor_with_keys(&self) -> Option<EditorData> {
+        let has_keys =
+            self.main_split.common.focus.get_untracked() == Focus::Workbench;
+        self.main_split.key_editor().filter(|_| has_keys)
     }
 
     /// Goes to the next comment after the caret in all files, and after the last one to the first.
@@ -243,14 +324,39 @@ impl ReviewData {
     }
 
     pub fn go_to_comment(&self, comment: &ListedComment) {
-        let root = self
-            .commented
-            .work
-            .with_untracked(|work| Some(work.as_ref()?.as_ref()?.root.clone()));
-        let (Some(root), Some((is_old, line))) = (root, comment.goes_to()) else {
+        let Some((is_old, line)) = comment.goes_to() else {
             return;
         };
-        let path = root.join(&comment.file);
+        if comment.is_file_gone && !self.is_in_review(&comment.file) {
+            let message = format!("{} is gone.", comment.file);
+            self.main_split.common.show_error("Go to Comment", message);
+        } else {
+            self.go_to_line(&comment.file, is_old, line);
+        }
+    }
+
+    fn path_of(&self, file: &str) -> Option<PathBuf> {
+        let work = self.commented.work;
+        work.with_untracked(|work| Some(work.as_ref()?.as_ref()?.root.join(file)))
+    }
+
+    fn is_in_review(&self, file: &str) -> bool {
+        let path = self.path_of(file);
+        path.is_some_and(|path| {
+            self.review.with_untracked(|review| {
+                let Some(Ok(review)) = review else {
+                    return false;
+                };
+                super::find(&review.files, &path).is_ok()
+            })
+        })
+    }
+
+    /// Opens a file by its name from the root of the repository, as its difference if it has one.
+    pub(super) fn go_to_line(&self, file: &str, is_old: bool, line: usize) {
+        let Some(path) = self.path_of(file) else {
+            return;
+        };
         let listed = self.review.with_untracked(|review| {
             let files = &review.as_ref()?.as_ref().ok()?.files;
             Some(files[super::find(files, &path).ok()?].clone())
@@ -264,24 +370,19 @@ impl ReviewData {
             }
             return;
         }
-        if comment.is_file_gone {
-            let message = format!("{} is gone.", comment.file);
-            self.main_split.common.show_error("Go to Comment", message);
-        } else {
-            let location = EditorLocation {
-                path,
-                position: Some(EditorPosition::Line(line)),
-                scroll_offset: None,
-                ignore_unconfirmed: false,
-                same_editor_tab: false,
-            };
-            self.main_split.go_to_location(location, None);
-        }
+        let location = EditorLocation {
+            path,
+            position: Some(EditorPosition::Line(line)),
+            scroll_offset: None,
+            ignore_unconfirmed: false,
+            same_editor_tab: false,
+        };
+        self.main_split.go_to_location(location, None);
     }
 
     /// The file of the active editor from the root of the repository, whether its caret is in the old
     /// text, and the line there.
-    fn place_of_caret(&self) -> Option<(String, bool, usize)> {
+    pub(super) fn place_of_caret(&self) -> Option<(String, bool, usize)> {
         Effect::untrack(|| {
             let file = self.name_of(&self.main_split.active_path()?)?;
             let (side, line) = match self.main_split.active_diff() {

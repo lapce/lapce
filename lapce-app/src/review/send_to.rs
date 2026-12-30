@@ -13,8 +13,8 @@ pub struct Terminal {
     /// Whether the program has asked for pastes as one piece.
     pub takes_pastes: bool,
     pub is_in_this_tab: bool,
-    /// Whether its machine is the one that the work is on.
-    pub is_on_this_machine: bool,
+    /// Its machine, if that is not the one that the work is on.
+    pub other_machine: Option<String>,
 }
 
 /// Where the comments of a piece of work went last.
@@ -31,6 +31,8 @@ pub enum NotSent {
     LeadsElsewhere(String),
     NoPastes(String),
     NotKnown,
+    /// Whether it has them is not known.
+    NoAnswer,
 }
 
 impl NotSent {
@@ -42,6 +44,7 @@ impl NotSent {
             }
             NotSent::NoPastes(name) => format!("{name} takes no paste as one piece"),
             NotSent::NotKnown => "what runs in the terminal is not known".into(),
+            NotSent::NoAnswer => "the terminal has not answered".into(),
         }
     }
 }
@@ -79,7 +82,35 @@ impl Terminal {
         };
         let is_in =
             |folder: &Path| root.is_some_and(|root| folder.starts_with(root));
-        self.is_on_this_machine && folder.is_some_and(is_in)
+        self.other_machine.is_none() && folder.is_some_and(is_in)
+    }
+
+    /// The title, with the program if that does not say it.
+    pub fn name(&self) -> String {
+        let title = self.title.trim();
+        match &self.in_front {
+            InFront::Program(program)
+                if !title.to_lowercase().contains(&program.name.to_lowercase()) =>
+            {
+                format!("{title} {}", program.name).trim().to_string()
+            }
+            _ => title.to_string(),
+        }
+    }
+
+    /// What tells it from others, or why it cannot be chosen.
+    pub fn hint(&self) -> String {
+        let program = match self.taker() {
+            Ok(program) => program,
+            Err(why) => return why.words(),
+        };
+        let other_tab = (!self.is_in_this_tab).then(|| "another window tab".into());
+        let hints = [
+            program.branch.clone(),
+            other_tab,
+            self.other_machine.clone(),
+        ];
+        hints.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -147,7 +178,7 @@ mod tests {
             in_front,
             takes_pastes: true,
             is_in_this_tab: false,
-            is_on_this_machine: true,
+            other_machine: None,
         }
     }
 
@@ -233,7 +264,7 @@ mod tests {
         let mut in_tab = agent("in the tab", "/other");
         in_tab.is_in_this_tab = true;
         let mut elsewhere = agent("the same folder elsewhere", "/work");
-        elsewhere.is_on_this_machine = false;
+        elsewhere.other_machine = Some("ssh://box".into());
         let beside = agent("beside", "/work-too");
         let in_work = agent("in the work", "/work/lapce-app");
         let last = agent("last", "/other");
@@ -294,5 +325,22 @@ mod tests {
                 goes => panic!("{goes:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_row_tells_what_the_title_does_not() {
+        let mut one = agent("fix the panel", "/work");
+        if let InFront::Program(program) = &mut one.in_front {
+            program.branch = Some("review-panel".into());
+        }
+        assert_eq!(one.name(), "fix the panel agent");
+        assert_eq!(one.hint(), "review-panel, another window tab");
+        one.is_in_this_tab = true;
+        assert_eq!(one.hint(), "review-panel");
+        one.other_machine = Some("ssh://box".into());
+        assert_eq!(one.hint(), "review-panel, ssh://box");
+        assert_eq!(agent("Agent: fix", "/work").name(), "Agent: fix");
+        assert_eq!(agent("", "/work").name(), "agent");
+        assert_eq!(shell("one").hint(), "zsh would run the lines");
     }
 }
