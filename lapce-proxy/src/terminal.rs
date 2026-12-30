@@ -23,6 +23,7 @@ use alacritty_terminal::{
 use anyhow::{Result, bail};
 use crossbeam_channel::{Receiver, Sender};
 use directories::BaseDirs;
+use lapce_core::panics::or_error;
 use lapce_rpc::{
     core::CoreRpcHandler,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
@@ -179,7 +180,12 @@ impl Terminal {
         };
         let pty = over_a_race(|| {
             let _starting = lapce_core::process::starting();
-            alacritty_terminal::tty::new(&options, size, 0)
+            let open = || tty::new(&options, size, 0);
+            // On Windows it panics where the program or the folder is not there.
+            match cfg!(windows) {
+                true => or_error(open).map_err(io::Error::other)?,
+                false => open(),
+            }
         })?;
 
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -532,6 +538,32 @@ impl State {
     #[inline]
     fn set_current(&mut self, new: Option<Writing>) {
         self.writing = new;
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use lapce_rpc::terminal::{TermId, TerminalProfile};
+
+    use super::Terminal;
+
+    #[test]
+    fn a_program_or_a_folder_that_is_none_is_an_error() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let start = |program: &str, workdir| {
+            let profile = TerminalProfile {
+                name: "test".to_string(),
+                command: Some(program.to_string()),
+                arguments: None,
+                workdir,
+                environment: None,
+            };
+            Terminal::new(TermId::next(), profile, 50, 10)
+        };
+        assert!(start("no-such-program", None).is_err());
+        let file = url::Url::from_file_path(file.path()).unwrap();
+        assert!(start(shell, Some(file)).is_err());
     }
 }
 

@@ -38,6 +38,9 @@ pub fn install(logs: Option<PathBuf>, notice: bool) {
         notice: Arc::new(Notice::new(notice)),
     };
     std::panic::set_hook(Box::new(move |info| {
+        if lapce_core::panics::is_expected() {
+            return;
+        }
         crashes.panicked(info, &default);
         crashes.notice.wait_on_main_thread();
     }));
