@@ -144,7 +144,7 @@ fn in_the_tab(lapce: &Lapce, act: impl FnOnce(&WindowTabData) + Send + 'static) 
 }
 
 /// Waits till nothing is left to be done but what git does.
-fn settle_but_for_git(lapce: &mut Lapce) {
+pub fn settle_but_for_git(lapce: &mut Lapce) {
     let begun = Instant::now();
     loop {
         let Err(pending) = lapce.settle_within(Duration::from_millis(100)) else {

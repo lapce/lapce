@@ -345,7 +345,7 @@ impl WorkList {
             Some(WorkRow {
                 git: Some(work), ..
             }) => self.tab.open_work(&work, in_new_window),
-            Some(row) => self.view_on_github(&row),
+            Some(row) => self.tab.ask_for_pull_request(row),
             None => {}
         }
     }
@@ -365,9 +365,11 @@ impl WorkList {
             None => (None, false),
         };
         let has_folder = work.as_ref().is_some_and(|work| work.worktree.is_some());
-        let can_have_one = work
-            .as_ref()
-            .is_some_and(|work| matches!(work.id, WorkId::Branch(_)));
+        // As a pull request has, and a branch.
+        let can_have_one = match &work {
+            Some(work) => matches!(work.id, WorkId::Branch(_)),
+            None => pr,
+        };
         let is_elsewhere = work.is_some_and(|work| !work.is_this_windows);
         let open = |in_new_window| {
             let (it, id) = (self.clone(), id.clone());
@@ -891,7 +893,7 @@ impl Place {
         match self {
             Self::Worktree => "Worktree",
             Self::Branch => "Branch without a worktree",
-            Self::NotHere => "View on GitHub",
+            Self::NotHere => "Pull request without a branch here",
         }
     }
 }

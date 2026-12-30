@@ -28,9 +28,6 @@ pub const ANSWERS: &str = "LAPCE_TEST_GH";
 
 const PROGRAM: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
 
-/// What opens a page on Linux.
-const OPENS: &str = "xdg-open";
-
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("gh")
 }
@@ -43,17 +40,21 @@ pub fn answers_of(test: &str) -> PathBuf {
 pub fn path() -> OsString {
     static PATH: OnceLock<OsString> = OnceLock::new();
     let path = PATH.get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let is_there = std::env::split_paths(&path)
+            .next()
+            .is_some_and(|first| first.starts_with(folder()));
+        if is_there {
+            return path;
+        }
         let of_this = folder().join(format!("of-{}", std::process::id()));
         std::fs::create_dir_all(&of_this).unwrap();
         let this = std::env::current_exe().unwrap();
-        for name in [PROGRAM, OPENS] {
-            let program = of_this.join(name);
-            let _ = std::fs::remove_file(&program);
-            if std::fs::hard_link(&this, &program).is_err() {
-                std::fs::copy(&this, &program).unwrap();
-            }
+        let program = of_this.join(PROGRAM);
+        let _ = std::fs::remove_file(&program);
+        if std::fs::hard_link(&this, &program).is_err() {
+            std::fs::copy(&this, &program).unwrap();
         }
-        let path = std::env::var_os("PATH").unwrap_or_default();
         let all = std::iter::once(of_this).chain(std::env::split_paths(&path));
         std::env::join_paths(all).unwrap()
     });
@@ -66,23 +67,15 @@ pub fn clean_up() {
     let _ = std::fs::remove_dir_all(of_this);
 }
 
-fn is(program: &str) -> bool {
-    let name = std::env::args_os().next().unwrap_or_default();
-    Path::new(&name).file_stem() == Some(program.as_ref())
-}
-
 pub fn is_gh() -> bool {
-    is("gh") || is(OPENS)
+    let name = std::env::args_os().next().unwrap_or_default();
+    Path::new(&name).file_stem() == Some("gh".as_ref())
 }
 
 pub fn play() -> ! {
     let folder = PathBuf::from(std::env::var_os(ANSWERS).unwrap());
     let words: Vec<_> = std::env::args().skip(1).collect();
     let is_there = folder.exists();
-    if is(OPENS) {
-        std::fs::write(folder.join("opened"), &words[0]).unwrap();
-        std::process::exit(0);
-    }
     if is_there {
         let mut calls = std::fs::OpenOptions::new()
             .append(true)
@@ -240,7 +233,7 @@ fn at(seconds_ago: i64) -> String {
 }
 
 /// As pushed without `-u`. Its commit.
-fn push(fixture: &Fixture, name: &str, commit: &str) -> String {
+pub fn push(fixture: &Fixture, name: &str, commit: &str) -> String {
     let folder = fixture.workspace();
     let to = format!("refs/remotes/origin/{name}");
     git_in(folder, &["update-ref", &to, commit]);
@@ -288,6 +281,9 @@ pub fn of_each_state() -> (Fixture, PathBuf) {
     let mut theirs = pull_request(22, "theirs");
     theirs["updatedAt"] = at(5 * 60 + 20).into();
     theirs["author"]["login"] = "ann".into();
+    theirs["headRepository"]["nameWithOwner"] = "ann/lapce".into();
+    theirs["headRepositoryOwner"]["login"] = "ann".into();
+    theirs["isCrossRepository"] = true.into();
     let lists = json!({
         "own": {"nodes": [keys, panel, elsewhere]},
         "asked": {"nodes": [theirs]},
@@ -411,8 +407,8 @@ pub fn the_number_of_a_pull_request_is_never_cut() {
     assert_eq!(taken_by_number.len(), 1, "{taken_by_number:?}");
 }
 
-pub fn a_pull_request_opens_its_page() {
-    let (fixture, folder) = of_each_state();
+pub fn the_menu_of_a_pull_request_has_its_page() {
+    let (fixture, _) = of_each_state();
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     wait_for_rows(&mut lapce, "all", &OF_ALL);
@@ -420,7 +416,7 @@ pub fn a_pull_request_opens_its_page() {
     let theirs = "Pull request 22, The title of 22";
     assert_eq!(
         of(&mut lapce, theirs),
-        "(Open) | (Open in New Window) | - | View on GitHub"
+        "Open | (Open in New Window) | - | View on GitHub"
     );
     let keys = "Pull request 12, The title of 12";
     assert_eq!(
@@ -428,13 +424,6 @@ pub fn a_pull_request_opens_its_page() {
         "Open | (Open in New Window) | - | View on GitHub"
     );
     assert_eq!(of(&mut lapce, "work"), "Open | (Open in New Window)");
-    if cfg!(target_os = "linux") {
-        lapce.click_node(&format!("ListBoxOption \"{theirs}\""));
-        let page = "https://github.com/lapce/lapce/pull/22";
-        lapce.wait_until("its page", || {
-            std::fs::read_to_string(folder.join("opened")).is_ok_and(|of| of == page)
-        });
-    }
 }
 
 pub fn calls(folder: &Path, of: &str) -> usize {
@@ -446,6 +435,9 @@ pub fn of_lapce() -> Fixture {
     let fixture = work_of_each_kind();
     let url = "https://github.com/lapce/lapce";
     git_in(fixture.workspace(), &["remote", "add", "origin", url]);
+    // No test asks the real one.
+    let never = ["config", "protocol.https.allow", "never"];
+    git_in(fixture.workspace(), &never);
     fixture
 }
 
