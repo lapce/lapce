@@ -32,6 +32,9 @@ use crate::{
 pub struct TabsInfo {
     pub active_tab: usize,
     pub workspaces: Vec<LapceWorkspace>,
+    /// By which name the unsaved texts of each are kept. Empty for new ones.
+    #[serde(default)]
+    pub unsaved: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +76,15 @@ pub struct WindowCommonData {
     pub comments: AllComments,
     /// One for all windows.
     pub marks: AllMarks,
+}
+
+impl WindowCommonData {
+    /// Has the input method drop what it still shows, which is text now.
+    pub fn flush_input_method(&self) {
+        let window = self.app_view_id.get_untracked().window();
+        window.set_ime_allowed(false);
+        window.set_ime_allowed(true);
+    }
 }
 
 /// `WindowData` is the application model for a top-level window.
@@ -178,9 +190,14 @@ impl WindowData {
             marks,
         });
 
+        let mut names = info.tabs.unsaved.into_iter();
         for w in info.tabs.workspaces {
-            let window_tab =
-                Rc::new(WindowTabData::new(cx, Arc::new(w), common.clone()));
+            let window_tab = Rc::new(WindowTabData::again(
+                cx,
+                Arc::new(w),
+                common.clone(),
+                names.next(),
+            ));
             window_tabs.update(|window_tabs| {
                 window_tabs.push_back((cx.create_rw_signal(0), window_tab));
             });
@@ -276,9 +293,7 @@ impl WindowData {
         match cmd {
             WindowCommand::SetWorkspace { workspace } => {
                 let db = LapceDb::global();
-                if let Err(err) = db.update_recent_workspace(&workspace) {
-                    tracing::error!("{:?}", err);
-                }
+                db.update_recent_workspace(&workspace);
 
                 if let Some(tab) = self.active_window_tab() {
                     tab.common.commented.close();
@@ -287,12 +302,7 @@ impl WindowData {
                 self.window_tabs.with_untracked(|window_tabs| {
                     if !window_tabs.is_empty() {
                         let active = window_tabs.len().saturating_sub(1).min(active);
-                        db.put_back_unsaved_tabs(&window_tabs[active].1);
-                        if let Err(err) =
-                            db.insert_window_tab(window_tabs[active].1.clone())
-                        {
-                            tracing::error!("{:?}", err);
-                        }
+                        db.end_tab(&window_tabs[active].1);
                     }
                 });
 
@@ -317,9 +327,7 @@ impl WindowData {
             }
             WindowCommand::NewWorkspaceTab { workspace, end } => {
                 let db = LapceDb::global();
-                if let Err(err) = db.update_recent_workspace(&workspace) {
-                    tracing::error!("{:?}", err);
-                }
+                db.update_recent_workspace(&workspace);
 
                 let window_tab = Rc::new(WindowTabData::new(
                     self.scope,
@@ -377,11 +385,7 @@ impl WindowData {
                     if index < window_tabs.len() {
                         let (_, old_window_tab) = window_tabs.remove(index);
                         old_window_tab.proxy.shutdown();
-                        let db = LapceDb::global();
-                        db.put_back_unsaved_tabs(&old_window_tab);
-                        if let Err(err) = db.save_window_tab(old_window_tab) {
-                            tracing::error!("{:?}", err);
-                        }
+                        LapceDb::global().end_tab(&old_window_tab);
                     }
                 });
 
@@ -473,6 +477,11 @@ impl WindowData {
             .iter()
             .map(|(_, t)| (*t.workspace).clone())
             .collect();
+        let db = LapceDb::global();
+        let unsaved = self.window_tabs.with_untracked(|tabs| {
+            let ids = tabs.iter().map(|(_, tab)| tab.window_tab_id);
+            ids.map(|id| db.name_of_unsaved(id)).collect()
+        });
         WindowInfo {
             size: self.common.size.get_untracked(),
             pos: self.position.get_untracked(),
@@ -480,6 +489,7 @@ impl WindowData {
             tabs: TabsInfo {
                 active_tab: self.active.get_untracked(),
                 workspaces,
+                unsaved,
             },
         }
     }

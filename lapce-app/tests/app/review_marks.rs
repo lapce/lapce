@@ -15,7 +15,12 @@ use lapce_app::{
         unified::DiffView,
     },
     panel::kind::PanelKind,
-    review::{Step, mark::Reviewed, reviewed::Whole},
+    review::{
+        Step,
+        diff_marks::LineMark,
+        mark::{Lines, Reviewed},
+        reviewed::Whole,
+    },
     window_tab::{Focus, WindowTabData},
 };
 
@@ -56,7 +61,7 @@ fn reading(fixture: Fixture) -> Lapce {
     lapce
 }
 
-fn open(lapce: &mut Lapce, name: &'static str) {
+pub fn open(lapce: &mut Lapce, name: &'static str) {
     open_from_the_list(lapce, name);
     wait_for_kind(lapce, name, true);
     known(lapce);
@@ -498,6 +503,29 @@ pub fn a_box_marks_its_change_and_that_of_the_file_all() {
     }
 }
 
+pub fn u_puts_marks_back_that_a_box_has_taken_off() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    lapce.click_node("CheckBox \"File, not reviewed\"");
+    is_reviewed(&mut lapce, &[All, All]);
+    lapce.click_node("CheckBox \"File, reviewed\"");
+    is_reviewed(&mut lapce, &[Open, Open]);
+    press(&mut lapce, "u");
+    is_reviewed(&mut lapce, &[All, All]);
+
+    // A line that is written since gets none.
+    lapce.click_node("CheckBox \"File, reviewed\"");
+    is_reviewed(&mut lapce, &[Open, Open]);
+    let newer = text("a.txt", true).replace("a.txt new 20", "newer");
+    write(&mut lapce, "a.txt", format!("above\n{newer}"));
+    press(&mut lapce, "u");
+    // The removed line has its mark, and what stands in its place none.
+    is_reviewed(&mut lapce, &[Open, Part, All]);
+    press(&mut lapce, "u");
+    is_reviewed(&mut lapce, &[Open; 3]);
+    press(&mut lapce, "u");
+    assert_eq!(note(&lapce).as_deref(), Some("Nothing to undo."));
+}
+
 /// The box of a high change stays in view as its first line goes.
 pub fn the_box_of_a_change_stays_in_view_with_it() {
     let alike = numbered("alike", 30);
@@ -715,6 +743,82 @@ pub fn what_cannot_be_opened_is_named_at_the_end() {
     assert!(!sees(&mut lapce, "Button \"Copy Comments"));
 }
 
+pub fn u_takes_nothing_back_on_another_branch() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    let of_branch = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let work = tab.review.work().flatten();
+            format!("{:?}", work.unwrap().name)
+        })
+    };
+    git_in(&folder, &["checkout", "-q", "-b", "other"]);
+    lapce.wait_until_app("the other", |lapce| of_branch(lapce).contains("other"));
+    wait_for_the_work(&mut lapce);
+    known(&mut lapce);
+    let before = reviewed(&lapce);
+    press(&mut lapce, "u");
+    assert_eq!(note(&lapce).as_deref(), Some("Nothing to undo."));
+    assert_eq!(reviewed(&lapce), before);
+    git_in(&folder, &["checkout", "-q", "main"]);
+    lapce.wait_until_app("main", |lapce| of_branch(lapce).contains("main"));
+    is_reviewed(&mut lapce, &[All, Open]);
+}
+
+/// Of a change that is reviewed in part each line is drawn as what it is.
+pub fn each_line_shows_how_far_its_change_is_reviewed() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    let more = text("a.txt", true).replace("a.txt new 20\n", "a.txt new 20\nmore\n");
+    write(&mut lapce, "a.txt", more);
+    is_reviewed(&mut lapce, &[Part, Open]);
+    let marks = read_first_tab(&lapce, |tab| {
+        Effect::untrack(|| {
+            let marks = active_diff(tab).marks().unwrap();
+            [
+                (Left, 19),
+                (Right, 19),
+                (Right, 20),
+                (Left, 149),
+                (Right, 150),
+            ]
+            .map(|(side, line)| marks.of_line(side, line))
+        })
+    });
+    let (done, part) = (LineMark::Reviewed, LineMark::OpenInPart);
+    assert_eq!(marks, [done, done, part, LineMark::Open, LineMark::Open]);
+}
+
+pub fn a_file_that_nobody_has_marked_has_no_box_with_review_off() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    assert!(sees(&mut lapce, "CheckBox \"File, not reviewed\""));
+    turn_off(&mut lapce);
+    assert!(!sees(&mut lapce, "CheckBox \"File,"));
+}
+
+/// Another program writes one of the two before the list is told of it.
+pub fn what_changed_before_it_was_marked_with_others_is_left() {
+    let fixture = files(&["a.txt"], &[]);
+    let folder = fixture.workspace().to_path_buf();
+    write_picture(&folder, "one.png", 1);
+    write_picture(&folder, "two.png", 2);
+    let mut lapce = reading_a(fixture, DiffView::Unified);
+    lapce.click_node("CheckBox \"File, not reviewed\"");
+    is_reviewed(&mut lapce, &[All, All]);
+    with_first_tab(&mut lapce, move |tab| {
+        write_picture(&folder, "two.png", 3);
+        let names = ["one.png", "two.png"].map(str::to_string);
+        tab.review.mark_files(&names);
+    });
+    lapce.wait_until_app("the one that is left", |lapce| name(lapce) == "two.png");
+    lapce.settle();
+    assert_eq!(note(&lapce), None);
+    wait_in_the_list(&mut lapce, &[("one.png", All), ("two.png", Open)]);
+}
+
 const RUST: &str = "\
 fn one() {
     1
@@ -763,6 +867,24 @@ pub fn shift_r_marks_the_changes_of_a_function() {
     shift_r(&mut lapce);
     is_reviewed(&mut lapce, &[All, Open]);
     assert_eq!(seat(&lapce).line, 9, "the next change");
+}
+
+/// They stand above the function, in what is before it.
+pub fn shift_r_leaves_what_was_removed_above_the_function() {
+    let old = RUST.replace("fn two", "// of two\nfn two");
+    let new = RUST.replace("    2\n", "    20\n");
+    let fixture = Fixture::new()
+        .file("a.rs", &old)
+        .git("main", &[("a.rs", &new)]);
+    let mut lapce = reading(fixture);
+    show_as(&mut lapce, DiffView::Unified);
+    open(&mut lapce, "a.rs");
+    make_tree(&mut lapce, Left);
+    make_tree(&mut lapce, Right);
+    known(&mut lapce);
+    put_caret_on(&mut lapce, Right, 5, 0);
+    shift_r(&mut lapce);
+    is_reviewed(&mut lapce, &[Open, All]);
 }
 
 fn shift_r(lapce: &mut Lapce) {
@@ -986,12 +1108,26 @@ pub fn a_text_with_a_nul_or_with_old_line_ends_is_reviewed_by_its_lines() {
         press(&mut lapce, "r");
     }
     assert_eq!(note(&lapce).as_deref(), Some("All 3 files are reviewed."));
-    let of = |lapce: &Lapce| {
-        ["a_nul.txt", "b_cr.txt", "c.txt"].map(|name| in_the_list(lapce, name))
-    };
-    assert_eq!(of(&lapce), [Some(All); 3]);
+    let all = [("a_nul.txt", All), ("b_cr.txt", All), ("c.txt", All)];
+    wait_in_the_list(&mut lapce, &all);
+    let count = read_first_tab(&lapce, |tab| {
+        let files = tab.common.marking.files.get_untracked().unwrap();
+        Effect::untrack(|| files.all()).map(|all| (all.files, all.reviewed))
+    });
+    assert_eq!(count, Some((3, 3)));
     close_all(&mut lapce);
-    assert_eq!(of(&lapce), [Some(All); 3]);
+    wait_in_the_list(&mut lapce, &all);
+}
+
+/// The list works its marks out on another thread, which `settle` does not know of.
+#[track_caller]
+fn wait_in_the_list(lapce: &mut Lapce, wanted: &[(&'static str, Reviewed)]) {
+    let at = std::panic::Location::caller().line();
+    let of = wanted.to_vec();
+    lapce.wait_until_app(&format!("line {at}: {wanted:?}"), move |lapce| {
+        of.iter()
+            .all(|(name, state)| in_the_list(lapce, name) == Some(*state))
+    });
 }
 
 fn in_the_list(lapce: &Lapce, name: &'static str) -> Option<Reviewed> {
@@ -1064,7 +1200,7 @@ pub fn a_picture_that_is_written_since_is_not_told_as_reviewed() {
         read_first_tab(lapce, |tab| tab.review.mark_change());
         note(lapce).as_deref() == Some(words)
     });
-    assert_eq!(in_the_list(&lapce, "new.png"), Some(All));
+    wait_in_the_list(&mut lapce, &[("new.png", All)]);
 }
 
 pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
@@ -1072,7 +1208,12 @@ pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
     press(&mut lapce, "r");
     press(&mut lapce, "r");
     is_reviewed(&mut lapce, &[All, All]);
-    lapce.click_node("CheckBox \"Change, line 150, reviewed\"");
+    // As another window does.
+    read_first_tab(&lapce, |tab| {
+        let marks = Effect::untrack(|| active_diff(tab).marks()).unwrap();
+        let lines = [149..150, 149..150].map(Lines::from);
+        marks.act(lines, Whole::TakeOff, |_| {});
+    });
     is_reviewed(&mut lapce, &[All, Open]);
     press(&mut lapce, "u");
     is_reviewed(&mut lapce, &[Open, Open]);

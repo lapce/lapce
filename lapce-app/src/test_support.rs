@@ -99,12 +99,12 @@ pub struct HeadlessLapce {
 }
 
 impl HeadlessLapce {
-    /// Starts Lapce on `workspace` with every Lapce folder under `profile`, and `flags`.
+    /// Starts Lapce on `workspace`, or with the last windows, with every Lapce folder under `profile`, and `flags`.
     ///
     /// # Panics
     ///
     /// If this process already set another profile folder, or the database cannot be created.
-    pub fn start(profile: &Path, workspace: &Path, flags: Flags) -> Self {
+    pub fn start(profile: &Path, workspace: Option<&Path>, flags: Flags) -> Self {
         assert!(
             Directory::set_profile_dir(profile.to_path_buf())
                 || Directory::profile_dir().as_deref()
@@ -124,11 +124,11 @@ impl HeadlessLapce {
         let (app_data, app) = AppData::start(
             floem::Application::new_headless(floem::AppConfig::default()),
             db,
-            vec![PathObject {
+            Vec::from_iter(workspace.map(|workspace| PathObject {
                 path: workspace.to_path_buf(),
                 linecol: None,
                 is_dir: true,
-            }],
+            })),
             Arc::new(Vec::new()),
             tracing_handle,
             watcher,
@@ -152,13 +152,13 @@ impl HeadlessLapce {
         }
         self.app_data.comments.flush();
         self.app_data.marks.flush();
-        LapceDb::global().wait_until_written();
+        LapceDb::global().write_all();
     }
 }
 
 /// Waits till what is stored for the next start is on disk, as the place of a file that was closed.
 pub fn wait_until_stored() {
-    LapceDb::global().wait_until_written();
+    LapceDb::global().write_all();
 }
 
 /// Raises one floem disposed-reader diagnostic if [`RAISE_DIAGNOSTIC_VAR`] is set: an effect

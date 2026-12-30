@@ -9,7 +9,6 @@ use std::{
 
 use floem::{
     Application,
-    file::FileDialog,
     reactive::{SignalGet, SignalUpdate, SignalWith},
     window::{Window, WindowId},
 };
@@ -35,40 +34,6 @@ struct Unsaved {
 }
 
 impl Unsaved {
-    /// Whether the next start has the text. Of two window tabs with one folder the last to be
-    /// stored has the session alone. Those without a folder share a list for each machine, with one
-    /// text of a file.
-    fn is_kept(&self, app: &AppData, all: &[Unsaved]) -> bool {
-        let folder = |tab: &WindowTabData| {
-            let workspace = &tab.workspace;
-            workspace
-                .path
-                .clone()
-                .map(|path| (workspace.kind.clone(), path))
-        };
-        let own = folder(&self.tab);
-        if own.is_none() {
-            let Some(path) = &self.path else {
-                return true;
-            };
-            let machine = &self.tab.workspace.kind;
-            let same = |other: &&Unsaved| {
-                other.path.as_ref() == Some(path)
-                    && other.tab.workspace.path.is_none()
-                    && other.tab.workspace.kind == *machine
-            };
-            return all.iter().filter(same).count() == 1
-                && !LapceDb::global().has_unsaved_text_of(machine, path);
-        }
-        let windows = app.windows.get_untracked();
-        let same = windows
-            .values()
-            .flat_map(|window| window.window_tabs.get_untracked())
-            .filter(|(_, tab)| folder(tab) == own)
-            .count();
-        same == 1
-    }
-
     /// Shows its window tab, where what a save asks or tells is seen.
     fn come_to_front(&self, app: &AppData) {
         if self.window.active.get_untracked() != self.index {
@@ -101,9 +66,8 @@ pub struct Words {
     pub title: &'static str,
     /// The answer that leaves unsaved text as it is.
     pub without_saving: &'static str,
-    /// What becomes of such text, where the next start has it and where it has not.
+    /// What becomes of such text: the next start has it.
     pub kept: &'static str,
-    pub lost: &'static str,
     /// Whether Enter saves. Not for a question that comes by itself, while one types.
     pub enter_saves: bool,
     /// What is said once the question is cancelled, where the key can have been meant for a text.
@@ -114,7 +78,6 @@ const QUIT: Words = Words {
     title: "Quit",
     without_saving: "Quit Without Saving",
     kept: "What you don't save is kept for the next start.",
-    lost: "What you don't save will be lost.",
     enter_saves: true,
     cancelled: None,
 };
@@ -151,10 +114,11 @@ impl AppData {
 
     /// Leaves as `leave` says, after a question in the front window if there is unsaved text in any.
     pub fn leave(&self, leave: Rc<Leave>) {
+        self.end_compositions();
         let unsaved = self.unsaved();
         let front = self.active_window_tab();
         let (Some(front), false) = (front, unsaved.is_empty()) else {
-            leave.go();
+            self.go(&leave);
             return;
         };
         let last = self.leaving.borrow().upgrade();
@@ -184,11 +148,7 @@ impl AppData {
             [name] => (name.clone(), "Save"),
             _ => (format!("{} files", names.len()), "Save All"),
         };
-        let kept = unsaved.iter().all(|one| one.is_kept(self, &unsaved));
-        let line = match kept {
-            true => leave.words.kept,
-            false => leave.words.lost,
-        };
+        let line = leave.words.kept;
         let message = match names.len() {
             1 => line.to_string(),
             _ => format!("{}\n\n{line}", self.as_many_as_fit(&names, &front)),
@@ -216,9 +176,12 @@ impl AppData {
             },
             AlertButton {
                 text: leave.words.without_saving.to_string(),
-                action: Rc::new(move || {
-                    active.set(false);
-                    leave.go();
+                action: Rc::new({
+                    let app = self.clone();
+                    move || {
+                        active.set(false);
+                        app.go(&leave);
+                    }
                 }),
             },
         ];
@@ -244,6 +207,21 @@ impl AppData {
         if let Some(window) = self.active_window() {
             self.bring_forward(window.window_id);
         }
+    }
+
+    /// Leaves, unless what is not saved cannot be kept for the next start.
+    fn go(&self, leave: &Leave) {
+        if let Err(err) = LapceDb::global().save_app_now(self)
+            && let Some(front) = self.active_window_tab()
+        {
+            let message = format!(
+                "Lapce stays open, what is not saved can't be kept for the next start: {err}"
+            );
+            front.common.show_error(leave.words.title, message);
+            leave.go.take();
+            return;
+        }
+        leave.go();
     }
 
     /// Puts the window in front, out of the Dock or the taskbar too.
@@ -302,7 +280,7 @@ impl AppData {
             return;
         }
         let Some(next) = self.unsaved().into_iter().next() else {
-            leave.go();
+            self.go(leave);
             return;
         };
         next.come_to_front(self);
@@ -312,7 +290,8 @@ impl AppData {
             next.editor.save(true, move || app.save_and_leave(&leave));
             return;
         }
-        FileDialog::new()
+        let dialog = next.editor.doc().save_dialog();
+        dialog
             .title(format!("Save {}", next.name))
             .save(move |file| {
                 let path = chosen(file);

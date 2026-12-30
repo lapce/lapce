@@ -25,7 +25,7 @@ use strum_macros::{Display, EnumIter, EnumString, IntoStaticStr};
 use crate::{
     alert::AlertButton,
     debug::RunDebugMode,
-    doc::Doc,
+    doc::{Doc, Once},
     editor::location::EditorLocation,
     editor_tab::EditorTabChild,
     id::EditorTabId,
@@ -752,6 +752,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "mark_file")]
     MarkFile,
 
+    #[strum(message = "Mark All as Reviewed")]
+    #[strum(serialize = "mark_all")]
+    MarkAll,
+
     #[strum(message = "Go to Next Change Not Reviewed")]
     #[strum(serialize = "next_open_change")]
     NextOpenChange,
@@ -969,6 +973,7 @@ impl LapceWorkbenchCommand {
             | MarkChange
             | MarkFunction
             | MarkFile
+            | MarkAll
             | NextOpenChange
             | UndoReview
             | ExportCurrentThemeSettings
@@ -1190,8 +1195,10 @@ pub enum InternalCommand {
     PathDeleted {
         path: PathBuf,
     },
-    SaveScratchDoc {
+    /// Asks for a new file for a document, and does `after` once it is saved there.
+    SaveAs {
         doc: Rc<Doc>,
+        after: Once,
     },
     UpdateProxyStatus {
         status: ProxyStatus,

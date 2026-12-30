@@ -11,7 +11,7 @@ use lapce_app::{
     db::LapceDb,
     keypress::KeyPressFocus,
     review::{
-        all_marks::{Act, AllGiven, AllMarks, MarkChange},
+        all_marks::{Act, AllMarks, MarkChange, WayBack},
         mark::{Judged, Lines, NEW, OLD, Reviewed, Shown, ShownText},
         reviewed::{MarkedLines, ReviewedFiles, Whole},
     },
@@ -36,7 +36,7 @@ const ALL: Option<Reviewed> = Some(Reviewed::All);
 struct Seen {
     files: Option<ReviewedFiles>,
     lines: Option<MarkedLines>,
-    given: Option<AllGiven>,
+    way_back: Option<WayBack>,
     others: Vec<String>,
 }
 
@@ -95,10 +95,10 @@ fn wait_for(lapce: &mut Lapce, wanted: &'static [(&'static str, Option<Reviewed>
 fn act(lapce: &mut Lapce, names: &[&str], what: Whole) {
     let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
     with_files(lapce, move |_, files| {
-        SHOWN.with_borrow_mut(|shown| shown.given = None);
+        SHOWN.with_borrow_mut(|shown| shown.way_back = None);
         files.act_on_files(&names, what, |came| {
             SHOWN.with_borrow_mut(|shown| {
-                shown.given = Some(came.given);
+                shown.way_back = Some(came.way_back);
                 shown.others = came.others;
             });
         });
@@ -108,7 +108,7 @@ fn act(lapce: &mut Lapce, names: &[&str], what: Whole) {
 
 fn wait_for_it(lapce: &mut Lapce) {
     lapce.wait_until_app("it is done", |lapce| {
-        lapce.with_app(|_| SHOWN.with_borrow(|shown| shown.given.is_some()))
+        lapce.with_app(|_| SHOWN.with_borrow(|shown| shown.way_back.is_some()))
     });
 }
 
@@ -193,7 +193,7 @@ pub fn a_file_that_is_another_than_the_list_was_told_is_not_marked() {
         let names = ["a.txt", "b.txt"].map(str::to_string);
         files.act_on_files(&names, Whole::Mark, |came| {
             SHOWN.with_borrow_mut(|shown| {
-                shown.given = Some(came.given);
+                shown.way_back = Some(came.way_back);
                 shown.others = came.others;
             });
         });
@@ -214,8 +214,10 @@ pub fn an_act_is_taken_back_where_its_marks_still_are() {
     act(&mut lapce, &["a.txt", "b.txt"], Whole::Mark);
     wait_for(&mut lapce, &[("a.txt", ALL), ("b.txt", ALL)]);
     with_files(&lapce, |_, files| {
-        let given = SHOWN.with_borrow_mut(|shown| shown.given.take()).unwrap();
-        files.take_back(given, |_| {});
+        let way_back = SHOWN
+            .with_borrow_mut(|shown| shown.way_back.take())
+            .unwrap();
+        files.take_back(way_back, |_| {});
     });
     wait_for(&mut lapce, &[("a.txt", ALL), ("b.txt", NONE)]);
 }
@@ -228,9 +230,11 @@ pub fn an_act_is_taken_back_after_its_file_was_renamed() {
     std::fs::rename(folder.join("a.txt"), folder.join("c.txt")).unwrap();
     wait_for(&mut lapce, &[("c.txt", ALL)]);
     with_files(&lapce, |_, files| {
-        let given = SHOWN.with_borrow_mut(|shown| shown.given.take()).unwrap();
-        files.take_back(given, |_| {
-            SHOWN.with_borrow_mut(|shown| shown.given = Some(Vec::new()));
+        let way_back = SHOWN
+            .with_borrow_mut(|shown| shown.way_back.take())
+            .unwrap();
+        files.take_back(way_back, |_| {
+            SHOWN.with_borrow_mut(|shown| shown.way_back = Some(Vec::new()));
         });
     });
     wait_for_it(&mut lapce);
@@ -288,9 +292,9 @@ pub fn a_file_that_two_lapces_have_marked_by_halves_is_reviewed() {
             }
             if let Some(change) = change.take() {
                 let all = all.clone();
-                marks.act(vec![change], move |given| {
+                marks.act(vec![change], move |way_back| {
                     all.flush();
-                    SHOWN.with_borrow_mut(|shown| shown.given = Some(given));
+                    SHOWN.with_borrow_mut(|shown| shown.way_back = Some(way_back));
                 });
             }
         });
@@ -553,9 +557,9 @@ pub fn lines_are_marked_in_the_texts_that_were_shown() {
     with_files(&lapce, move |_, files| {
         let texts = texts.map(|text| Some(Rope::from(text)));
         let lines = [Lines::default(), Lines::all()];
-        SHOWN.with_borrow_mut(|shown| shown.given = None);
-        files.act_on_lines("a.txt", texts, lines, Whole::Mark, |given| {
-            SHOWN.with_borrow_mut(|shown| shown.given = Some(given));
+        SHOWN.with_borrow_mut(|shown| shown.way_back = None);
+        files.act_on_lines("a.txt", texts, lines, Whole::Mark, |way_back| {
+            SHOWN.with_borrow_mut(|shown| shown.way_back = Some(way_back));
         });
     });
     wait_for_it(&mut lapce);

@@ -15,7 +15,7 @@ use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection}
 
 use crate::{
     driver::Lapce,
-    quit::{KEPT, LOST, answer, assert_question, quit, wait_ended},
+    quit::{KEPT, answer, assert_question, quit, wait_ended},
     tests::{open_confirmed, restart, two_files, type_unsaved},
 };
 
@@ -160,8 +160,10 @@ fn two_unsaved() -> Lapce {
 const BOTH: [(&str, &str); 2] = [("Untitled-1", "NEW"), ("a.txt", "MINE alpha\n")];
 
 fn stored(lapce: &Lapce) -> String {
-    let list = lapce.fixture.profile().join("config/db/unsaved_tabs");
-    std::fs::read_to_string(list).unwrap_or_default()
+    let files = lapce.fixture.profile().join("config/db/unsaved");
+    let files = std::fs::read_dir(files).into_iter().flatten();
+    let texts = files.map(|file| std::fs::read_to_string(file.unwrap().path()));
+    texts.map(Result::unwrap_or_default).collect()
 }
 
 pub fn a_window_without_a_folder_has_its_unsaved_text_after_a_restart() {
@@ -294,12 +296,11 @@ pub fn a_crash_after_the_unsaved_text_is_taken_does_not_lose_it() {
     // Whatever stores the session next has what the window has.
     type_in_new(&mut lapce, None, "MORE");
     lapce.with_app(|app| app.run_app_command(AppCommand::SaveApp));
-    let profile = lapce.fixture.profile().join("config/db/unsaved_tabs");
-    lapce.wait_until("the list is stored", move || {
-        let list = std::fs::read_to_string(&profile).unwrap();
+    lapce.wait_until_app("they are stored", |lapce| {
+        let now = stored(lapce);
         ["MINE alpha", "NEW", "MORE"]
             .iter()
-            .all(|text| list.contains(text))
+            .all(|text| now.contains(text))
     });
 }
 
@@ -313,11 +314,11 @@ pub fn untitled_files_of_two_windows_come_back_in_one() {
     quit_unsaved(&mut lapce);
     let mut lapce = restart(lapce);
     new_window(&mut lapce);
-    let both = [("Untitled-1", "ONE"), ("Untitled-2", "TWO")];
+    let both = [("Untitled-1", "TWO"), ("Untitled-2", "ONE")];
     assert_eq!(unsaved(&lapce), [texts(&both)]);
 }
 
-pub fn quit_says_that_one_of_two_texts_of_a_file_is_lost() {
+pub fn quit_keeps_both_of_two_texts_of_a_file() {
     let mut lapce = Lapce::start(two_files());
     lapce.settle();
     for text in ["ONE ", "TWO "] {
@@ -325,7 +326,13 @@ pub fn quit_says_that_one_of_two_texts_of_a_file_is_lost() {
         type_in_new(&mut lapce, Some("a.txt"), text);
     }
     quit(&mut lapce);
-    assert_question(&lapce, "a.txt", LOST);
+    assert_question(&lapce, "a.txt", KEPT);
+    answer(&lapce, "Quit Without Saving");
+    wait_ended(&mut lapce);
+    let mut lapce = restart(lapce);
+    new_window(&mut lapce);
+    let both = [("a.txt", "TWO alpha\n"), ("a.txt (2)", "ONE alpha\n")];
+    assert_eq!(unsaved(&lapce), [texts(&both)]);
 }
 
 pub fn a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next() {
@@ -345,7 +352,7 @@ pub fn a_folder_opened_in_the_window_leaves_its_unsaved_text_to_the_next() {
     assert_eq!(unsaved(&lapce), [texts(&BOTH)]);
 }
 
-pub fn quit_counts_the_text_that_waits() {
+pub fn quit_keeps_the_text_that_waits_too() {
     let mut lapce = Lapce::start(two_files());
     lapce.settle();
     new_window(&mut lapce);
@@ -369,7 +376,13 @@ pub fn quit_counts_the_text_that_waits() {
     lapce.settle();
     assert_eq!(unsaved(&lapce), [texts(&[("a.txt", "TWO alpha\n")])]);
     quit(&mut lapce);
-    assert_question(&lapce, "a.txt", LOST);
+    assert_question(&lapce, "a.txt", KEPT);
+    answer(&lapce, "Quit Without Saving");
+    wait_ended(&mut lapce);
+    let mut lapce = restart(lapce);
+    new_window(&mut lapce);
+    let both = [("a.txt", "TWO alpha\n"), ("a.txt (2)", "ONE alpha\n")];
+    assert_eq!(unsaved(&lapce), [texts(&both)]);
 }
 
 /// Closes the oldest window as its button does, while others are open.
@@ -397,13 +410,8 @@ pub fn a_folders_window_closed_beside_another_keeps_its_unsaved_text() {
         windows.find_map(|tab| tab.workspace.path.clone()).unwrap()
     });
     close_the_first(&mut lapce);
-    let sessions = lapce.fixture.profile().join("config/db/workspaces");
-    lapce.wait_until("the session is stored", || {
-        let folders = std::fs::read_dir(&sessions).unwrap();
-        let mut sessions = folders.map(|f| f.unwrap().path().join("workspace_info"));
-        sessions.any(|info| {
-            std::fs::read_to_string(info).is_ok_and(|info| info.contains("MINE"))
-        })
+    lapce.wait_until_app("the text is stored", |lapce| {
+        stored(lapce).contains("MINE")
     });
     lapce.with_headless(|lapce| {
         let folder = Some(folder);
@@ -416,7 +424,8 @@ pub fn a_folders_window_closed_beside_another_keeps_its_unsaved_text() {
             let tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
             let docs = tabs.flat_map(|(_, tab)| tab.main_split.editors.in_tabs());
             docs.map(|editor| editor.doc()).any(|doc| {
-                doc.unsaved_text().is_some_and(|u| u.text == "MINE alpha\n")
+                doc.unsaved_text()
+                    .is_some_and(|u| u.text.to_string() == "MINE alpha\n")
             })
         })
     });

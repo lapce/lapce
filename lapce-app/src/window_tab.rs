@@ -87,10 +87,11 @@ use crate::{
     hover::HoverData,
     id::{WindowMessageId, WindowTabId},
     inline_completion::InlineCompletionData,
+    kept_soon::{Keeps, KeptSoon},
     keypress::{EventRef, KeyPressData, KeyPressFocus, condition::Condition},
     listener::Listener,
     lsp::path_from_url,
-    main_split::{MainSplitData, SplitData, SplitDirection, SplitMoveDirection},
+    main_split::{MainSplitData, SplitDirection, SplitInfo, SplitMoveDirection},
     palette::{DEFAULT_RUN_TOML, PaletteData, PaletteStatus, kind::PaletteKind},
     panel::{
         call_hierarchy_view::{CallHierarchyData, CallHierarchyItemData},
@@ -106,7 +107,7 @@ use crate::{
         comment_box::OpenBoxKeys,
         commented::CommentedWork,
         diff_marks::Marking,
-        reviewed::ReviewedFiles,
+        reviewed::{ReviewedFiles, Whole},
         turn::{Compared, DiffOrigin},
     },
     source_control::SourceControlData,
@@ -115,7 +116,7 @@ use crate::{
         panel::TerminalPanelData,
     },
     tracing::*,
-    unsaved_tabs,
+    unsaved_tabs::Unsaved,
     window::WindowCommonData,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
@@ -193,6 +194,16 @@ pub struct CommonData {
     pub caret_note_rect: RwSignal<Rect>,
     /// The key pressed last found the note that there is no change further on.
     no_change_told: Rc<Cell<Option<Step>>>,
+    pub kept_soon: KeptSoon,
+}
+
+/// Till [`KeptSoon::end`], as the tab has that itself.
+struct KeepsTab(WindowTabData);
+
+impl Keeps for KeepsTab {
+    fn keep(&self) -> usize {
+        LapceDb::global().keep_unsaved_soon(&self.0)
+    }
 }
 
 impl CommonData {
@@ -427,16 +438,27 @@ impl WindowTabData {
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
     ) -> Self {
+        Self::again(cx, workspace, window_common, None)
+    }
+
+    /// As it was in a window that is opened again, with the `name` that its unsaved texts are kept by.
+    pub fn again(
+        cx: Scope,
+        workspace: Arc<LapceWorkspace>,
+        window_common: Rc<WindowCommonData>,
+        name: Option<String>,
+    ) -> Self {
         let cx = cx.create_child();
         // Signals made without a scope (`ChannelSignal`, `RwSignal::new`) join the current one,
         // which is the caller's: another window tab's when its palette runs New Window Tab.
-        cx.enter(|| Self::new_in(cx, workspace, window_common))
+        cx.enter(|| Self::new_in(cx, workspace, window_common, name))
     }
 
     fn new_in(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
         window_common: Rc<WindowCommonData>,
+        name: Option<String>,
     ) -> Self {
         let db = LapceDb::global();
 
@@ -447,7 +469,9 @@ impl WindowTabData {
         let mut all_disabled_volts = disabled_volts.clone();
         all_disabled_volts.extend(workspace_disabled_volts.clone());
 
-        let workspace_info = db.get_workspace_info(&workspace).ok();
+        let window_tab_id = WindowTabId::next();
+        let (workspace_info, split, commit_message) =
+            db.open_tab(window_tab_id, name, &workspace);
 
         let config = LapceConfig::load(
             &workspace,
@@ -548,6 +572,7 @@ impl WindowTabData {
             commented: CommentedWork::new(cx),
             marking: Marking::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
+            kept_soon: KeptSoon::default(),
             no_change_told: Rc::default(),
         });
 
@@ -571,36 +596,11 @@ impl WindowTabData {
         let code_action =
             cx.create_rw_signal(CodeActionData::new(cx, common.clone()));
         let source_control = SourceControlData::new(cx, common.clone());
-        if let Some(info) = workspace_info.as_ref() {
-            source_control.message.set(info.commit_message.clone());
-        }
+        source_control.message.set(commit_message);
         let file_explorer =
             FileExplorerData::new(cx, main_split.editors, common.clone());
 
-        if workspace.path.is_none() {
-            unsaved_tabs::open(db.take_unsaved_tabs(&workspace.kind), &main_split);
-        } else if let Some(info) = workspace_info.as_ref() {
-            let root_split = main_split.root_split;
-            info.split.to_data(main_split.clone(), None, root_split);
-        } else {
-            let root_split = main_split.root_split;
-            let root_split_data = {
-                let cx = cx.create_child();
-                let root_split_data = SplitData {
-                    scope: cx,
-                    parent_split: None,
-                    split_id: root_split,
-                    children: Vec::new(),
-                    direction: SplitDirection::Horizontal,
-                    window_origin: Point::ZERO,
-                    layout_rect: Rect::ZERO,
-                };
-                cx.create_rw_signal(root_split_data)
-            };
-            main_split.splits.update(|splits| {
-                splits.insert(root_split, root_split_data);
-            });
-        }
+        split.to_data(main_split.clone(), None, main_split.root_split);
 
         let review_base =
             workspace_info.as_ref().map(|info| info.review_base.clone());
@@ -739,7 +739,7 @@ impl WindowTabData {
 
         let window_tab_data = Self {
             scope: cx,
-            window_tab_id: WindowTabId::next(),
+            window_tab_id,
             workspace,
             palette,
             main_split,
@@ -772,6 +772,20 @@ impl WindowTabData {
             common,
         };
         window_tab_data.follow_comments(cx);
+        window_tab_data
+            .common
+            .kept_soon
+            .begin(KeepsTab(window_tab_data.clone()));
+        {
+            let message = window_tab_data.source_control.message;
+            let composed = window_tab_data.source_control.composed;
+            let kept_soon = window_tab_data.common.kept_soon.clone();
+            cx.create_effect(move |_| {
+                message.track();
+                composed.with(|_| ());
+                kept_soon.has_changed();
+            });
+        }
         window_tab_data.review.follow_asked(cx);
 
         {
@@ -1660,6 +1674,7 @@ impl WindowTabData {
             MarkChange => self.mark_in_the_text(ReviewData::mark_change),
             MarkFunction => self.mark_in_the_text(ReviewData::mark_function),
             MarkFile => self.review.mark_file(),
+            MarkAll => self.review.act_on_all(Whole::Mark),
             NextOpenChange => self.review.go_to_next_open_change(),
             NextComment => self.review.go_to_next_comment(),
             CopyComments => self.review.copy_comments(false),
@@ -2253,8 +2268,8 @@ impl WindowTabData {
             InternalCommand::PathDeleted { path } => {
                 self.main_split.close_unchanged_in(&path);
             }
-            InternalCommand::SaveScratchDoc { doc } => {
-                self.main_split.save_scratch_doc(doc);
+            InternalCommand::SaveAs { doc, after } => {
+                self.main_split.ask_and_save_as(doc, move || after.go());
             }
             InternalCommand::UpdateProxyStatus { status } => {
                 self.common.proxy_status.set(Some(status));
@@ -2926,6 +2941,35 @@ impl WindowTabData {
             }
         } else {
             keypress.key_down(event, self).handled
+        }
+    }
+
+    /// Has the letters that an input method composes be text as they are in its editors, and
+    /// tells the input method that it is over.
+    pub fn end_compositions(&self) {
+        let mut has_ended = false;
+        for editor in self.main_split.editors.in_tabs() {
+            has_ended |= editor.end_composition();
+        }
+        if has_ended {
+            self.common.window_common.flush_input_method();
+        }
+    }
+
+    /// What is not saved in its editors, and the commit message.
+    pub fn unsaved(&self) -> Unsaved {
+        let root = self.main_split.root_split;
+        let root = self
+            .main_split
+            .splits
+            .with_untracked(|all| all.get(&root).copied());
+        let mut split = root.map_or_else(SplitInfo::empty, |root| {
+            root.get_untracked().split_info(self)
+        });
+        Unsaved {
+            tabs: split.take_unsaved(),
+            commit_message: self.source_control.message_to_keep(),
+            written: 0,
         }
     }
 

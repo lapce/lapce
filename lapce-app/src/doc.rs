@@ -14,6 +14,7 @@ use std::{
 
 use floem::{
     Timer,
+    file::FileDialog,
     peniko::Color,
     reactive::{
         Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
@@ -158,7 +159,13 @@ pub enum DocContent {
     /// A document of an old version in the source control
     History(DocHistory),
     /// A new file which doesn't exist in the file system
-    Scratch { id: BufferId, name: String },
+    Scratch {
+        id: BufferId,
+        name: String,
+        /// Where its file is likely to go, as beside the one that it is another text of.
+        #[serde(default)]
+        folder: Option<PathBuf>,
+    },
     /// Both sides of a difference as one text. `path` is that of the new side.
     Both { path: PathBuf },
 }
@@ -264,6 +271,37 @@ impl DocumentHighlight {
 
 pub type AfterSave = Box<dyn FnOnce()>;
 
+/// What a command is to do at its end, once however often it is sent.
+#[derive(Clone)]
+pub struct Once(Rc<Cell<Option<AfterSave>>>);
+
+impl Once {
+    pub fn new(after: AfterSave) -> Self {
+        Self(Rc::new(Cell::new(Some(after))))
+    }
+
+    pub fn go(&self) {
+        if let Some(after) = self.0.take() {
+            after();
+        }
+    }
+}
+
+impl std::fmt::Debug for Once {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Once")
+    }
+}
+
+/// "a (2).rs" for "a.rs (2)".
+fn numbered_file(name: &str) -> String {
+    let parts = name.rsplit_once(" (").and_then(|(file, number)| {
+        let (stem, extension) = file.rsplit_once('.')?;
+        Some(format!("{stem} ({number}.{extension}"))
+    });
+    parts.unwrap_or_else(|| name.to_string())
+}
+
 /// Saves once more, over what the person has agreed to.
 pub type SaveAgain = Rc<dyn Fn(Overwrite, AfterSave)>;
 
@@ -334,6 +372,8 @@ pub struct Doc {
     /// does not tell.
     pub text_from: Rc<RefCell<Option<DiskStamp>>>,
     jumps_then: Rc<RefCell<JumpsThen>>,
+    /// Why the file cannot be read, if there is an unsaved text of it all the same.
+    pub unreadable: Rc<RefCell<Option<String>>>,
     /// What a session kept of the text, till the file's text is here.
     pub kept: Rc<RefCell<Option<UnsavedText>>>,
     /// Whether the last autosave failed, which the user has been told.
@@ -437,6 +477,7 @@ impl Doc {
             text_from: Default::default(),
             jumps_then: Default::default(),
             kept: Default::default(),
+            unreadable: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -504,6 +545,7 @@ impl Doc {
             text_from: Default::default(),
             jumps_then: Default::default(),
             kept: Default::default(),
+            unreadable: Default::default(),
             autosave_failed: Default::default(),
             find_result: FindResult::new(cx),
             code_actions: cx.create_rw_signal(im::HashMap::new()),
@@ -681,6 +723,7 @@ impl Doc {
             text_from: Default::default(),
             jumps_then: Default::default(),
             kept: Default::default(),
+            unreadable: Default::default(),
             autosave_failed: Default::default(),
             histories: cx.create_rw_signal(im::HashMap::new()),
             head_changes: cx.create_rw_signal(im::Vector::new()),
@@ -769,7 +812,9 @@ impl Doc {
         let old = self
             .content
             .with_untracked(|c| c.path().map(|p| language(p)));
-        let read_only = self.content.with_untracked(|c| c.read_only());
+        let read_only = self.content.with_untracked(|c| c.read_only())
+            && self.unreadable.borrow().is_none();
+        self.unreadable.take();
         self.content.set(DocContent::File {
             path: path.clone(),
             read_only,
@@ -904,6 +949,7 @@ impl Doc {
             }
         } else {
             self.buffer.update(|buffer| buffer.set_pristine());
+            self.kept_is_another();
         }
         self.changed_on_disk.set(false);
         self.deleted.set(false);
@@ -1185,6 +1231,44 @@ impl Doc {
         self.buffer.with_untracked(|b| b.is_pristine())
     }
 
+    /// Whether it has a text that is not saved, also one that waits for its file to be read.
+    pub fn is_unsaved(&self) -> bool {
+        self.kept.borrow().is_some() || !self.is_pristine()
+    }
+
+    /// Asks for a new file for the text, with the names it is likely to have.
+    pub fn save_dialog(&self) -> FileDialog {
+        let (folder, name) = match self.content.get_untracked() {
+            DocContent::Scratch {
+                name,
+                folder: Some(folder),
+                ..
+            } => (Some(folder), Some(numbered_file(&name))),
+            DocContent::File { path, .. } => {
+                let name = path.file_name().map(|name| name.to_string_lossy());
+                let name = name.map(|name| name.into_owned());
+                (path.parent().map(Path::to_path_buf), name)
+            }
+            _ => (None, None),
+        };
+        let mut dialog = FileDialog::new().title("Save File");
+        // One on another machine is no folder here.
+        if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+            dialog = dialog.force_starting_directory(folder);
+        }
+        match name {
+            Some(name) => dialog.default_name(name),
+            None => dialog,
+        }
+    }
+
+    /// Has what is kept of the text be as it is now, in a moment.
+    pub fn kept_is_another(&self) {
+        if !self.content.with_untracked(DocContent::is_local) {
+            self.common.kept_soon.has_changed();
+        }
+    }
+
     /// What a session keeps of the text, if it is not saved.
     pub fn unsaved_text(&self) -> Option<UnsavedText> {
         // It is as unsaved as it was till the file's text is here.
@@ -1192,7 +1276,7 @@ impl Doc {
             return Some(kept.clone());
         }
         (!self.is_pristine()).then(|| UnsavedText {
-            text: self.buffer.with_untracked(|b| b.to_string()),
+            text: self.buffer.with_untracked(|b| b.text().clone()),
             was_on_disk: self.was_on_disk.get(),
             text_from: self.text_from.borrow().clone(),
         })
@@ -1211,6 +1295,7 @@ impl Doc {
     }
 
     fn on_update(&self) {
+        self.kept_is_another();
         Effect::batch(|| {
             self.parse();
             self.trigger_head_change();
@@ -1288,6 +1373,7 @@ impl Doc {
 
                     if current_rev != rev
                         || doc.is_pristine()
+                        || doc.unreadable.borrow().is_some()
                         || doc.deleted.get_untracked()
                         || doc.changed_on_disk.get_untracked()
                     {
@@ -2230,6 +2316,7 @@ impl Doc {
                             buffer.update(|buffer| {
                                 buffer.set_pristine();
                             });
+                            doc.common.kept_soon.at_once();
                             after();
                         }
                     }
@@ -3503,6 +3590,18 @@ mod tests {
             .font_size(20.0)
             .line_height(LineHeightValue::Pt(30.0));
         TextLayout::new_with_text(text, AttrsList::new(attrs), None)
+    }
+
+    #[test]
+    fn a_name_on_the_disk_has_its_number_before_its_end() {
+        for (name, file) in [
+            ("a.rs (2)", "a (2).rs"),
+            ("a.tar.gz (12)", "a.tar (12).gz"),
+            ("Makefile (2)", "Makefile (2)"),
+            ("a.rs", "a.rs"),
+        ] {
+            assert_eq!(super::numbered_file(name), file);
+        }
     }
 
     #[test]

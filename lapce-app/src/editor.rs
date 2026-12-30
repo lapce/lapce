@@ -84,7 +84,7 @@ use crate::{
     config::{LapceConfig, editor::WrapStyle},
     db::LapceDb,
     doc::{
-        AfterSave, Doc, DocContent, DocumentHighlight, SaveBy, hold_within,
+        AfterSave, Doc, DocContent, DocumentHighlight, Once, SaveBy, hold_within,
         replaces_all,
     },
     editor_tab::EditorTabChild,
@@ -142,7 +142,10 @@ pub enum InlineFindDirection {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EditorInfo {
     pub content: DocContent,
-    pub unsaved: Option<String>,
+    pub unsaved: Option<Rope>,
+    /// Whether an untitled file has a text, which is kept apart from the layout.
+    #[serde(default)]
+    pub text_is_apart: bool,
     /// Whether the file had been on disk when the session was stored.
     #[serde(default)]
     pub was_on_disk: bool,
@@ -159,6 +162,14 @@ pub struct EditorInfo {
 }
 
 impl EditorInfo {
+    pub fn unsaved_text(&self) -> Option<UnsavedText> {
+        self.unsaved.clone().map(|text| UnsavedText {
+            text,
+            was_on_disk: self.was_on_disk,
+            text_from: self.text_from.clone(),
+        })
+    }
+
     pub fn to_data(
         &self,
         data: MainSplitData,
@@ -166,11 +177,7 @@ impl EditorInfo {
     ) -> EditorId {
         let editors = &data.editors;
         let common = data.common.clone();
-        let unsaved = self.unsaved.clone().map(|text| UnsavedText {
-            text,
-            was_on_disk: self.was_on_disk,
-            text_from: self.text_from.clone(),
-        });
+        let unsaved = self.unsaved_text();
         match &self.content {
             DocContent::File { path, .. } => {
                 let (doc, _) = data.get_doc(path.clone(), unsaved);
@@ -212,9 +219,9 @@ impl EditorInfo {
                 editors.new_local(data.scope, common)
             }
             DocContent::History(_) => editors.new_local(data.scope, common),
-            DocContent::Scratch { name, .. } => editors.new_from_doc(
+            DocContent::Scratch { name, folder, .. } => editors.new_from_doc(
                 data.scope,
-                data.get_scratch_doc(name, unsaved),
+                data.get_scratch_doc(name, folder.as_deref(), unsaved),
                 Some(editor_tab_id),
                 None,
                 None,
@@ -607,6 +614,7 @@ impl EditorData {
             content: doc.content.get_untracked(),
             text_from,
             unsaved,
+            text_is_apart: false,
             was_on_disk,
             offset,
             scroll_offset: (scroll_offset.x, scroll_offset.y),
@@ -2794,6 +2802,25 @@ impl EditorData {
         );
     }
 
+    /// Has the letters that an input method composes in its document be text as they are. Whether
+    /// there were any.
+    pub fn end_composition(&self) -> bool {
+        let doc = self.doc();
+        let Some(preedit) = doc.preedit.preedit.get_untracked() else {
+            return false;
+        };
+        let is_there = |editor: &EditorData| {
+            editor.cursor().with_untracked(|c| c.offset()) == preedit.offset
+        };
+        let others = doc.editors_on_it();
+        let editor = match is_there(self) {
+            true => Some(self),
+            false => others.iter().find(|editor| is_there(editor)),
+        };
+        editor.unwrap_or(self).ime_commit(&preedit.text);
+        true
+    }
+
     pub fn save_by(
         &self,
         by: SaveBy,
@@ -2802,6 +2829,17 @@ impl EditorData {
         after: AfterSave,
     ) {
         let doc = self.doc();
+        if self.end_composition() {
+            self.common.window_common.flush_input_method();
+        }
+        if doc.kept.borrow().is_some() {
+            // The text is there once the file is read, and so is whether that has changed.
+            let editor = self.clone();
+            doc.when_loaded(self.scope, move || {
+                editor.save_by(by, allow_formatting, over, after)
+            });
+            return;
+        }
         if let Some(both) = doc.both() {
             let diff = self.diff_editor_id.get_untracked();
             let on_the_file = both.doc(Side::Right).editors_on_it();
@@ -2819,9 +2857,21 @@ impl EditorData {
         let allow_formatting =
             allow_formatting && !self.common.is_reviewing_untracked();
         if let DocContent::Scratch { .. } = &content {
-            self.common
-                .internal_command
-                .send(InternalCommand::SaveScratchDoc { doc });
+            let after = Once::new(after);
+            let save_as = InternalCommand::SaveAs { doc, after };
+            self.common.internal_command.send(save_as);
+            return;
+        }
+        let unreadable = doc.unreadable.borrow().clone();
+        if let Some(why) = unreadable {
+            if !is_pristine {
+                let path = content.path().cloned().unwrap_or_default();
+                let message = format!("Can't save {}: {why}", path.display());
+                self.common.show_error("Save", message);
+                let after = Once::new(after);
+                let save_as = InternalCommand::SaveAs { doc, after };
+                self.common.internal_command.send(save_as);
+            }
             return;
         }
 
