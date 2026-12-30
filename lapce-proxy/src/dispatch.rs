@@ -647,8 +647,8 @@ impl ProxyHandler for Dispatcher {
             }
             PlaceWorktree { of, folder } => {
                 self.answer_beside(id, move |workspace| {
-                    let new = new_worktree::place(workspace, &of, &folder)?;
-                    Ok(ProxyResponse::PlaceWorktree { new })
+                    let place = new_worktree::place(workspace, &of, &folder)?;
+                    Ok(ProxyResponse::PlaceWorktree { place })
                 });
             }
             OpenPullRequests { repository, after } => {

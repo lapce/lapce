@@ -1,14 +1,15 @@
 //! A worktree for a branch that has none, or for a pull request without a branch here, once a person
 //! has said yes to it.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_rpc::{
     RpcError,
     proxy::ProxyResponse,
     source_control::{
-        ListedWork, MadeWorktree, NewWorktree, NotMade, WorkId, WorktreeOf,
+        ListedWork, MadeWorktree, NewWorktree, NotMade, PlaceOfWorktree, WorkId,
+        WorktreeOf,
     },
 };
 use lsp_types::{MessageType, ShowMessageParams};
@@ -94,10 +95,13 @@ impl WindowTabData {
         let send = self.scope.create_sender(
             move |result: Result<ProxyResponse, RpcError>| match result {
                 // Enter says yes, which a person who has gone on by now does not mean.
-                Ok(ProxyResponse::PlaceWorktree { new })
+                Ok(ProxyResponse::PlaceWorktree { place })
                     if typing.presses() == presses =>
                 {
-                    tab.ask_at(wanted.clone(), new)
+                    match place {
+                        PlaceOfWorktree::New(new) => tab.ask_at(wanted.clone(), new),
+                        PlaceOfWorktree::There(folder) => tab.go_to(folder, None),
+                    }
                 }
                 Ok(_) => {}
                 Err(err) => tab.tell_of_worktree(&wanted, err.into()),
@@ -165,18 +169,22 @@ impl WindowTabData {
                 });
                 // It does not come in front under a person's hands.
                 if tab.common.window_common.typing.acts() == acts {
-                    let commands = tab.common.window_common.window_command;
-                    commands.send(WindowCommand::GoToWorkspace {
-                        workspace: tab.workspace.with_folder(folder),
-                        in_new_window: false,
-                        message,
-                    });
+                    tab.go_to(folder, message);
                 } else if let Some((title, message)) = message {
                     tab.show_message(&title, &message);
                 }
             },
         );
         self.common.proxy.make_worktree(of, new, send);
+    }
+
+    fn go_to(&self, folder: PathBuf, message: Option<(String, ShowMessageParams)>) {
+        let commands = self.common.window_common.window_command;
+        commands.send(WindowCommand::GoToWorkspace {
+            workspace: self.workspace.with_folder(folder),
+            in_new_window: false,
+            message,
+        });
     }
 
     fn tell_of_worktree(&self, wanted: &Wanted, err: NotMade) {

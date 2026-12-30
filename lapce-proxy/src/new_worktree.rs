@@ -4,13 +4,20 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow, bail};
 use git2::Repository;
 use lapce_core::{directory::Directory, process::Start};
-use lapce_rpc::source_control::{MadeWorktree, NewWorktree, NotMade, WorktreeOf};
+use lapce_rpc::{
+    github::clean,
+    source_control::{
+        MadeWorktree, NewWorktree, NotMade, PlaceOfWorktree, WorktreeOf,
+    },
+};
 
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
@@ -41,6 +48,18 @@ const OF_A_REPOSITORY: [&str; 16] = [
     "GIT_WORK_TREE",
 ];
 
+/// How the lines begin by which git tells how far it is.
+const PROGRESS: [&str; 8] = [
+    "Enumerating objects:",
+    "Counting objects:",
+    "Compressing objects:",
+    "Receiving objects:",
+    "Unpacking objects:",
+    "Resolving deltas:",
+    "Checking connectivity:",
+    "Total ",
+];
+
 /// The most of git's words that are told, from their end.
 const WORDS_AT_MOST: usize = 2_000;
 
@@ -49,15 +68,19 @@ pub(crate) fn place(
     workspace: &Path,
     of: &WorktreeOf,
     setting: &str,
-) -> Result<NewWorktree> {
-    match of {
+) -> Result<PlaceOfWorktree> {
+    let new = match of {
         WorktreeOf::Branch(branch) => place_of_branch(workspace, branch, setting),
-        WorktreeOf::PullRequest(_, pr) => {
+        WorktreeOf::PullRequest(to, pr) => {
             let files = WorkspaceRepository::of(workspace)?;
+            if let Some(folder) = github::worktree_of(&files.repo, to, pr)? {
+                return Ok(PlaceOfWorktree::There(folder));
+            }
             let branch = github::branch_for(&files.repo, pr)?;
             place_of_branch(workspace, &branch, setting)
         }
-    }
+    };
+    new.map(PlaceOfWorktree::New)
 }
 
 fn place_of_branch(
@@ -67,11 +90,13 @@ fn place_of_branch(
 ) -> Result<NewWorktree> {
     let files = WorkspaceRepository::of(workspace)?;
     let within = folder_of_worktrees(&files, setting)?;
-    let folder = within.join(short_of(branch)?);
+    let short = short_of(branch)?;
+    let folder = within.join(short);
     is_in_no_other(&folder, &within)?;
     Ok(NewWorktree {
         branch: branch.to_string(),
-        shown: shown(&folder),
+        // Anybody can have named the branch of a pull request.
+        shown: shown(&within.join(clean(short))),
         folder,
         within,
     })
@@ -152,8 +177,9 @@ fn make_with(
             None => bail!("{}: {err}", shown(above)),
         }
     }
-    let (status, words) = match run_git(&mut command) {
-        Ok(ended) => ended,
+    let (status, words) = match run_git(&mut command, None) {
+        Ok(Some(ended)) => ended,
+        Ok(None) => bail!("git has stopped."),
         Err(err) => {
             clean_up();
             return Err(err);
@@ -173,14 +199,20 @@ fn make_with(
     }
 }
 
-/// Waits for it however long that takes, and gives what it wrote, from its end.
-pub(crate) fn run_git(command: &mut Command) -> Result<(ExitStatus, String)> {
-    // Nobody is there to answer, neither at a terminal nor in a window of its own.
+/// Waits for it, and gives what it wrote, from its end. None if it wrote nothing new for as long as
+/// `stalls_after`: it is ended then, with all that it has started.
+pub(crate) fn run_git(
+    command: &mut Command,
+    stalls_after: Option<Duration>,
+) -> Result<Option<(ExitStatus, String)>> {
+    // Nobody is there to answer, neither at a terminal nor in a window of its own. On Windows ssh
+    // would ask at the hidden console of git, so it is to ask a program, and there is none.
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")
-        .env("SSH_ASKPASS_REQUIRE", "never");
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("SSH_ASKPASS", "lapce-has-nobody-to-ask");
     of_no_repository(command);
     outlive_lapce(command);
     // Not a pipe: writing into one that nobody reads any more would end git.
@@ -189,14 +221,61 @@ pub(crate) fn run_git(command: &mut Command) -> Result<(ExitStatus, String)> {
         .stdin(Stdio::null())
         .stdout(words.try_clone()?)
         .stderr(words.try_clone()?);
-    let status = match command.start_for_status() {
-        Ok(status) => status,
+    let mut git = match command.start() {
+        Ok(git) => git,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             bail!("Lapce needs the git command for this, and there is none.")
         }
         Err(err) => return Err(err.into()),
     };
-    Ok((status, last_of(&mut words)?))
+    let status = match stalls_after {
+        None => git.wait()?,
+        Some(limit) => {
+            let mut written = 0;
+            let mut since = Instant::now();
+            loop {
+                if let Some(status) = git.try_wait()? {
+                    break status;
+                }
+                let length = words.metadata()?.len();
+                if length != written {
+                    (written, since) = (length, Instant::now());
+                } else if since.elapsed() >= limit {
+                    end_with_all(&mut git);
+                    return Ok(None);
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    Ok(Some((status, last_of(&mut words)?)))
+}
+
+/// Ends one of [`outlive_lapce`] and what it has started.
+fn end_with_all(git: &mut Child) {
+    #[cfg(unix)]
+    {
+        let group = -(git.id() as i32);
+        // SAFETY: it has no conditions. The group is still that of git, which is not waited for yet.
+        unsafe { libc::kill(group, libc::SIGTERM) };
+        // git takes away the files that it had begun.
+        thread::sleep(Duration::from_secs(1));
+        // SAFETY: as above.
+        unsafe { libc::kill(group, libc::SIGKILL) };
+    }
+    #[cfg(windows)]
+    {
+        let mut end = Command::new("taskkill");
+        end.args(["/T", "/F", "/PID", &git.id().to_string()]);
+        outlive_lapce(&mut end);
+        if let Err(err) = end.start_for_output() {
+            tracing::error!("{err:?}");
+        }
+        let _ = git.kill();
+    }
+    if let Err(err) = git.wait() {
+        tracing::error!("{err:?}");
+    }
 }
 
 /// Takes from it what tells git of a repository.
@@ -291,14 +370,14 @@ fn is_in_no_other(folder: &Path, within: &Path) -> Result<()> {
 }
 
 /// What git keeps of a worktree beside it.
-struct Known {
+pub(crate) struct Known {
     /// Its folder in the one of the repository.
-    own: PathBuf,
-    folder: PathBuf,
+    pub(crate) own: PathBuf,
+    pub(crate) folder: PathBuf,
 }
 
 impl Known {
-    fn all(common: &Path) -> Vec<Self> {
+    pub(crate) fn all(common: &Path) -> Vec<Self> {
         let entries = fs::read_dir(common.join("worktrees")).into_iter().flatten();
         let own = entries.flatten().map(|entry| entry.path());
         own.filter_map(|own| {
@@ -326,7 +405,7 @@ pub(crate) fn is_being_made(own: &Path) -> bool {
 }
 
 /// Whether the branch is checked out where git's own files are in `own`, or is rebased there.
-fn holds(own: &Path, branch: &str) -> bool {
+pub(crate) fn holds(own: &Path, branch: &str) -> bool {
     let is_it = |file: &str, before: &str| {
         let text = fs::read_to_string(own.join(file)).unwrap_or_default();
         text.trim_end().strip_prefix(before) == Some(branch)
@@ -412,7 +491,12 @@ fn last_of(file: &mut File) -> Result<String> {
             .unwrap_or("")
             .to_string()
     };
-    let words = words.lines().map(seen).collect::<Vec<_>>().join("\n");
+    let is_progress = |line: &String| {
+        let line = line.strip_prefix("remote: ").unwrap_or(line);
+        PROGRESS.iter().any(|begin| line.starts_with(begin))
+    };
+    let words = words.lines().map(seen).filter(|line| !is_progress(line));
+    let words = words.collect::<Vec<_>>().join("\n");
     let words = words.trim();
     let mut start = words.len().saturating_sub(WORDS_AT_MOST);
     while !words.is_char_boundary(start) {
@@ -508,6 +592,27 @@ mod tests {
         assert_eq!(of_it.count(), 1);
         repo.git("gc -q --prune=now");
         assert_eq!(repo.git_in(&folder, "status --porcelain"), "");
+    }
+
+    #[test]
+    fn a_name_that_turns_the_text_around_is_shown_without_that() {
+        let repo = repo();
+        let new = place_of_branch(&repo.root, &full("a\u{202e}b"), "").unwrap();
+        assert!(new.folder.ends_with("a\u{202e}b"));
+        assert!(new.shown.ends_with("ab"), "{}", new.shown);
+    }
+
+    #[test]
+    fn how_far_git_is_belongs_to_no_error() {
+        let mut file = tempfile::tempfile().unwrap();
+        let words = "remote: Enumerating objects: 5, done.\n\
+                     remote: Counting objects:  20% (1/5)\r\
+                     remote: Counting objects: 100% (5/5), done.\n\
+                     Receiving objects:  40% (2/5)\rReceiving objects: 80%\n\
+                     remote: Total 5 (delta 0), reused 0\n\
+                     fatal: early EOF\n";
+        std::io::Write::write_all(&mut file, words.as_bytes()).unwrap();
+        assert_eq!(super::last_of(&mut file).unwrap(), "fatal: early EOF");
     }
 
     #[test]

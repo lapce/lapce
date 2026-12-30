@@ -13,7 +13,7 @@ use lapce_rpc::{
 };
 use parking_lot::Mutex;
 
-pub(crate) use self::fetch::{branch_for, fetch};
+pub(crate) use self::fetch::{branch_for, fetch, worktree_of};
 use self::{
     checks::ask_for_last_checks,
     gh::{GITHUB, Gh},

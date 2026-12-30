@@ -34,8 +34,8 @@ use crate::{
     github::{GithubError, GithubRepository, OpenPullRequests},
     plugin::{PluginId, VoltInfo, VoltMetadata},
     source_control::{
-        FileDiff, MadeWorktree, NewWorktree, NotMade, OldText, Reference,
-        ReviewBase, ReviewText, WorkId, WorktreeOf,
+        FileDiff, MadeWorktree, NewWorktree, NotMade, OldText, PlaceOfWorktree,
+        Reference, ReviewBase, ReviewText, WorkId, WorktreeOf,
     },
     style::SemanticStyles,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
@@ -492,7 +492,7 @@ pub enum ProxyResponse {
         automatic: Option<String>,
     },
     PlaceWorktree {
-        new: NewWorktree,
+        place: PlaceOfWorktree,
     },
     MakeWorktree {
         made: Result<MadeWorktree, NotMade>,
