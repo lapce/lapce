@@ -5,6 +5,7 @@ pub mod encoding;
 pub mod language;
 pub mod lens;
 pub mod meta;
+pub mod panics;
 pub mod process;
 pub mod rope_text_pos;
 pub mod style;
