@@ -31,6 +31,7 @@ use crate::{
     disk::{DiskStamp, Overwrite},
     file::{FileNodeItem, PathObject},
     file_line::FileLine,
+    github::{GithubError, GithubRepository, OpenPullRequests},
     plugin::{PluginId, VoltInfo, VoltMetadata},
     source_control::{
         FileDiff, MadeWorktree, NewWorktree, OldText, Reference, ReviewBase,
@@ -133,6 +134,11 @@ pub enum ProxyRequest {
     PlaceWorktree {
         branch: String,
         folder: String,
+    },
+    /// Asks GitHub for some of all that are open, those after `after`.
+    OpenPullRequests {
+        repository: GithubRepository,
+        after: Option<String>,
     },
     /// Has git make a worktree of `branch`. The answer comes once git has ended.
     MakeWorktree {
@@ -491,6 +497,9 @@ pub enum ProxyResponse {
     },
     MakeWorktree {
         made: MadeWorktree,
+    },
+    OpenPullRequests {
+        answer: Result<OpenPullRequests, GithubError>,
     },
     TerminalInFront {
         in_front: InFront,
@@ -1371,6 +1380,16 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::PlaceWorktree { branch, folder }, f);
+    }
+
+    pub fn open_pull_requests(
+        &self,
+        repository: GithubRepository,
+        after: Option<String>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        let request = ProxyRequest::OpenPullRequests { repository, after };
+        self.request_async(request, f);
     }
 
     pub fn make_worktree(

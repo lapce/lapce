@@ -16,6 +16,7 @@
 - The Review panel lists the comments over the files, with what became of the line of each. "Copy Comments", Shift+Y while review is on, puts those that are new or changed on the clipboard as text for an agent, "Copy All Comments" all of them. Shift+C goes to the next comment through all files, and so does the number of comments beside a file in the panel
 - A panel "Branches and Pull Requests" lists the branches and the worktrees of the repository that have changes, the newest first, each with the branch that it stands on, its time and its lines, and what is merged under a row of its own. Enter or a click opens a worktree in a window tab of its own with review on, or goes to the tab that has it, in any window. The menu of a row opens it in a new window. It goes on beside another app while its window can be seen
 - Where `gh`, GitHub's own command, is signed in, the rows of that panel have the pull request of each branch: its number, its title and what came of its checks. Your own ones without a branch here, those you are asked to review and those you have reviewed have a row too while they are open. Enter or a click on such a row views it on GitHub, as the menu of each does. A branch with a pull request stands on the base of that, in the list and in a review that is opened after it is known
+- The other open pull requests of the repository are under a row of their own in that panel, closed at first, and are asked for as they are scrolled to. Where `gh` is missing, too old or not signed in, or GitHub is not reached, a line over the list says so. Its button, as the command "Sign In to GitHub", signs in with `gh` in a terminal, on the machine of the folder, and its cross closes the line for the repository
 - Enter or a click on a branch without a worktree in that panel asks whether to make one, has git make it and opens it. Its folder is in `<repository>.worktrees` beside the repository, or where the setting `core.worktrees-folder` says
 - Add file type detection for jinja2 (syntax highlighting added previously)
 - Add file type detection and syntax highlighting for Verilog, SystemVerilog and VHDL
@@ -106,6 +107,7 @@
 - Fix a diff that stood far down being blank, or going to other lines, after a change of the font size or the line height
 - Fix carets, errors, breakpoints and the view losing their lines when a formatter, a paste or its undo replaces the whole text of a file
 - Fix a crash on Windows when a workspace is closed while a plugin still waits for its language server to start
+- Fix a terminal whose program or folder is not there stopping its window on Windows: no file could be opened or saved any more. It says why now
 - End the plugins, language servers and terminals of a window when it is closed and others stay open
 - Fix the shell of a closed terminal staying until Lapce quits, where it had written something that was not read yet
 - Fix a terminal that now and then did not open on macOS, with "Device not configured", where another one was closed at the same moment

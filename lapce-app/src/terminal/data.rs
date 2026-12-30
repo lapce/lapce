@@ -48,6 +48,13 @@ pub struct Composed {
     pub cursor: Option<(usize, usize)>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignIn {
+    pub host: String,
+    /// Whether it ended without a login. Its words are kept then.
+    pub has_failed: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct TerminalData {
     pub scope: Scope,
@@ -59,6 +66,8 @@ pub struct TerminalData {
     pub visual_mode: RwSignal<VisualMode>,
     pub raw: RwSignal<Arc<RwLock<RawTerminal>>>,
     pub run_debug: RwSignal<Option<RunDebugProcess>>,
+    /// What it signs in to, for one that was opened for that.
+    pub sign_in: RwSignal<Option<SignIn>>,
     pub composed: RwSignal<Option<Composed>>,
     /// Where the input method's window goes round, in the window, as the last paint told it.
     pub input_method_area: Rc<Cell<Option<Rect>>>,
@@ -392,6 +401,7 @@ impl TerminalData {
             raw,
             title,
             run_debug,
+            sign_in: cx.create_rw_signal(None),
             mode,
             visual_mode,
             common,

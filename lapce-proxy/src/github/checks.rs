@@ -2,14 +2,17 @@
 
 use std::collections::HashMap;
 
-use lapce_rpc::github::{Checks, GithubRepository};
+use lapce_rpc::github::{Checks, GithubRepository, PullRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::gh::Answer;
+use super::gh::{Answer, Gh};
 
 /// How many it gives of one pull request.
 const AT_MOST: usize = 100;
+
+/// Of how many pull requests the checks are asked for in one question.
+const IN_ONE: usize = 20;
 
 const LAST_CHECKS: &str = "fragment LastChecks on PullRequest { number \
     commits(last: 1) { nodes { commit { statusCheckRollup { \
@@ -42,13 +45,13 @@ pub(super) fn counted(commit: &Value) -> Checks {
 }
 
 /// Whether a later run can have taken the place of one that did not pass.
-pub(super) fn is_doubtful(counted: &Checks) -> bool {
+fn is_doubtful(counted: &Checks) -> bool {
     counted.failed + counted.cancelled > 0
 }
 
 /// What can be said by the counts alone. Of one that was cancelled nobody knows then whether it
 /// ran again.
-pub(super) fn without_doubtful(counted: &Checks) -> Checks {
+fn without_doubtful(counted: &Checks) -> Checks {
     Checks {
         cancelled: 0,
         passed: match counted.cancelled > 0 && counted.failed == 0 {
@@ -59,8 +62,37 @@ pub(super) fn without_doubtful(counted: &Checks) -> Checks {
     }
 }
 
+/// Has the checks of those that are just counted by the last of each, or says only what the counts
+/// can tell.
+pub(super) fn ask_for_last_checks<'a>(
+    gh: &Gh,
+    of: &GithubRepository,
+    counted: impl Iterator<Item = &'a mut PullRequest>,
+) {
+    let mut doubtful: Vec<_> =
+        counted.filter(|of| is_doubtful(&of.checks)).collect();
+    let mut is_reached = true;
+    for some in doubtful.chunks_mut(IN_ONE) {
+        let mut last = HashMap::new();
+        if is_reached {
+            let numbers: Vec<_> = some.iter().map(|of| of.number).collect();
+            match gh.ask(&of.host, &of_last_checks(of, &numbers)) {
+                Ok(answer) => last = answer_of_last_checks(&answer),
+                Err(err) => {
+                    tracing::error!("{err:?}");
+                    is_reached = false;
+                }
+            }
+        }
+        for of in some {
+            let known = last.remove(&of.number);
+            of.checks = known.unwrap_or_else(|| without_doubtful(&of.checks));
+        }
+    }
+}
+
 /// The question for the checks themselves.
-pub(super) fn of_last_checks(of: &GithubRepository, numbers: &[u64]) -> Value {
+fn of_last_checks(of: &GithubRepository, numbers: &[u64]) -> Value {
     let mut variables = Map::new();
     variables.insert("owner".to_string(), json!(of.owner));
     variables.insert("name".to_string(), json!(of.name));
@@ -78,7 +110,7 @@ pub(super) fn of_last_checks(of: &GithubRepository, numbers: &[u64]) -> Value {
 }
 
 /// By the number of the pull request, of those whose checks it gives all of.
-pub(super) fn answer_of_last_checks(answer: &Answer) -> HashMap<u64, Checks> {
+fn answer_of_last_checks(answer: &Answer) -> HashMap<u64, Checks> {
     let all = answer.data["repository"].as_object();
     let all = all.into_iter().flat_map(|all| all.values());
     all.filter_map(|of| {

@@ -680,6 +680,14 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "source_control_discard_target_file_changes")]
     SourceControlDiscardTargetFileChanges,
 
+    #[strum(message = "Sign In to GitHub")]
+    #[strum(serialize = "sign_in_to_github")]
+    SignInToGithub,
+
+    #[strum(message = "Get gh, GitHub's Own Command")]
+    #[strum(serialize = "get_gh")]
+    GetGh,
+
     #[strum(message = "Review Changes")]
     #[strum(serialize = "toggle_review")]
     ToggleReview,
@@ -957,6 +965,8 @@ impl LapceWorkbenchCommand {
             | FocusEditor
             | FocusTerminal
             | SourceControlInit
+            | SignInToGithub
+            | GetGh
             | SourceControlCommit
             | SourceControlCopyActiveFileRemoteUrl
             | ToggleReview
