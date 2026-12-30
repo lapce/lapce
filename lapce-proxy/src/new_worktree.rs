@@ -4,15 +4,18 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
 };
 
 use anyhow::{Result, anyhow, bail};
 use git2::Repository;
 use lapce_core::{directory::Directory, process::Start};
-use lapce_rpc::source_control::{MadeWorktree, NewWorktree};
+use lapce_rpc::source_control::{MadeWorktree, NewWorktree, NotMade, WorktreeOf};
 
-use crate::dispatch::WorkspaceRepository;
+use crate::{
+    dispatch::{WorkspaceRepository, git_message},
+    github,
+};
 
 /// Where the worktrees go unless a setting has another folder.
 const FOLDER: &str = "../{repository}.worktrees";
@@ -41,9 +44,23 @@ const OF_A_REPOSITORY: [&str; 16] = [
 /// The most of git's words that are told, from their end.
 const WORDS_AT_MOST: usize = 2_000;
 
-/// The place of a new worktree for the branch `branch`, by its full name. `setting` is a folder as
-/// a person wrote it, or nothing.
+/// The place of a new worktree. `setting` is a folder as a person wrote it, or nothing.
 pub(crate) fn place(
+    workspace: &Path,
+    of: &WorktreeOf,
+    setting: &str,
+) -> Result<NewWorktree> {
+    match of {
+        WorktreeOf::Branch(branch) => place_of_branch(workspace, branch, setting),
+        WorktreeOf::PullRequest(_, pr) => {
+            let files = WorkspaceRepository::of(workspace)?;
+            let branch = github::branch_for(&files.repo, pr)?;
+            place_of_branch(workspace, &branch, setting)
+        }
+    }
+}
+
+fn place_of_branch(
     workspace: &Path,
     branch: &str,
     setting: &str,
@@ -53,28 +70,50 @@ pub(crate) fn place(
     let folder = within.join(short_of(branch)?);
     is_in_no_other(&folder, &within)?;
     Ok(NewWorktree {
+        branch: branch.to_string(),
         shown: shown(&folder),
         folder,
         within,
     })
 }
 
-/// Makes it, and waits for git however long that takes. An error is for a person to read.
+/// Makes it, and waits for git however long that takes.
 pub(crate) fn make(
     workspace: &Path,
-    branch: &str,
+    of: &WorktreeOf,
     new: &NewWorktree,
-) -> Result<MadeWorktree> {
-    make_with(Command::new("git"), workspace, branch, new)
+) -> Result<MadeWorktree, NotMade> {
+    let git = || Command::new("git");
+    let not_made = |err| NotMade {
+        words: git_message(&err),
+        sign_in_at: None,
+    };
+    let files = WorkspaceRepository::of(workspace).map_err(not_made)?;
+    let fetched = match of {
+        WorktreeOf::Branch(_) => None,
+        WorktreeOf::PullRequest(repository, pr) => {
+            let fetched =
+                github::fetch(&git, &files.repo, repository, pr, &new.branch)?;
+            Some(fetched)
+        }
+    };
+    let made = make_with(git(), workspace, new).map_err(not_made);
+    if made.is_err()
+        && let Some(fetched) = fetched
+    {
+        fetched.take_back();
+    }
+    made
 }
 
+/// An error is for a person to read.
 fn make_with(
     mut command: Command,
     workspace: &Path,
-    branch: &str,
     new: &NewWorktree,
 ) -> Result<MadeWorktree> {
     let files = WorkspaceRepository::of(workspace)?;
+    let branch = &*new.branch;
     let short = short_of(branch)?;
     is_in_no_other(&new.folder, &new.within)?;
     let common = files.repo.commondir();
@@ -85,20 +124,6 @@ fn make_with(
         command.arg("-f");
     }
     command.arg(&new.folder).arg(short);
-    // Nobody is there to answer, neither at a terminal nor in a window of its own.
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "")
-        .env("GCM_INTERACTIVE", "never")
-        .env("SSH_ASKPASS_REQUIRE", "never");
-    of_no_repository(&mut command);
-    outlive_lapce(&mut command);
-    // Not a pipe: writing into one that nobody reads any more would end git.
-    let mut words = tempfile::tempfile()?;
-    command
-        .stdin(Stdio::null())
-        .stdout(words.try_clone()?)
-        .stderr(words.try_clone()?);
 
     let missing: Vec<_> = new
         .folder
@@ -127,17 +152,13 @@ fn make_with(
             None => bail!("{}: {err}", shown(above)),
         }
     }
-    let status = match command.start_for_status() {
-        Ok(status) => status,
+    let (status, words) = match run_git(&mut command) {
+        Ok(ended) => ended,
         Err(err) => {
             clean_up();
-            if err.kind() == io::ErrorKind::NotFound {
-                bail!("Lapce needs the git command for this, and there is none.")
-            }
-            return Err(err.into());
+            return Err(err);
         }
     };
-    let words = last_of(&mut words)?;
     if is_whole(common, branch, &new.folder, status.success()) {
         let words = (!status.success() && !words.is_empty()).then_some(words);
         return Ok(MadeWorktree {
@@ -150,6 +171,32 @@ fn make_with(
         true => bail!("git ended with {status}."),
         false => bail!(words),
     }
+}
+
+/// Waits for it however long that takes, and gives what it wrote, from its end.
+pub(crate) fn run_git(command: &mut Command) -> Result<(ExitStatus, String)> {
+    // Nobody is there to answer, neither at a terminal nor in a window of its own.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+    of_no_repository(command);
+    outlive_lapce(command);
+    // Not a pipe: writing into one that nobody reads any more would end git.
+    let mut words = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(words.try_clone()?)
+        .stderr(words.try_clone()?);
+    let status = match command.start_for_status() {
+        Ok(status) => status,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            bail!("Lapce needs the git command for this, and there is none.")
+        }
+        Err(err) => return Err(err.into()),
+    };
+    Ok((status, last_of(&mut words)?))
 }
 
 /// Takes from it what tells git of a repository.
@@ -413,7 +460,7 @@ mod tests {
 
     #[cfg(unix)]
     use super::is_in_the_way_of_none_but_removed;
-    use super::{Known, make_with, place, real};
+    use super::{Known, make_with, place_of_branch, real};
     use crate::piece_of_work::tests::{Repo, contents};
 
     fn command() -> Command {
@@ -429,8 +476,8 @@ mod tests {
     }
 
     fn make(workspace: &Path, branch: &str) -> Result<MadeWorktree> {
-        let new = place(workspace, &full(branch), "")?;
-        make_with(command(), workspace, &full(branch), &new)
+        let new = place_of_branch(workspace, &full(branch), "")?;
+        make_with(command(), workspace, &new)
     }
 
     /// The branches "low" and "feat/x", and a file in the last commit.
@@ -484,7 +531,9 @@ mod tests {
     #[test]
     fn a_setting_has_another_folder() {
         let repo = repo();
-        let of = |setting: &str| place(&repo.root, &full("low"), setting).unwrap();
+        let of = |setting: &str| {
+            place_of_branch(&repo.root, &full("low"), setting).unwrap()
+        };
         let home = lapce_core::directory::Directory::home_dir().unwrap();
         for (setting, folder) in [
             ("", beside(&repo, "repo.worktrees")),
@@ -676,10 +725,9 @@ mod tests {
             for setting in ["", ".trees", "../trees"] {
                 for above in 0..3 {
                     let mut repo = repo();
-                    let new = place(&repo.root, &full(branch), setting).unwrap();
-                    let make = |repo: &Repo| {
-                        make_with(command(), &repo.root, &full(branch), &new)
-                    };
+                    let new =
+                        place_of_branch(&repo.root, &full(branch), setting).unwrap();
+                    let make = |repo: &Repo| make_with(command(), &repo.root, &new);
                     let made = make(&repo).unwrap().folder;
                     let removed = made.ancestors().nth(above).unwrap();
                     if real(&repo.root).starts_with(real(removed)) {
@@ -708,8 +756,8 @@ mod tests {
             fs::create_dir(&behind).unwrap();
             std::os::unix::fs::symlink(&behind, &link).unwrap();
             let make = |repo: &Repo, setting: &str| {
-                let new = place(&repo.root, &full(branch), setting)?;
-                make_with(command(), &repo.root, &full(branch), &new)
+                let new = place_of_branch(&repo.root, &full(branch), setting)?;
+                make_with(command(), &repo.root, &new)
             };
             make(&repo, "../link").unwrap();
             fs::remove_dir_all(&behind).unwrap();
@@ -791,7 +839,7 @@ mod tests {
         let within = beside(&repo, "repo.worktrees");
         repo.git("worktree add -q ../repo.worktrees/far/low low");
         fs::remove_dir_all(within.join("far")).unwrap();
-        let new = place(&repo.root, &full("low"), "").unwrap();
+        let new = place_of_branch(&repo.root, &full("low"), "").unwrap();
         let git = Repository::open(&repo.root).unwrap();
         let is_removed =
             || is_in_the_way_of_none_but_removed(&git, &full("low"), &new);
@@ -806,14 +854,14 @@ mod tests {
         let mut other = Repo::new();
         other.git("branch low");
         let before = contents(&other.root);
-        let new = place(&repo.root, &full("low"), "").unwrap();
+        let new = place_of_branch(&repo.root, &full("low"), "").unwrap();
         let mut command = command();
         let git = other.root.join(".git");
         command
             .env("GIT_INDEX_FILE", git.join("index"))
             .env("GIT_WORK_TREE", &other.root)
             .env("GIT_DIR", &git);
-        let made = make_with(command, &repo.root, &full("low"), &new).unwrap();
+        let made = make_with(command, &repo.root, &new).unwrap();
         assert_made(&mut repo, &made.folder, "low");
         assert_eq!(contents(&other.root), before);
     }
@@ -821,9 +869,9 @@ mod tests {
     #[test]
     fn without_git_it_says_so() {
         let repo = repo();
-        let new = place(&repo.root, &full("low"), "").unwrap();
+        let new = place_of_branch(&repo.root, &full("low"), "").unwrap();
         let none = Command::new("no-git-by-this-name");
-        let err = make_with(none, &repo.root, &full("low"), &new).unwrap_err();
+        let err = make_with(none, &repo.root, &new).unwrap_err();
         let words = "Lapce needs the git command for this, and there is none.";
         assert_eq!(err.to_string(), words);
         assert!(!new.within.exists());

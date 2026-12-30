@@ -643,9 +643,9 @@ impl ProxyHandler for Dispatcher {
                     );
                 });
             }
-            PlaceWorktree { branch, folder } => {
+            PlaceWorktree { of, folder } => {
                 self.answer_beside(id, move |workspace| {
-                    let new = new_worktree::place(workspace, &branch, &folder)?;
+                    let new = new_worktree::place(workspace, &of, &folder)?;
                     Ok(ProxyResponse::PlaceWorktree { new })
                 });
             }
@@ -655,12 +655,14 @@ impl ProxyHandler for Dispatcher {
                     Ok(ProxyResponse::OpenPullRequests { answer })
                 });
             }
-            MakeWorktree { branch, new } => {
-                let all_work = self.all_work.clone();
+            MakeWorktree { of, new } => {
+                let (all_work, github) =
+                    (self.all_work.clone(), self.github.clone());
                 self.answer_beside(id, move |workspace| {
-                    let made = new_worktree::make(workspace, &branch, &new);
+                    let made = new_worktree::make(workspace, &of, &new);
                     all_work.has_news();
-                    Ok(ProxyResponse::MakeWorktree { made: made? })
+                    github.has_news();
+                    Ok(ProxyResponse::MakeWorktree { made })
                 });
             }
             TerminalInFront { term_id } => {

@@ -13,6 +13,7 @@ use lapce_rpc::{
 };
 use parking_lot::Mutex;
 
+pub(crate) use self::fetch::{branch_for, fetch};
 use self::{
     checks::ask_for_last_checks,
     gh::{GITHUB, Gh},
@@ -23,6 +24,7 @@ use self::{
 use crate::dispatch::WorkspaceRepository;
 
 mod checks;
+mod fetch;
 mod gh;
 mod kept;
 mod matched;

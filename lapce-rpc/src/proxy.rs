@@ -34,8 +34,8 @@ use crate::{
     github::{GithubError, GithubRepository, OpenPullRequests},
     plugin::{PluginId, VoltInfo, VoltMetadata},
     source_control::{
-        FileDiff, MadeWorktree, NewWorktree, OldText, Reference, ReviewBase,
-        ReviewText, WorkId,
+        FileDiff, MadeWorktree, NewWorktree, NotMade, OldText, Reference,
+        ReviewBase, ReviewText, WorkId, WorktreeOf,
     },
     style::SemanticStyles,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
@@ -129,10 +129,9 @@ pub enum ProxyRequest {
         version: String,
     },
     GitReferences {},
-    /// Where a worktree of `branch` would be, which has its full name. `folder` is the setting, empty
-    /// for the usual place.
+    /// Where a worktree of `of` would be. `folder` is the setting, empty for the usual place.
     PlaceWorktree {
-        branch: String,
+        of: WorktreeOf,
         folder: String,
     },
     /// Asks GitHub for some of all that are open, those after `after`.
@@ -140,9 +139,9 @@ pub enum ProxyRequest {
         repository: GithubRepository,
         after: Option<String>,
     },
-    /// Has git make a worktree of `branch`. The answer comes once git has ended.
+    /// Has git make a worktree of `of`. The answer comes once git has ended.
     MakeWorktree {
-        branch: String,
+        of: WorktreeOf,
         new: NewWorktree,
     },
     /// The program that a terminal's keys go to.
@@ -496,7 +495,7 @@ pub enum ProxyResponse {
         new: NewWorktree,
     },
     MakeWorktree {
-        made: MadeWorktree,
+        made: Result<MadeWorktree, NotMade>,
     },
     OpenPullRequests {
         answer: Result<OpenPullRequests, GithubError>,
@@ -1375,11 +1374,11 @@ impl ProxyRpcHandler {
 
     pub fn place_worktree(
         &self,
-        branch: String,
+        of: WorktreeOf,
         folder: String,
         f: impl ProxyCallback + 'static,
     ) {
-        self.request_async(ProxyRequest::PlaceWorktree { branch, folder }, f);
+        self.request_async(ProxyRequest::PlaceWorktree { of, folder }, f);
     }
 
     pub fn open_pull_requests(
@@ -1394,11 +1393,11 @@ impl ProxyRpcHandler {
 
     pub fn make_worktree(
         &self,
-        branch: String,
+        of: WorktreeOf,
         new: NewWorktree,
         f: impl ProxyCallback + 'static,
     ) {
-        self.request_async(ProxyRequest::MakeWorktree { branch, new }, f);
+        self.request_async(ProxyRequest::MakeWorktree { of, new }, f);
     }
 
     pub fn rename(

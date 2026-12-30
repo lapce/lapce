@@ -3,6 +3,8 @@ use std::{io, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::github::{GithubRepository, PullRequest};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct DiffInfo {
     pub head: String,
@@ -170,9 +172,20 @@ pub struct StandsOn {
     pub commit: Option<String>,
 }
 
-/// Where a worktree of a branch would be made.
+/// What a worktree is made of.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WorktreeOf {
+    /// A branch that is here, by its full name.
+    Branch(String),
+    /// One whose branch is not here, with the repository that it is made to.
+    PullRequest(GithubRepository, Box<PullRequest>),
+}
+
+/// Where a worktree would be made.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewWorktree {
+    /// The full name of its branch, which is not there yet for a pull request.
+    pub branch: String,
     pub folder: PathBuf,
     /// The folder that such worktrees are in.
     pub within: PathBuf,
@@ -186,6 +199,15 @@ pub struct MadeWorktree {
     pub folder: PathBuf,
     /// What git said, if it was not content for all that: a hook of the repository failed.
     pub words: Option<String>,
+}
+
+/// Why there is none.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NotMade {
+    /// git's own words, or another sentence for a person.
+    pub words: String,
+    /// The host at which nobody is signed in, where that can be why.
+    pub sign_in_at: Option<String>,
 }
 
 /// What a branch would change if all that is on disk were committed now.

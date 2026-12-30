@@ -136,6 +136,12 @@ impl Gh {
         let mut command = Command::new(&self.program);
         of_no_repository(&mut command);
         outlive_lapce(&mut command);
+        self.for_host(host, &mut command);
+        command
+    }
+
+    /// The variables of a command that is `gh` or starts it.
+    fn for_host(&self, host: &str, command: &mut Command) {
         for name in LEFT_OUT {
             command.env_remove(name);
         }
@@ -153,7 +159,28 @@ impl Gh {
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1");
-        command
+    }
+
+    /// Has `git` ask this alone for a login at `host`. What is after a helper in git's config is
+    /// told the login that was good, so none of the user's own is there: they would keep the token.
+    pub(super) fn sign_git_in(&self, host: &str, git: &mut Command) {
+        let program = self.program();
+        let program = match cfg!(windows) {
+            true => program.replace('\\', "/"),
+            false => program,
+        };
+        let program = program.replace('\'', "'\\''");
+        git.args(["-c", "credential.helper="]);
+        let helper = format!("credential.helper=!'{program}' auth git-credential");
+        git.args(["-c", &helper]);
+        self.for_host(host, git);
+        // They write what goes over the line.
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if name.starts_with("GIT_TRACE") || name == "GIT_CURL_VERBOSE" {
+                git.env_remove(&*name);
+            }
+        }
     }
 
     /// Whether somebody is signed in at `host`, which is told without the network.

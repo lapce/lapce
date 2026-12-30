@@ -1,0 +1,659 @@
+//! The branch of a pull request, fetched by git for one who wants to open it.
+
+use std::{
+    collections::HashSet,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use anyhow::{Result, anyhow};
+use git2::{BranchType, ConfigLevel, Oid, Reference, Repository};
+use lapce_rpc::{
+    github::{GithubError, GithubRepository, PullRequest},
+    source_control::NotMade,
+};
+
+use super::{
+    gh::Gh,
+    remotes::{SshHosts, repositories},
+};
+use crate::{
+    dispatch::git_message, new_worktree::run_git, review::all_default_branches,
+};
+
+fn full(name: &str) -> String {
+    format!("refs/heads/{name}")
+}
+
+/// Whether git can have a branch of that name. One that begins with "-" would be an option of its
+/// commands.
+fn can_be(name: &str) -> bool {
+    !name.starts_with('-') && Reference::is_valid_name(&full(name))
+}
+
+/// The full name of the branch that `pr` would have here: that of its head, or if that is taken with
+/// its author before it, or that with a number after it.
+pub(crate) fn branch_for(repo: &Repository, pr: &PullRequest) -> Result<String> {
+    // A disk can hold two names that differ in capitals alone for one.
+    let mut taken: HashSet<String> =
+        ["head", "main", "master"].map(str::to_string).into();
+    for (name, short, _) in all_default_branches(repo)? {
+        let of_remote = name.strip_prefix("refs/remotes/");
+        let of_remote = of_remote.and_then(|name| name.split_once('/'));
+        let short = of_remote.map_or(&*short, |(_, name)| name);
+        taken.insert(short.to_lowercase());
+    }
+    for branch in repo.branches(Some(BranchType::Local))? {
+        let name = String::from_utf8_lossy(branch?.0.name_bytes()?).to_lowercase();
+        taken.insert(name);
+    }
+    let is_free = |name: &str| {
+        let name = name.to_lowercase();
+        // "a" and "a/b" are a file and a folder.
+        let is_over = |of: &str, name: &str| {
+            let rest = name.strip_prefix(of);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        taken
+            .iter()
+            .all(|taken| !is_over(taken, &name) && !is_over(&name, taken))
+    };
+    let author = pr.author.as_ref().or(pr.head_owner.as_ref());
+    let with_author = author.map(|author| format!("{author}/{}", pr.head));
+    let names = [Some(pr.head.clone()), with_author].into_iter().flatten();
+    let mut names: Vec<_> = names.filter(|name| can_be(name)).collect();
+    if names.is_empty() {
+        names.push(format!("pull-{}", pr.number));
+    }
+    let last = &names[names.len() - 1];
+    let with_number = (2..1_000).map(|n| format!("{last}-{n}"));
+    let mut all = names.iter().cloned().chain(with_number);
+    let free = all.find(|name| is_free(name));
+    free.map(|name| full(&name))
+        .ok_or_else(|| anyhow!("There is no name left for {}.", pr.head))
+}
+
+/// Where the commits of a pull request come from, which its branch follows then.
+struct Source {
+    repository: GithubRepository,
+    /// A remote, or an address.
+    from: String,
+    /// The name of the ref there.
+    name: String,
+}
+
+impl Source {
+    /// The branch itself if its repository is a remote here, as one can push there.
+    fn of(
+        repo: &Repository,
+        to: &GithubRepository,
+        pr: &PullRequest,
+    ) -> Result<Self> {
+        let found = repositories(repo, &mut SshHosts::default())?;
+        let remote_of = |repository: &GithubRepository| {
+            let mut all = found.iter();
+            let found = all.find(|found| found.repository == *repository)?;
+            found.remotes.first().cloned()
+        };
+        let own = pr.head_repository.as_ref().and_then(|own| {
+            let (owner, name) = own.split_once('/')?;
+            let own = GithubRepository {
+                host: to.host.clone(),
+                owner: owner.to_string(),
+                name: name.to_string(),
+            };
+            Some((remote_of(&own)?, own))
+        });
+        let head = full(&pr.head);
+        Ok(match own.filter(|_| Reference::is_valid_name(&head)) {
+            Some((from, repository)) => Self {
+                repository,
+                from,
+                name: head,
+            },
+            None => Self {
+                repository: to.clone(),
+                from: remote_of(to).unwrap_or_else(|| address(to)),
+                name: format!("refs/pull/{}/head", pr.number),
+            },
+        })
+    }
+}
+
+fn address(of: &GithubRepository) -> String {
+    let GithubRepository { host, owner, name } = of;
+    format!("https://{host}/{owner}/{name}.git")
+}
+
+/// A branch that was made of what git fetched.
+pub(crate) struct Fetched<'a> {
+    repo: &'a Repository,
+    branch: String,
+    commit: Oid,
+}
+
+impl Fetched<'_> {
+    /// Unless somebody has gone on with it.
+    pub(crate) fn take_back(self) {
+        let taken = || {
+            let branch = self.repo.find_reference(&self.branch)?;
+            if branch.target() == Some(self.commit) {
+                git2::Branch::wrap(branch).delete()?;
+            }
+            Ok::<_, git2::Error>(())
+        };
+        if let Err(err) = taken() {
+            tracing::error!("{}: {err:?}", self.branch);
+        }
+    }
+}
+
+/// Makes `branch` of the last commit of `pr`, which is one of `to`. Waits for git however long that
+/// takes.
+pub(crate) fn fetch<'a>(
+    git: &dyn Fn() -> Command,
+    repo: &'a Repository,
+    to: &GithubRepository,
+    pr: &PullRequest,
+    branch: &str,
+) -> Result<Fetched<'a>, NotMade> {
+    fetch_by(&Gh::default(), git, repo, to, pr, branch)
+}
+
+fn fetch_by<'a>(
+    gh: &Gh,
+    git: &dyn Fn() -> Command,
+    repo: &'a Repository,
+    to: &GithubRepository,
+    pr: &PullRequest,
+    branch: &str,
+) -> Result<Fetched<'a>, NotMade> {
+    let not_made = |err| NotMade {
+        words: git_message(&err),
+        sign_in_at: None,
+    };
+    let source = Source::of(repo, to, pr).map_err(not_made)?;
+    let host = &source.repository.host;
+    // Not into the branch: git would move one that somebody has made meanwhile.
+    static FETCHES: AtomicUsize = AtomicUsize::new(0);
+    let n = FETCHES.fetch_add(1, Ordering::Relaxed);
+    let place = format!("refs/lapce/{}-{n}", std::process::id());
+    let fetch_from = |mut command: Command, from: &str| {
+        command
+            .current_dir(repo.path())
+            .args(["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--"])
+            .args([from, &format!("+{}:{place}", source.name)]);
+        let (status, words) = run_git(&mut command)?;
+        Ok(match status.success() {
+            true => None,
+            false if words.is_empty() => Some(format!("git ended with {status}.")),
+            false => Some(words),
+        })
+    };
+    let mut failed = fetch_from(git(), &source.from).map_err(not_made)?;
+    let mut sign_in_at = None;
+    if failed.is_some() {
+        match gh.login(host) {
+            Ok(()) => {
+                let mut command = git();
+                gh.sign_git_in(host, &mut command);
+                let address = address(&source.repository);
+                failed = fetch_from(command, &address).map_err(not_made)?;
+            }
+            Err(GithubError::NotSignedIn) => sign_in_at = Some(host.clone()),
+            Err(err) => tracing::debug!("{err:?}"),
+        }
+    }
+    if let Some(words) = failed {
+        return Err(NotMade { words, sign_in_at });
+    }
+    let made = make_branch(repo, &place, branch, &source, pr);
+    let removed = repo.find_reference(&place).and_then(|mut it| it.delete());
+    if let Err(err) = removed {
+        tracing::error!("{place}: {err:?}");
+    }
+    made.map_err(not_made)
+}
+
+fn make_branch<'a>(
+    repo: &'a Repository,
+    place: &str,
+    branch: &str,
+    source: &Source,
+    pr: &PullRequest,
+) -> Result<Fetched<'a>> {
+    let commit = repo.find_reference(place)?.peel_to_commit()?.id();
+    let told = format!("fetch: pull request {}", pr.number);
+    repo.reference(branch, commit, false, &told)?;
+    let fetched = Fetched {
+        repo,
+        branch: branch.to_string(),
+        commit,
+    };
+    let follow = || {
+        let mut config = repo.config()?.open_level(ConfigLevel::Local)?;
+        let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+        config.set_str(&format!("branch.{name}.remote"), &source.from)?;
+        config.set_str(&format!("branch.{name}.merge"), &source.name)
+    };
+    if let Err(err) = follow() {
+        fetched.take_back();
+        return Err(err.into());
+    }
+    Ok(fetched)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Write},
+        net::{TcpListener, TcpStream},
+        path::{Path, PathBuf},
+        process::Command,
+        thread,
+        time::Duration,
+    };
+
+    use git2::Repository;
+    use lapce_core::process::Start;
+    use lapce_rpc::github::{
+        Checks, GithubRepository, PullRequest, PullRequestState,
+    };
+
+    use super::{branch_for, fetch_by};
+    use crate::{
+        dispatch::git_without_upkeep, github::gh::Gh, piece_of_work::tests::Repo,
+    };
+
+    fn lapce() -> GithubRepository {
+        GithubRepository {
+            host: "github.com".to_string(),
+            owner: "lapce".to_string(),
+            name: "lapce".to_string(),
+        }
+    }
+
+    /// One by mossy from their own clone.
+    fn pull_request(number: u64, head: &str) -> PullRequest {
+        PullRequest {
+            number,
+            url: String::new(),
+            title: String::new(),
+            state: PullRequestState::Open,
+            is_draft: false,
+            author: Some("mossy".to_string()),
+            head: head.to_string(),
+            head_commit: String::new(),
+            head_repository: Some("mossy/lapce".to_string()),
+            head_owner: Some("mossy".to_string()),
+            base: "main".to_string(),
+            base_commit: String::new(),
+            is_from_another: true,
+            lines: None,
+            updated: 0,
+            checks: Checks::default(),
+            asks_review: false,
+            is_reviewed: false,
+        }
+    }
+
+    #[test]
+    fn a_branch_has_the_name_of_the_head_or_one_that_is_free() {
+        let mut repo = Repo::new();
+        repo.git("branch taken");
+        repo.git("branch Other");
+        repo.git("branch over/it");
+        repo.git("branch twice");
+        repo.git("branch mossy/twice");
+        repo.git("branch mossy/twice-2");
+        repo.git("remote add origin https://github.com/lapce/lapce");
+        repo.git("update-ref refs/remotes/origin/trunk main");
+        repo.git("symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk");
+        let opened = Repository::open(&repo.root).unwrap();
+        let of = |pr: &PullRequest| {
+            let name = branch_for(&opened, pr).unwrap();
+            name.strip_prefix("refs/heads/").unwrap().to_string()
+        };
+        for (head, name) in [
+            ("patch-1", "patch-1"),
+            ("a/b", "a/b"),
+            ("$(x)", "$(x)"),
+            ("taken", "mossy/taken"),
+            ("other", "mossy/other"),
+            ("over", "mossy/over"),
+            ("taken/it", "mossy/taken/it"),
+            ("twice", "mossy/twice-3"),
+            // The default ones, here or not.
+            ("main", "mossy/main"),
+            ("master", "mossy/master"),
+            ("trunk", "mossy/trunk"),
+            ("HEAD", "mossy/HEAD"),
+            ("-f", "mossy/-f"),
+            // GitHub has none of these.
+            ("a b", "pull-7"),
+            ("", "pull-7"),
+            ("a..b", "pull-7"),
+            ("x:refs/heads/main", "pull-7"),
+        ] {
+            assert_eq!(of(&pull_request(7, head)), name, "{head:?}");
+        }
+        let mut nobodys = pull_request(7, "taken");
+        nobodys.author = None;
+        assert_eq!(of(&nobodys), "mossy/taken", "by whose clone it is");
+        nobodys.head_owner = None;
+        assert_eq!(of(&nobodys), "taken-2");
+    }
+
+    const TOKEN: &str = "gho_never_kept";
+
+    /// A clone, and beside it what is at GitHub, by the paths of its addresses, with a pull request
+    /// of a branch that only its own ref has.
+    struct Setup {
+        repo: Repo,
+        beside: tempfile::TempDir,
+        gh: Gh,
+        head: String,
+    }
+
+    impl Setup {
+        fn new(remotes: &[(&str, &str)]) -> Self {
+            let beside = tempfile::tempdir().unwrap();
+            let mut repo = Repo::new();
+            for name in ["lapce", "me", "mossy"] {
+                let folder = beside.path().join(name).join("lapce.git");
+                repo.git(&format!("clone -q --bare . {}", folder.display()));
+            }
+            for (name, url) in remotes {
+                repo.git(&format!("remote add {name} {url}"));
+            }
+            let gh = beside.path().join("gh");
+            let mut setup = Self {
+                repo,
+                gh: Gh::of_tests(gh.into(), Duration::from_secs(20)),
+                beside,
+                head: String::new(),
+            };
+            setup.head = setup.push("lapce", "refs/pull/7/head");
+            // As a person can have one, for each host and for this one.
+            setup.write(
+                "config",
+                &format!(
+                    "[credential]\nhelper = !{0}/theirs\n\
+                     [credential \"http://127.0.0.1\"]\nhelper = !{0}/theirs\n",
+                    setup.beside.path().display()
+                ),
+            );
+            let theirs = "cat | sed \"s/^/$1 /\" >> \"$(dirname \"$0\")/told\"\n";
+            setup.program("theirs", theirs);
+            setup.signed_in(false);
+            setup
+        }
+
+        /// A new commit at GitHub, which the clone does not have.
+        fn push(&mut self, whose: &str, name: &str) -> String {
+            let folder = self.beside.path().join(whose).join("lapce.git");
+            let tree = self.repo.git_in(&folder, "rev-parse main^{tree}");
+            let commit = self
+                .repo
+                .git_in(&folder, &format!("commit-tree -p main -m x {tree}"));
+            self.repo
+                .git_in(&folder, &format!("update-ref {name} {commit}"));
+            self.repo.git_in(&folder, "update-server-info");
+            commit
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            fs::write(self.beside.path().join(name), text).unwrap();
+        }
+
+        /// Another test that starts a program meanwhile would have the file open for writing if it
+        /// was written here, and then it does not start.
+        fn program(&self, name: &str, text: &str) {
+            self.write("text", &format!("#!/bin/sh\n{text}"));
+            let words = "cat text > \"$0\" && chmod +x \"$0\"";
+            let made = Command::new("sh")
+                .args(["-c", words, name])
+                .current_dir(self.beside.path())
+                .start_for_status();
+            assert!(made.unwrap().success());
+        }
+
+        fn signed_in(&self, is_in: bool) {
+            let end = if is_in { 0 } else { 1 };
+            self.program(
+                "gh",
+                &format!(
+                    "cd \"$(dirname \"$0\")\"\n\
+                     case \"$*\" in\n\
+                     'auth token --hostname github.com') exit {end} ;;\n\
+                     --version) echo 'gh version 2.88.1 (2026-03-12)' ;;\n\
+                     'auth git-credential get') cat > asked\n\
+                     printf 'username=x\\npassword={TOKEN}\\n' ;;\n\
+                     esac"
+                ),
+            );
+        }
+
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.beside.path().join(name)).unwrap_or_default()
+        }
+
+        /// Without what `github.com` is, which the person's own config says for this one.
+        fn git(&self, github: &str) -> impl Fn() -> Command + use<> {
+            let config = self.beside.path().join("config");
+            let at = format!("url.{github}.insteadOf=https://github.com/");
+            move || {
+                let mut command = git_without_upkeep();
+                command
+                    .args(["-c", &at])
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", &config);
+                command
+            }
+        }
+
+        fn at_files(&self) -> impl Fn() -> Command + use<> {
+            self.git(&format!("{}/", self.beside.path().display()))
+        }
+
+        #[track_caller]
+        fn fetch(
+            &mut self,
+            git: &dyn Fn() -> Command,
+            pr: &PullRequest,
+        ) -> Result<String, (String, Option<String>)> {
+            let opened = Repository::open(&self.repo.root).unwrap();
+            let branch = branch_for(&opened, pr).unwrap();
+            let fetched = fetch_by(&self.gh, git, &opened, &lapce(), pr, &branch);
+            let left = self.repo.git("for-each-ref refs/lapce");
+            assert_eq!(left, "", "nothing is left of the fetch");
+            let short = branch["refs/heads/".len()..].to_string();
+            match fetched {
+                Ok(_) => Ok(short),
+                Err(err) => {
+                    let (there, _) = self.repo.run(&self.repo.root.clone(), &{
+                        format!("rev-parse -q --verify {branch}")
+                    });
+                    assert!(!there, "no branch");
+                    Err((err.words, err.sign_in_at))
+                }
+            }
+        }
+
+        fn follows(&mut self, branch: &str) -> [String; 2] {
+            ["remote", "merge"]
+                .map(|key| self.repo.git(&format!("config branch.{branch}.{key}")))
+        }
+    }
+
+    const ORIGIN: (&str, &str) = ("origin", "https://github.com/lapce/lapce");
+
+    #[test]
+    fn a_branch_follows_its_pull_request_or_its_own_where_one_can_push() {
+        let mut setup = Setup::new(&[ORIGIN]);
+        let git = setup.at_files();
+        let theirs = pull_request(7, "patch-1");
+        assert_eq!(setup.fetch(&git, &theirs).as_deref(), Ok("patch-1"));
+        assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
+        assert_eq!(setup.follows("patch-1"), ["origin", "refs/pull/7/head"]);
+        assert_eq!(
+            setup.repo.git("rev-parse main"),
+            setup.repo.git("rev-parse HEAD")
+        );
+
+        // It goes on there, and the one that is here does not.
+        let first = setup.head.clone();
+        setup.head = setup.push("lapce", "refs/pull/7/head");
+        assert_eq!(setup.fetch(&git, &theirs).as_deref(), Ok("mossy/patch-1"));
+        assert_eq!(setup.repo.git("rev-parse patch-1"), first);
+        assert_eq!(setup.repo.git("rev-parse mossy/patch-1"), setup.head);
+
+        // Of the repository itself.
+        let own = setup.push("lapce", "refs/heads/own");
+        let mut pr = pull_request(8, "own");
+        pr.head_repository = Some("lapce/lapce".to_string());
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("own"));
+        assert_eq!(setup.repo.git("rev-parse own"), own);
+        assert_eq!(setup.follows("own"), ["origin", "refs/heads/own"]);
+        assert_eq!(setup.repo.git("rev-parse own@{upstream}"), own);
+
+        // Of a clone of one's own, whose pull request is at one that is no remote here.
+        let mut setup = Setup::new(&[("mine", "https://github.com/me/lapce")]);
+        let git = setup.at_files();
+        let own = setup.push("me", "refs/heads/own");
+        pr.head_repository = Some("me/lapce".to_string());
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("own"));
+        assert_eq!(setup.repo.git("rev-parse own"), own);
+        assert_eq!(setup.follows("own"), ["mine", "refs/heads/own"]);
+        assert_eq!(setup.fetch(&git, &theirs).as_deref(), Ok("patch-1"));
+        let lapce = "https://github.com/lapce/lapce.git";
+        assert_eq!(setup.follows("patch-1"), [lapce, "refs/pull/7/head"]);
+    }
+
+    #[test]
+    fn the_ssh_of_the_person_is_used_and_asks_nobody() {
+        let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
+        let folder = setup.beside.path().display().to_string();
+        setup.program(
+            "ssh",
+            &format!(
+                "echo \"$GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE\" > {folder}/env\n\
+                 git-upload-pack {folder}/lapce/lapce.git"
+            ),
+        );
+        let ssh = format!("config core.sshCommand {folder}/ssh");
+        setup.repo.git(&ssh);
+        let git = setup.git("http://127.0.0.1:1/");
+        let pr = pull_request(7, "patch-1");
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        assert_eq!(setup.read("env"), "0 never\n");
+        assert_eq!(setup.follows("patch-1"), ["origin", "refs/pull/7/head"]);
+    }
+
+    /// Gives the files under `root` to who has the token, one at a time.
+    fn serve(root: PathBuf) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let answer = move |mut stream: TcpStream| -> std::io::Result<()> {
+            let mut lines = BufReader::new(stream.try_clone()?).lines();
+            let first = lines.next().unwrap_or(Ok(String::new()))?;
+            let mut is_in = false;
+            for line in lines {
+                let line = line?;
+                if line.is_empty() {
+                    break;
+                }
+                // "x:gho_never_kept"
+                is_in |= line == "Authorization: Basic eDpnaG9fbmV2ZXJfa2VwdA==";
+            }
+            let path = first.split(' ').nth(1).unwrap_or("/");
+            let path = path.split('?').next().unwrap_or("/");
+            let file = fs::read(root.join(path.trim_start_matches('/')));
+            let (status, body) = match file {
+                _ if !is_in => ("401 No\r\nWWW-Authenticate: Basic", Vec::new()),
+                Ok(body) => ("200 OK", body),
+                Err(_) => ("404 None", Vec::new()),
+            };
+            let length = body.len();
+            let end = "Connection: close\r\n\r\n";
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\n{end}"
+            )?;
+            stream.write_all(&body)
+        };
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let _ = answer(stream.unwrap());
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn the_login_of_gh_is_the_second_way_and_no_other_helper_is_told_it() {
+        let mut setup = Setup::new(&[ORIGIN]);
+        let address = serve(setup.beside.path().to_path_buf());
+        let git = setup.git(&address);
+        let pr = pull_request(7, "patch-1");
+        let (words, host) = setup.fetch(&git, &pr).unwrap_err();
+        assert!(words.starts_with("fatal: "), "{words}");
+        assert_eq!(host.as_deref(), Some("github.com"));
+        assert_eq!(setup.read("asked"), "", "nobody is signed in");
+        let told = setup.read("told");
+        assert!(
+            told.contains("get host=127.0.0.1"),
+            "the person's own: {told}"
+        );
+
+        setup.signed_in(true);
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
+        assert!(setup.read("asked").contains("host=127.0.0.1"));
+        let told = setup.read("told");
+        assert!(!told.contains(TOKEN), "{told}");
+        let has = |folder: &Path| {
+            let words = ["-r", "-a", "-l", TOKEN];
+            let mut grep = Command::new("grep");
+            let found = grep.args(words).arg(folder).start_for_output().unwrap();
+            String::from_utf8(found.stdout).unwrap()
+        };
+        assert_eq!(has(&setup.repo.root), "");
+
+        // There is no such pull request, which is told as git says it.
+        let none = pull_request(9, "none");
+        let (words, host) = setup.fetch(&git, &none).unwrap_err();
+        assert!(words.contains("refs/pull/9/head"), "{words}");
+        assert_eq!(host, None, "somebody is signed in");
+    }
+
+    #[test]
+    fn what_was_made_goes_again_unless_somebody_has_gone_on() {
+        let setup = Setup::new(&[ORIGIN]);
+        let git = setup.at_files();
+        let pr = pull_request(7, "patch-1");
+        let opened = Repository::open(&setup.repo.root).unwrap();
+        let fetch = || {
+            let name = "refs/heads/patch-1";
+            fetch_by(&setup.gh, &git, &opened, &lapce(), &pr, name)
+        };
+        fetch().ok().unwrap().take_back();
+        assert!(opened.find_reference("refs/heads/patch-1").is_err());
+        let config = fs::read_to_string(opened.path().join("config")).unwrap();
+        assert!(!config.contains("refs/pull"), "{config}");
+        let fetched = fetch().ok().unwrap();
+        // One that is there by now is not moved.
+        assert!(fetch().is_err());
+        opened
+            .reference(
+                "refs/heads/patch-1",
+                opened.head().unwrap().target().unwrap(),
+                true,
+                "",
+            )
+            .unwrap();
+        fetched.take_back();
+        assert!(opened.find_reference("refs/heads/patch-1").is_ok());
+    }
+}
