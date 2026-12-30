@@ -35,6 +35,7 @@ use crate::{
     command::InternalCommand,
     id::WindowTabId,
     listener::Listener,
+    main_split::MainSplitData,
     panel::kind::PanelKind,
     terminal::data::TerminalData,
     window::WindowData,
@@ -77,6 +78,8 @@ struct Place {
     focus: Focus,
     editor: Option<EditorId>,
     path: Option<PathBuf>,
+    /// Which text that has.
+    rev: Option<u64>,
     /// The file by its name from the root, whether it is the old text, and the line.
     at: Option<(String, bool, usize)>,
 }
@@ -91,7 +94,14 @@ impl Place {
         tab.window_tab_id == self.tab
             && (is_in_review || focus == self.focus)
             && Effect::untrack(|| tab.main_split.active_path()) == self.path
+            && !self.is_typed_in(&tab.main_split)
             && !tab.is_in_a_field()
+    }
+
+    /// An agent can have written the file too, which is no text that is not saved.
+    fn is_typed_in(&self, main_split: &MainSplitData) -> bool {
+        let doc = main_split.key_editor().map(|editor| editor.doc());
+        doc.is_some_and(|doc| Some(doc.rev()) != self.rev && !doc.is_pristine())
     }
 }
 
@@ -473,6 +483,10 @@ impl ReviewData {
             focus: self.main_split.common.focus.get_untracked(),
             editor: self.main_split.key_editor().map(|editor| editor.id()),
             path: Effect::untrack(|| self.main_split.active_path()),
+            rev: self
+                .main_split
+                .key_editor()
+                .map(|editor| editor.doc().rev()),
             at: self.place_of_caret(),
         };
         let review = self.clone();

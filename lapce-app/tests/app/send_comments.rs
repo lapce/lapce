@@ -37,7 +37,7 @@ use crate::{
     comment_list::{caret, menu, rows, wait_for_numbers, write},
     driver::{Lapce, has_node, nodes},
     edit_menu::{clipboard, set_clipboard},
-    review_files::{files, go_to, wait_for_kind},
+    review_files::{files, go_to, path_of, turn_off, wait_for_kind},
     tests::{git_in, move_pointer, pass_time},
 };
 
@@ -1224,7 +1224,7 @@ fn answer_late_in(
 ) -> (Lapce, PathBuf) {
     let id = terminals(&lapce, 1)[0];
     let out = start_agent(&mut lapce, 1, id, "got");
-    shift_p(&mut lapce);
+    send(&mut lapce, 0, LapceWorkbenchCommand::SendCommentsTo);
     choices(&mut lapce);
     let held = Held::new(&lapce, 1);
     lapce.press_key("Enter", &[]);
@@ -1368,6 +1368,41 @@ pub fn a_late_answer_in_a_window_behind_is_told_in_the_one_in_front() {
     assert_eq!(messages(&lapce, 0), [SENT]);
     assert_eq!(focus(&lapce, 1), IN_TERMINAL);
     assert_eq!(messages(&lapce, 1), [""; 0]);
+}
+
+/// With review off the text can be typed in.
+pub fn a_late_answer_takes_no_keys_from_a_text_that_is_typed_in() {
+    let mut lapce = with_a_comment();
+    new_tab(&mut lapce);
+    turn_off(&mut lapce);
+    lapce.focus_editor();
+    let (lapce, _) = answer_late_in(lapce, |lapce| lapce.type_keys("abc"));
+    assert_stays(&lapce, Focus::Workbench);
+    let text = in_tab(&lapce, 0, |tab| {
+        tab.main_split.key_editor().unwrap().text().to_string()
+    });
+    assert!(text.contains("abc"));
+}
+
+/// As an agent does while it is told of the comments.
+pub fn a_late_answer_leads_there_though_the_file_is_written() {
+    let (lapce, _) = answer_late(|lapce| {
+        let path = path_of(lapce, "a.txt");
+        let rev = |lapce: &Lapce| {
+            in_tab(lapce, 0, |tab| {
+                tab.main_split.key_editor().unwrap().doc().rev()
+            })
+        };
+        let before = rev(lapce);
+        let doc = fs::read_to_string(&path).unwrap() + "more\n";
+        in_tab(lapce, 0, move |tab| {
+            let doc_in_front = tab.main_split.key_editor().unwrap().doc();
+            doc_in_front.reload(doc.into(), true);
+        });
+        assert_ne!(rev(lapce), before);
+    });
+    assert_eq!(active_tab(&lapce), 1);
+    assert_eq!(focus(&lapce, 1), IN_TERMINAL);
 }
 
 pub fn a_late_answer_takes_no_keys_from_another_window_tab() {

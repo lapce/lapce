@@ -1473,6 +1473,10 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_late_answer_in_a_window_behind_is_told_in_the_one_in_front", crate::send_comments::a_late_answer_in_a_window_behind_is_told_in_the_one_in_front),
     #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_a_text_that_is_typed_in", crate::send_comments::a_late_answer_takes_no_keys_from_a_text_that_is_typed_in),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_leads_there_though_the_file_is_written", crate::send_comments::a_late_answer_leads_there_though_the_file_is_written),
+    #[cfg(unix)]
     Test::headless_only("a_late_answer_takes_no_keys_from_another_window_tab", crate::send_comments::a_late_answer_takes_no_keys_from_another_window_tab),
     #[cfg(unix)]
     Test::headless_only("the_words_are_of_the_terminal_that_the_last_went_to", crate::send_comments::the_words_are_of_the_terminal_that_the_last_went_to),
