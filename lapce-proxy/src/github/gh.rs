@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::Result;
 use lapce_core::process::Start;
-use lapce_rpc::github::GithubError;
+use lapce_rpc::github::{GithubError, clean};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -37,8 +37,6 @@ const LEFT_OUT: [&str; 7] = [
 
 /// A token for whatever host that is not GitHub's own.
 const FOR_ANY_HOST: [&str; 2] = ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
-
-const WORDS_AT_MOST: usize = 300;
 
 pub(super) const GITHUB: &str = "github.com";
 
@@ -286,23 +284,6 @@ fn status_and_body(output: &str) -> Option<(u16, &str)> {
     let status = status.trim_end().get(..3)?.parse().ok()?;
     let body = output.split_once("\r\n\r\n");
     Some((status, body.map_or("", |(_, body)| body)))
-}
-
-/// On one line, without what a terminal or the text around it would follow.
-pub(super) fn clean(words: &str) -> String {
-    let turns = |letter: char| {
-        matches!(letter,
-            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}')
-    };
-    let words = words.replace(turns, "");
-    let is_between = |letter: char| letter.is_whitespace() || letter.is_control();
-    let words = words.split(is_between).filter(|word| !word.is_empty());
-    let words = words.collect::<Vec<_>>().join(" ");
-    match words.char_indices().nth(WORDS_AT_MOST) {
-        Some((end, _)) => format!("{}\u{2026}", &words[..end]),
-        None => words,
-    }
 }
 
 #[cfg(test)]

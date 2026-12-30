@@ -28,6 +28,7 @@ impl AboutUri {
     const MATRIX: &'static str = "https://matrix.to/#/#lapce-editor:matrix.org";
     const DISCORD: &'static str = "https://discord.gg/n8tGJ6Rn6D";
     const CODICONS: &'static str = "https://github.com/microsoft/vscode-codicons";
+    const OCTICONS: &'static str = "https://github.com/primer/octicons";
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +162,14 @@ pub fn about_popup(window_tab_data: Rc<WindowTabData>) -> impl View {
                 web_link(
                     || "Codicons (CC-BY-4.0)".to_string(),
                     || AboutUri::CODICONS.to_string(),
+                    move || config.get().color(LapceColor::EDITOR_LINK),
+                    internal_command,
+                )
+                .style(move |s| navigable(s, &config.get()))
+                .style(|s| s.margin_top(10.0)),
+                web_link(
+                    || "Octicons (MIT)".to_string(),
+                    || AboutUri::OCTICONS.to_string(),
                     move || config.get().color(LapceColor::EDITOR_LINK),
                     internal_command,
                 )

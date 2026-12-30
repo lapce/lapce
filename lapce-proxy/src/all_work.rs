@@ -740,6 +740,7 @@ impl Looker {
                     .max(looked.and_then(|looked| looked.newest))
                     .unwrap_or_default(),
                 is_merged: self.is_in_default(row) && !has_changes,
+                has_changes,
                 lines,
             })
         };
@@ -2528,6 +2529,7 @@ mod tests {
         let now = |repo: &Repo| seen(repo, &repo.root).remove("work");
         assert_eq!(now(&repo), None);
         fs::write(folder.join("new"), "1\n2\n").unwrap();
+        assert!(now(&repo).unwrap().has_changes);
         let time = |time| {
             let file = fs::File::options().write(true).open(folder.join("new"));
             let time = std::time::UNIX_EPOCH + Duration::from_secs(time);

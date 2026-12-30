@@ -2,16 +2,15 @@
 
 use chrono::DateTime;
 use lapce_rpc::{
-    github::{Checks, GithubError, GithubRepository, PullRequest, PullRequestState},
+    github::{
+        Checks, GithubError, GithubRepository, PullRequest, PullRequestState, clean,
+    },
     source_control::ChangedLines,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use super::{
-    gh::{Answer, clean},
-    remotes::number_of,
-};
+use super::{gh::Answer, remotes::number_of};
 
 /// What GitHub tells at once. What it has to work out is in the other one, for those that are open.
 const FIELDS: &str = "fragment Fields on PullRequest { \
@@ -340,7 +339,7 @@ fn checks_of(commit: &Value) -> Checks {
 
 #[cfg(test)]
 mod tests {
-    use lapce_rpc::github::{Checks, GithubError};
+    use lapce_rpc::github::{Checks, GithubError, clean};
     use serde_json::{Value, json};
 
     use super::{About, answer_of_heads, pull_request};
