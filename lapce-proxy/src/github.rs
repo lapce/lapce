@@ -93,24 +93,25 @@ fn ask(
         let login = logins.entry(host.clone()).or_insert_with(|| gh.login(host));
         host == GITHUB || login.is_ok()
     });
-    let mut all = before;
-    if all.is_empty() {
-        all = with_parents(&found, &|found| kept.told(found));
-        tell(&all);
-    }
     if found.is_empty() {
         tell(&[]);
         return Ok(());
     }
     let branches = branches(repo, &mut ssh)?;
+    let mut all = before;
+    if all.is_empty() {
+        all = with_parents(&found, &|found| kept.told(found, &branches));
+        tell(&all);
+    }
     let mut new: Vec<FromGithub> = Vec::new();
     let mut n = 0;
     while n < found.len() {
         let of = &found[n];
         let from = match &logins[&of.repository.host] {
-            Err(err) => kept.told_with(of, err.clone()),
+            Err(err) => kept.told_with(of, &branches, err.clone()),
             Ok(()) => kept.ask(gh, of, &branches).unwrap_or_else(|err| {
-                kept.told_with(of, GithubError::Other(format!("{err:#}")))
+                let error = GithubError::Other(format!("{err:#}"));
+                kept.told_with(of, &branches, error)
             }),
         };
         if let Some(parent) = &from.parent
@@ -529,6 +530,40 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         setup.repo.commit();
         assert!(numbers(&setup.ask_one()).contains(&4301));
         assert_eq!(setup.questions().len(), 5);
+    }
+
+    #[test]
+    fn a_branch_tells_of_its_own_while_it_is_here() {
+        let mut setup = Setup::of_lapce();
+        let trunk = ("/data/repository/defaultBranchRef/name", json!("trunk"));
+        let first = about(&[trunk]);
+        let nodes = |path: &str| {
+            let answer: Value = serde_json::from_str(&first).unwrap();
+            answer.pointer(path).unwrap().clone()
+        };
+        setup.repo.git("branch trunk main");
+        setup.repo.git("branch work main");
+        let mut own = nodes("/data/own/nodes");
+        own[0]["number"] = json!(7);
+        let seen = nodes("/data/seen/nodes");
+        for n in [1, 3] {
+            setup.answers(n, &first);
+        }
+        let all = [&own, &seen].map(|of| of.as_array().unwrap().clone());
+        let heads = json!({"h0": {"nodes": all.concat()}});
+        let heads = json!({"data": {"repository": heads}});
+        setup.answers(2, &heads.to_string());
+        let told = setup.ask_one();
+        assert_eq!(numbers(&told), [7, 1455, 3573, 3615, 4304]);
+        let reviewed = told.pull_requests.iter().filter(|of| of.is_reviewed);
+        assert_eq!(reviewed.count(), 2);
+        let questions = setup.questions();
+        assert_eq!(questions[1]["variables"]["h0"], "work");
+        assert_eq!(questions[1]["variables"]["h1"], Value::Null, "no trunk");
+        setup.repo.git("branch -D work");
+        for told in setup.ask_with(&setup.gh()) {
+            assert_eq!(numbers(&told[0]), [1455, 3573, 3615, 4304]);
+        }
     }
 
     #[test]

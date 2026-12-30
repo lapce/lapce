@@ -410,6 +410,10 @@ mod tests {
         });
         let answer = serde_json::from_value(answer).unwrap();
         let (found, error) = answer_of_heads(HOST, &heads, answer);
+        let half = json!({"data": {"repository": {"h0": {"nodes": []}}}});
+        let half = serde_json::from_value(half).unwrap();
+        let (some, not_whole) = answer_of_heads(HOST, &heads, half);
+        assert_eq!((some.len(), not_whole), (1, Some(GithubError::NotReached)));
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].0.as_str(), found[0].1.len()), ("refs/heads/a", 1));
         assert_eq!(error, said);

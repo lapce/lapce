@@ -94,16 +94,26 @@ impl Kept {
     }
 
     /// Without asking.
-    pub(super) fn told(&self, found: &Found) -> Option<FromGithub> {
+    pub(super) fn told(
+        &self,
+        found: &Found,
+        branches: &[Branch],
+    ) -> Option<FromGithub> {
         let on_disk = self.read(&found.repository);
         let known = on_disk.by_login.get(&on_disk.last)?;
-        Some(known.told(found, &on_disk.last, None))
+        Some(known.told(found, branches, &on_disk.last, None))
     }
 
     /// Without a login there is no question, only what is kept.
-    pub(super) fn told_with(&self, found: &Found, error: GithubError) -> FromGithub {
-        let known = self.told(found);
-        let known = known.unwrap_or_else(|| Known::default().told(found, "", None));
+    pub(super) fn told_with(
+        &self,
+        found: &Found,
+        branches: &[Branch],
+        error: GithubError,
+    ) -> FromGithub {
+        let known = self.told(found, branches);
+        let known = known
+            .unwrap_or_else(|| Known::default().told(found, branches, "", None));
         FromGithub {
             error: Some(error),
             ..known
@@ -137,10 +147,12 @@ impl Kept {
                     let is_seen = about.repository.is_some();
                     error = known.take(about);
                     if !is_seen {
-                        return Ok(known.told(found, &login, error));
+                        return Ok(known.told(found, branches, &login, error));
                     }
                 }
-                Err(err) => return Ok(known.told(found, &login, Some(err))),
+                Err(err) => {
+                    return Ok(known.told(found, branches, &login, Some(err)));
+                }
             }
         }
         let wanted = known.wanted(of, branches, self.young);
@@ -159,7 +171,7 @@ impl Kept {
             known.take_heads(answers, &commits);
         }
         known.forget(branches);
-        let told = known.told(found, &login, error);
+        let told = known.told(found, branches, &login, error);
         on_disk.last = login.clone();
         on_disk.by_login.insert(login, known);
         self.write(of, &on_disk)?;
@@ -294,9 +306,7 @@ impl Known {
         branches: &[Branch],
         young: Duration,
     ) -> Vec<(String, String)> {
-        let here = branches
-            .iter()
-            .filter(|branch| branch.of.as_ref().is_none_or(|only| only == of));
+        let here = branches.iter().filter(|branch| branch.is_asked_at(of));
         let mut had = HashSet::new();
         here.flat_map(|branch| branch.heads.iter().map(move |head| (head, branch)))
             .filter(|(head, branch)| {
@@ -340,7 +350,7 @@ impl Known {
         }
     }
 
-    /// Leaves out what is of no list and no branch any more. Another clone can have other branches.
+    /// Leaves out what is of no list and was not asked for in a long time.
     fn forget(&mut self, branches: &[Branch]) {
         let here: HashSet<_> =
             branches.iter().flat_map(|branch| &branch.heads).collect();
@@ -352,12 +362,21 @@ impl Known {
         self.pull_requests.retain(|of| needed.contains(&of.number));
     }
 
+    /// Those of its lists and of `branches`. Another clone can have asked for other ones.
     fn told(
         &self,
         found: &Found,
+        branches: &[Branch],
         login: &str,
         error: Option<GithubError>,
     ) -> FromGithub {
+        let here = branches
+            .iter()
+            .filter(|branch| branch.is_asked_at(&found.repository));
+        let heads = here.flat_map(|branch| &branch.heads);
+        let numbers = heads.filter_map(|head| Some(&self.heads.get(head)?.numbers));
+        let told: HashSet<_> = numbers.flatten().chain(&self.listed).collect();
+        let pull_requests = self.pull_requests.iter();
         FromGithub {
             repository: found.repository.clone(),
             remotes: found.remotes.clone(),
@@ -365,7 +384,10 @@ impl Known {
             login: (!login.is_empty()).then(|| login.to_string()),
             default_branch: self.default_branch.clone(),
             open: self.open,
-            pull_requests: self.pull_requests.clone(),
+            pull_requests: pull_requests
+                .filter(|of| told.contains(&of.number))
+                .cloned()
+                .collect(),
             answered: (self.asked > 0).then_some((self.asked / 1000) as i64),
             error,
         }

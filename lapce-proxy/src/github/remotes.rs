@@ -162,6 +162,12 @@ pub(super) struct Branch {
     pub commit: String,
 }
 
+impl Branch {
+    pub(super) fn is_asked_at(&self, repository: &GithubRepository) -> bool {
+        self.of.as_ref().is_none_or(|only| only == repository)
+    }
+}
+
 /// All but the default ones, that with the latest commit first.
 pub(super) fn branches(
     repo: &Repository,
@@ -296,6 +302,8 @@ mod tests {
             "-oProxyCommand=x:lapce/lapce",
             "git@github.com:lapce/$(x)",
             "ext::sh -c x",
+            "-x:lapce/lapce",
+            "ssh://-x/lapce/lapce",
         ] {
             assert_eq!(of(url), None, "{url}");
         }
