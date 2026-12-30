@@ -48,18 +48,6 @@ const OF_A_REPOSITORY: [&str; 16] = [
     "GIT_WORK_TREE",
 ];
 
-/// How the lines begin by which git tells how far it is.
-const PROGRESS: [&str; 8] = [
-    "Enumerating objects:",
-    "Counting objects:",
-    "Compressing objects:",
-    "Receiving objects:",
-    "Unpacking objects:",
-    "Resolving deltas:",
-    "Checking connectivity:",
-    "Total ",
-];
-
 /// The most of git's words that are told, from their end.
 const WORDS_AT_MOST: usize = 2_000;
 
@@ -248,7 +236,7 @@ pub(crate) fn run_git(
             }
         }
     };
-    Ok(Some((status, last_of(&mut words)?)))
+    Ok(Some((status, last_of(&mut words, stalls_after.is_some())?)))
 }
 
 /// Ends one of [`outlive_lapce`] and what it has started.
@@ -478,7 +466,24 @@ fn real(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn last_of(file: &mut File) -> Result<String> {
+/// Whether it tells how far git is, in whatever language, or that ssh has nobody to ask.
+fn says_nothing(line: &str) -> bool {
+    let line = line.strip_prefix("remote: ").unwrap_or(line);
+    let is_count = |(before, after): (&str, &str)| {
+        let of = after.split_once(')').and_then(|(of, _)| of.split_once('/'));
+        let is_number = |text: &str| text.parse::<usize>().is_ok();
+        before.ends_with(|last: char| last.is_ascii_digit())
+            && of.is_some_and(|(a, b)| is_number(a) && is_number(b))
+    };
+    line.split_once("% (").is_some_and(is_count)
+        || line.starts_with("Enumerating objects: ")
+        || line.starts_with("Total ") && line.contains(" (delta ")
+        || line.starts_with("ssh_askpass: ")
+        || line.starts_with("CreateProcessW failed ")
+}
+
+/// The end of what it wrote. Of a fetch without what says nothing to a person.
+fn last_of(file: &mut File, is_of_fetch: bool) -> Result<String> {
     file.rewind()?;
     let mut words = Vec::new();
     file.read_to_end(&mut words)?;
@@ -491,11 +496,8 @@ fn last_of(file: &mut File) -> Result<String> {
             .unwrap_or("")
             .to_string()
     };
-    let is_progress = |line: &String| {
-        let line = line.strip_prefix("remote: ").unwrap_or(line);
-        PROGRESS.iter().any(|begin| line.starts_with(begin))
-    };
-    let words = words.lines().map(seen).filter(|line| !is_progress(line));
+    let words = words.lines().map(seen);
+    let words = words.filter(|line| !(is_of_fetch && says_nothing(line)));
     let words = words.collect::<Vec<_>>().join("\n");
     let words = words.trim();
     let mut start = words.len().saturating_sub(WORDS_AT_MOST);
@@ -608,11 +610,19 @@ mod tests {
         let words = "remote: Enumerating objects: 5, done.\n\
                      remote: Counting objects:  20% (1/5)\r\
                      remote: Counting objects: 100% (5/5), done.\n\
-                     Receiving objects:  40% (2/5)\rReceiving objects: 80%\n\
+                     Empfange Objekte:  40% (2/5)\rEmpfange Objekte: 80% (4/5)\n\
                      remote: Total 5 (delta 0), reused 0\n\
-                     fatal: early EOF\n";
+                     ssh_askpass: exec(nobody): No such file or directory\r\n\
+                     Host key verification failed.\n\
+                     remote: Total loss, 5% (or more)\n";
         std::io::Write::write_all(&mut file, words.as_bytes()).unwrap();
-        assert_eq!(super::last_of(&mut file).unwrap(), "fatal: early EOF");
+        let told = super::last_of(&mut file, true).unwrap();
+        let left = "Host key verification failed.\nremote: Total loss, 5% (or more)";
+        assert_eq!(told, left);
+        // Those of a person's hook are all told.
+        let told = super::last_of(&mut file, false).unwrap();
+        assert!(told.starts_with("remote: Enumerating"), "{told}");
+        assert_eq!(told.lines().count(), 7, "{told}");
     }
 
     #[test]
