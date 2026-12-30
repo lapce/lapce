@@ -204,10 +204,6 @@ impl Keeps for KeepsTab {
     fn keep(&self) -> usize {
         LapceDb::global().keep_unsaved_soon(&self.0)
     }
-
-    fn has_failed(&self) -> bool {
-        LapceDb::global().try_failed_again()
-    }
 }
 
 impl CommonData {

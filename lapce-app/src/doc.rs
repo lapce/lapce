@@ -2316,7 +2316,7 @@ impl Doc {
                             buffer.update(|buffer| {
                                 buffer.set_pristine();
                             });
-                            doc.kept_is_another();
+                            doc.common.kept_soon.at_once();
                             after();
                         }
                     }

@@ -198,6 +198,12 @@ impl LapceDb {
         self.files.fail_writes(fails);
     }
 
+    /// Has what could not be kept be tried again after `again`.
+    #[cfg(feature = "test-support")]
+    pub fn try_again_after(&self, again: std::time::Duration) {
+        self.files.try_again_after(again);
+    }
+
     /// Begins with no window tab.
     pub fn begin(&self) {
         self.unsaved.begin();
@@ -300,11 +306,6 @@ impl LapceDb {
         let place = Place::of(&tab.workspace);
         self.unsaved
             .keep_soon(tab.window_tab_id, place, tab.unsaved())
-    }
-
-    /// Whether a text could not be kept. It is tried again then.
-    pub fn try_failed_again(&self) -> bool {
-        self.files.try_failed_again()
     }
 
     /// Keeps what `tab` has, which ends, for the next one in its place.

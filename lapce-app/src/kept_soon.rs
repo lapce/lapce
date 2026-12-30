@@ -18,12 +18,10 @@ const AT_MOST: u32 = 10;
 /// written all the time.
 const BYTES_A_SECOND: usize = 4_000_000;
 
-/// What is asked of the disk.
+/// What is asked of the disk. If it fails there, it is tried again there.
 pub trait Keeps {
     /// Gives the bytes of the texts that are written.
     fn keep(&self) -> usize;
-    /// Whether what was to be kept could not be written. It is tried again then.
-    fn has_failed(&self) -> bool;
 }
 
 /// It costs a letter no more than a look at two flags.
@@ -46,7 +44,17 @@ impl KeptSoon {
         self.0.keeps.replace(Some(Rc::new(keeps)));
     }
 
-    /// Something is another, or saved, or given up.
+    /// Something was saved: what is kept of it must not come back over what the file has later.
+    pub fn at_once(&self) {
+        self.0.is_to_keep.set(true);
+        self.0.has_changed.set(false);
+        if let Some(timer) = self.0.timer.take() {
+            timer.cancel();
+        }
+        self.go_on();
+    }
+
+    /// Something is another, or given up.
     pub fn has_changed(&self) {
         self.0.is_to_keep.set(true);
         self.0.has_changed.set(true);
@@ -81,9 +89,6 @@ impl KeptSoon {
         let pauses = self.0.pauses.get() + 1;
         if !self.0.is_to_keep.get() {
             self.0.pauses.set(0);
-            if keeps.has_failed() {
-                self.wait(PAUSE * AT_MOST);
-            }
         } else if self.0.has_changed.take() && pauses < AT_MOST {
             self.0.pauses.set(pauses);
             self.wait(PAUSE);

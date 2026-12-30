@@ -3001,8 +3001,8 @@ impl MainSplitData {
                     doc.buffer.update(|buffer| {
                         buffer.set_pristine();
                     });
-                    doc.kept_is_another();
                     main_split.goes_on_as(&doc, path);
+                    main_split.common.kept_soon.at_once();
                     action();
                 }
             })
