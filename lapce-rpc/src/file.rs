@@ -1,6 +1,7 @@
 use std::{
     cmp::{Ord, Ordering, PartialOrd},
     collections::HashMap,
+    ffi::OsStr,
     path::{Component, Path, PathBuf},
 };
 
@@ -300,6 +301,48 @@ pub struct FileNodeItem {
     /// The number of child (directories) that are open themselves
     /// Used for sizing of the explorer list
     pub children_open_count: usize,
+}
+
+/// The order of names in a folder: numbers by their value and letters without their case. Only a name
+/// itself is equal to it, which is not so in the order of [`FileNodeItem`].
+pub fn compare_names(a: &OsStr, b: &OsStr) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    let [text, other] = [a, b].map(OsStr::to_string_lossy);
+    let [mut text, mut other] = [&text, &other]
+        .map(|name| name.chars().flat_map(char::to_lowercase).peekable());
+    let is_digit = |char: &char| char.is_ascii_digit();
+    let order = loop {
+        let both = (text.peek().copied(), other.peek().copied());
+        let (Some(char), Some(other_char)) = both else {
+            break both.0.is_some().cmp(&both.1.is_some());
+        };
+        if !is_digit(&char) || !is_digit(&other_char) {
+            if char != other_char {
+                break char.cmp(&other_char);
+            }
+            text.next();
+            other.next();
+            continue;
+        }
+        while text.next_if_eq(&'0').is_some() {}
+        while other.next_if_eq(&'0').is_some() {}
+        let mut of_digits = Ordering::Equal;
+        let of_length = loop {
+            match (text.next_if(is_digit), other.next_if(is_digit)) {
+                (Some(digit), Some(other_digit)) => {
+                    of_digits = of_digits.then(digit.cmp(&other_digit));
+                }
+                (digit, other) => break digit.is_some().cmp(&other.is_some()),
+            }
+        };
+        let of_number = of_length.then(of_digits);
+        if of_number.is_ne() {
+            break of_number;
+        }
+    };
+    order.then_with(|| a.cmp(b))
 }
 
 impl PartialOrd for FileNodeItem {

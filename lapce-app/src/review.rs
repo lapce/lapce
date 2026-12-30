@@ -11,6 +11,7 @@ pub mod commented;
 pub mod copied_text;
 pub mod diff_marks;
 pub mod done;
+pub mod file_order;
 pub mod kept_folder;
 pub mod listed;
 pub mod mark;
@@ -46,6 +47,7 @@ use self::{
     all_marks::WorkMarks,
     comment::About,
     commented::CommentedWork,
+    file_order::place,
     listed::ListedComments,
     mark_steps::MarkStep,
     turn::{Compared, DiffOrigin},
@@ -492,11 +494,6 @@ fn version_of(review: &Review) -> String {
     review.commit.clone().unwrap_or_else(|| HEAD.to_string())
 }
 
-/// By folder and then by name.
-fn place(path: &Path) -> impl Ord + '_ {
-    (path.parent(), path.file_name())
-}
-
 fn find(files: &[ReviewFile], path: &Path) -> Result<usize, usize> {
     files.binary_search_by(|file| place(file.diff.path()).cmp(&place(path)))
 }
@@ -542,7 +539,7 @@ mod tests {
 
     use lapce_rpc::source_control::{FileDiff, ReviewFile};
 
-    use super::{Step, beside, place};
+    use super::{Step, beside};
 
     fn files(paths: &[&str]) -> Vec<ReviewFile> {
         let file = |path: &&str| ReviewFile {
@@ -553,16 +550,6 @@ mod tests {
             texts: None,
         };
         paths.iter().map(file).collect()
-    }
-
-    #[test]
-    fn files_stand_by_folder_and_then_by_name() {
-        let sorted = ["/w/b", "/w/z", "/w/a/z", "/w/a/b/c", "/w/a-b/a", "/w/c/a"];
-        let mut paths = sorted;
-        paths.sort();
-        assert_ne!(paths, sorted);
-        paths.sort_by(|a, b| place(Path::new(a)).cmp(&place(Path::new(b))));
-        assert_eq!(paths, sorted);
     }
 
     #[test]
