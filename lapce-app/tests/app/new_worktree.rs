@@ -251,6 +251,9 @@ pub fn a_second_enter_does_nothing_while_git_makes_a_worktree() {
     let node = bounds(nodes(&outline).find(|n| n.starts_with(TITLE)).unwrap());
     let (x, y, _, _) = node.unwrap();
     lapce.click_at(x + 20.0, y + 5.0);
+    for _ in 0..2 {
+        lapce.click_at(x + 20.0, 700.0);
+    }
     settle_but_for_git(&mut lapce);
     assert_eq!(tabs(&lapce), 1);
     let_git_go_on(&lapce);

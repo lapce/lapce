@@ -17,7 +17,7 @@ use crate::{
     branches_panel::{
         LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows, work_of_each_kind,
     },
-    driver::{Fixture, Lapce, has_node},
+    driver::{Fixture, Lapce, bounds, has_node, subtree},
     review_panel::{rows, set_panel_width, start},
     tests::{git_in, move_pointer, pass_time, read_first_tab},
 };
@@ -301,6 +301,45 @@ pub fn a_pull_request_is_in_the_row_of_its_branch() {
         has_node(o, "ListBoxOption \"1 merged\"")
             && rows(o)[1].starts_with("Pull request 14,")
     });
+}
+
+pub fn the_number_of_a_pull_request_is_never_cut() {
+    let (fixture, _) = of_each_state();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    let mut taken_by_number = Vec::new();
+    for width in [180.0, 250.0, 460.0] {
+        set_panel_width(&mut lapce, width);
+        let o = lapce.snapshot();
+        let of_list = subtree(&o, "ListBox ").unwrap();
+        let labels = of_list
+            .into_iter()
+            .filter(|node| node.starts_with("Label "));
+        let labels: Vec<_> = labels.collect();
+        for label in &labels {
+            let (x, _, taken, _) = bounds(label).unwrap();
+            assert!(x + taken <= width - 10.0, "{width}: {label}");
+        }
+        let of = |text: &str| {
+            let is_it = |node: &&&str| node.contains(&format!("value=\"{text}\""));
+            let (x, _, taken, _) = bounds(labels.iter().find(is_it)?).unwrap();
+            Some((x, taken))
+        };
+        // After the sign of the checks and its own.
+        let (x, taken) = of("#12").unwrap();
+        assert_eq!(x, 38.0, "{width}");
+        taken_by_number.push(taken);
+        let (title, _) = of("The title of 12").unwrap();
+        assert!(
+            title >= x + taken && title < x + taken + 8.0,
+            "{width}: {title}"
+        );
+        assert_eq!(of("on a-base").is_some(), width > 200.0, "{width}");
+        assert!(of("draft").is_some(), "{width}");
+    }
+    taken_by_number.dedup();
+    assert_eq!(taken_by_number.len(), 1, "{taken_by_number:?}");
 }
 
 pub fn a_pull_request_opens_its_page() {
