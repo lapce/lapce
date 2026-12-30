@@ -96,6 +96,8 @@ pub enum Why {
         is_on_a_change: bool,
     },
     NothingToUndo,
+    /// So many changes of the file are not reviewed, and stand before the one that was gone on from.
+    LeftInFile(usize),
 }
 
 /// A function by its name, if it has one.
@@ -155,6 +157,12 @@ impl Why {
                 None => "Nothing has changed in this function.",
             },
             Why::NothingToUndo => "Nothing to undo.",
+            Why::LeftInFile(1) => "1 change in this file not reviewed.",
+            Why::LeftInFile(count) => {
+                return Cow::Owned(format!(
+                    "{count} changes in this file not reviewed."
+                ));
+            }
             Why::NotSavedYet { sends: false } => {
                 "Not copied: the comments could not be saved, and have no numbers yet."
             }

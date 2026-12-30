@@ -339,7 +339,7 @@ impl Sending {
     }
 
     /// Goes back to where the comments were sent from, if `tab` is at the terminal that got them and
-    /// was not left since. It leads back once.
+    /// was not left since. It leads back once, and leaves the terminal open.
     pub fn go_back(&self, tab: &WindowTabData) -> bool {
         let Some(way) = self.way_back.borrow().clone() else {
             return false;
@@ -356,9 +356,6 @@ impl Sending {
         let Some((window, index, there)) = there else {
             return false;
         };
-        if there.window_tab_id == tab.window_tab_id {
-            tab.hide_panel(PanelKind::Terminal);
-        }
         self.bring_forward(window, index);
         there.common.focus.set(Focus::Workbench);
         let split = &there.main_split;

@@ -29,7 +29,7 @@ use lapce_core::{
 use crate::{
     comment_box::{is_open, texts, wait_for_the_work},
     driver::{Fixture, Lapce, find_node, has_node},
-    review_files::{files, turn_off, wait_for_kind, wait_for_the_answer},
+    review_files::{files, text, turn_off, wait_for_kind, wait_for_the_answer},
     review_on::{
         active, has_words, is_on, note, press_the_button, send, start, turn_on,
     },
@@ -1440,4 +1440,58 @@ pub fn shift_c_from_the_panel_stays_there_with_review_off() {
     assert!(has_them(&mut lapce), "{}", lapce.snapshot());
     click_in_the_list(&mut lapce, "a.txt");
     assert_eq!(active_editor_text(&lapce), before);
+}
+
+/// Each goes to its panel, and hides it from there.
+#[track_caller]
+fn both_keys_lead_there(lapce: &mut Lapce, from: &str) {
+    let command = if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "ctrl"
+    };
+    let before = lapce_focus(lapce);
+    for (key, kind) in [("r", PanelKind::Review), ("b", PanelKind::Branches)] {
+        lapce.press_key(key, &[command, "shift"]);
+        lapce.settle();
+        assert_eq!(lapce_focus(lapce), Focus::Panel(kind), "{from}: {key}");
+        assert!(!is_on(lapce));
+        lapce.press_key(key, &[command, "shift"]);
+        lapce.settle();
+        assert_eq!(lapce_focus(lapce), Focus::Workbench, "{from}: {key}");
+        let before = before.clone();
+        with_first_tab(lapce, move |tab| tab.common.focus.set(before));
+    }
+}
+
+pub fn two_keys_go_to_the_review_and_to_the_branches() {
+    let mut lapce = start(files(&["a.txt"], &[]));
+    open_confirmed(&mut lapce, "a.txt");
+    both_keys_lead_there(&mut lapce, "a text");
+    with_first_tab(&mut lapce, |tab| tab.show_panel(PanelKind::Terminal));
+    lapce.settle();
+    both_keys_lead_there(&mut lapce, "a terminal");
+}
+
+pub fn two_keys_go_to_the_review_and_to_the_branches_from_vims_modes() {
+    let fixture = files(&["a.txt"], &[]).settings("[core]\nmodal = true\n");
+    let mut lapce = start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    let modes = [
+        ("", Mode::Normal),
+        ("v", Mode::Visual(VisualMode::Normal)),
+        ("i", Mode::Insert),
+    ];
+    for (keys, mode) in modes {
+        lapce.type_keys(keys);
+        lapce.settle();
+        let now = read_first_tab(&lapce, |tab| {
+            active(tab).cursor().with_untracked(Cursor::get_mode)
+        });
+        assert_eq!(now, mode);
+        both_keys_lead_there(&mut lapce, &format!("{mode:?}"));
+        lapce.press_key("Escape", &[]);
+        lapce.settle();
+    }
+    assert_eq!(active_editor_text(&lapce), text("a.txt", true));
 }

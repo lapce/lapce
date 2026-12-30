@@ -1266,9 +1266,9 @@ pub fn r_does_nothing_from_the_panel_with_review_off() {
     }
 }
 
-/// Through the files in the order of the list, after the last from the first, and at last back to
-/// what stands before the caret.
-pub fn r_goes_on_from_where_the_caret_is_and_round() {
+/// Through all of the file first, and then through the others in the order of the list, after the
+/// last from the first.
+pub fn r_stays_in_a_file_until_it_is_done() {
     let fixture = files(&["a.txt", "b.txt", "c.txt"], &[]);
     let mut lapce = reading(fixture);
     show_as(&mut lapce, DiffView::Unified);
@@ -1276,31 +1276,57 @@ pub fn r_goes_on_from_where_the_caret_is_and_round() {
     put_caret_on(&mut lapce, Right, 150, 0);
     known(&mut lapce);
     let mut steps = Vec::new();
-    while note(&lapce).is_none() {
-        steps.push((name(&lapce), seat(&lapce).line));
+    while note(&lapce).as_deref() != Some("All 3 files are reviewed.") {
+        steps.push((name(&lapce), seat(&lapce).line, note(&lapce)));
         assert!(steps.len() < 9, "{steps:?}");
         press(&mut lapce, "r");
         known(&mut lapce);
     }
     let wanted = [
-        ("b.txt", 150),
-        ("c.txt", 20),
-        ("c.txt", 150),
-        ("a.txt", 20),
-        ("a.txt", 150),
-        ("b.txt", 20),
+        ("b.txt", 150, None),
+        ("b.txt", 20, Some("1 change in this file not reviewed.")),
+        ("c.txt", 20, None),
+        ("c.txt", 150, None),
+        ("a.txt", 20, None),
+        ("a.txt", 150, None),
     ];
-    let wanted = wanted.map(|(name, line)| (name.to_string(), line));
+    let wanted = wanted.map(|(name, line, note)| {
+        (name.to_string(), line, note.map(str::to_string))
+    });
     assert_eq!(steps, wanted);
 }
 
-/// With one file there is no other to go round by.
+/// From a change that is reviewed too, and from where there is none: that only moves.
 pub fn r_goes_back_to_a_change_before_the_caret() {
-    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::Unified);
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    let told = |count: &str| Some(format!("{count} in this file not reviewed."));
+    put_caret_on(&mut lapce, Right, 190, 0);
+    press(&mut lapce, "r");
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("a.txt", 20));
+    assert_eq!(note(&lapce), told("2 changes"));
+    is_reviewed(&mut lapce, &[Open, Open]);
+
     put_caret_on(&mut lapce, Right, 150, 0);
     press(&mut lapce, "r");
     is_reviewed(&mut lapce, &[Open, All]);
-    assert_eq!(seat(&lapce).line, 20);
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("a.txt", 20));
+    assert_eq!(note(&lapce), told("1 change"));
+
+    put_caret_on(&mut lapce, Right, 150, 0);
+    press(&mut lapce, "r");
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("a.txt", 20));
+    assert_eq!(note(&lapce), told("1 change"));
+}
+
+/// Its press would lead round in the file otherwise, and never to another one.
+pub fn the_next_open_change_is_in_another_file_after_the_last_one() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    put_caret_on(&mut lapce, Right, 150, 0);
+    send(&mut lapce, LapceWorkbenchCommand::NextOpenChange);
+    wait_for_kind(&mut lapce, "b.txt", true);
+    known(&mut lapce);
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("b.txt", 20));
+    assert_eq!(note(&lapce), None);
 }
 
 /// The other file comes before the mark is made.
