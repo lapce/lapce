@@ -22,6 +22,7 @@ pub struct SourceControlData {
     pub branch: RwSignal<String>,
     pub branches: RwSignal<im::Vector<String>>,
     pub tags: RwSignal<im::Vector<String>>,
+    pub is_merging: RwSignal<bool>,
     /// The text of the field for the commit's message.
     pub message: RwSignal<String>,
     /// What an input method composes in that field.
@@ -66,6 +67,7 @@ impl SourceControlData {
             branch: cx.create_rw_signal("".to_string()),
             branches: cx.create_rw_signal(im::Vector::new()),
             tags: cx.create_rw_signal(im::Vector::new()),
+            is_merging: cx.create_rw_signal(false),
             message: cx.create_rw_signal(String::new()),
             composed: Composed::new(cx),
             committing: cx.create_rw_signal(false),
@@ -94,7 +96,10 @@ impl SourceControlData {
                 .cloned()
                 .collect()
         });
-        if diffs.is_empty() {
+        if diffs.is_empty()
+            && !(self.is_merging.get_untracked()
+                && self.file_diffs.with_untracked(|files| files.is_empty()))
+        {
             return;
         }
 

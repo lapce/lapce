@@ -2266,6 +2266,9 @@ fn git_commit(
         Err(e) => return Err(e.into()),
     };
     let merged = commits_in(repo, "MERGE_HEAD")?;
+    if diffs.is_empty() && merged.is_empty() {
+        bail!("No changes were selected to commit.");
+    }
     if repo.path().join("MERGE_AUTOSTASH").exists() {
         bail!(
             "This merge has put changes aside (--autostash). Finish it with git commit in a terminal."
@@ -2803,6 +2806,7 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
         branches,
         tags,
         diffs: file_diffs,
+        is_merging: repo.state() == git2::RepositoryState::Merge,
     })
 }
 
