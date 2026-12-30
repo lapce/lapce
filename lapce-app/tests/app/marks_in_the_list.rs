@@ -9,10 +9,14 @@ use std::{
 use floem::accesskit::Live;
 use floem::automation::AutomationHandle;
 use floem::menu::items::MenuItemKind;
-use floem::reactive::SignalGet;
+use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_app::{
-    command::LapceWorkbenchCommand, palette::PaletteStatus, panel::kind::PanelKind,
-    review::reviewed::Whole, test_support::HeadlessLapce, window_tab::WindowTabData,
+    command::LapceWorkbenchCommand,
+    palette::PaletteStatus,
+    panel::kind::PanelKind,
+    review::reviewed::Whole,
+    test_support::HeadlessLapce,
+    window_tab::{Focus, WindowTabData},
 };
 
 use winit::{
@@ -103,6 +107,31 @@ pub fn space_marks_the_file_that_the_keys_are_at() {
     wait_for(&mut lapce, &of("", ""));
     let list = "ListBox \"Changed files\" focused";
     assert!(has_node(&lapce.snapshot(), list), "the keys stay");
+}
+
+/// A file that is open as itself has no row in front. The keys are at the first one.
+pub fn space_marks_the_row_of_the_keys_with_another_file_open() {
+    let mut lapce = listed(&["a.txt", "b.txt", "c.txt"]);
+    crate::review_files::go_to(&mut lapce, "b.txt", None, true);
+    crate::review_files::wait_for_kind(&mut lapce, "b.txt", false);
+    read_first_tab(&lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    lapce.wait_for("the list has the keys", |o| {
+        has_node(o, "ListBox \"Changed files\" focused")
+    });
+    press(&mut lapce, " ");
+    let of = |is_at: bool, b: &str| {
+        let [a, c] =
+            [(A, ", reviewed"), (C, "")].map(|(of, is)| told(of, false, is));
+        [a, told(B, is_at, b), c]
+    };
+    wait_for(&mut lapce, &of(false, ""));
+    // As a difference it has the keys.
+    lapce.click_node("ListBoxOption \"b.txt\"");
+    wait_for(&mut lapce, &of(true, ""));
+    press(&mut lapce, " ");
+    wait_for(&mut lapce, &of(true, ", reviewed"));
 }
 
 pub fn a_row_tells_of_a_file_that_is_reviewed_in_part() {

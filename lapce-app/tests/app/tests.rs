@@ -1451,6 +1451,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("marking_many_files_is_told_of_after_a_second", crate::marks_in_the_list::marking_many_files_is_told_of_after_a_second),
     Test::headless_only("the_number_of_reviewed_files_is_never_cut", crate::marks_in_the_list::the_number_of_reviewed_files_is_never_cut),
     Test::headless_only("space_marks_the_file_that_the_keys_are_at", crate::marks_in_the_list::space_marks_the_file_that_the_keys_are_at),
+    Test::headless_only("space_marks_the_row_of_the_keys_with_another_file_open", crate::marks_in_the_list::space_marks_the_row_of_the_keys_with_another_file_open),
     Test::headless_only("all_of_320_files_are_marked", crate::marks_in_the_list::all_of_320_files_are_marked),
     Test::headless_only("a_row_tells_of_a_file_that_is_reviewed_in_part", crate::marks_in_the_list::a_row_tells_of_a_file_that_is_reviewed_in_part),
     Test::headless_only("the_box_in_the_head_marks_all_files", crate::marks_in_the_list::the_box_in_the_head_marks_all_files),

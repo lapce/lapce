@@ -193,9 +193,9 @@ impl IntoView for ReviewPanel {
             .on_event(listener::KeyDown, move |_, key| {
                 if key.code == Code::Space && key.modifiers.is_empty() {
                     had_g.set(false);
-                    let active = review.active_in_list();
-                    let active = active.map(|file| file.diff.path().clone());
-                    let at = active.or_else(|| first.get_untracked());
+                    // As the bar: a file that is open as itself has no keys here.
+                    let at = first.get_untracked();
+                    let at = at.or_else(|| active.get_untracked());
                     if let Some(at) = at.filter(|_| !key.repeat) {
                         review.turn_file(&at);
                     }
