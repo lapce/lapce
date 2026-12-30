@@ -196,7 +196,7 @@ while ! mkdir "asked-$n" 2>/dev/null; do n=$((n + 1)); done
 cat > "asked-$n/question"
 [ -e slow ] && sleep 0.5
 [ -e hangs ] && exec sleep 100
-[ -e floods ] && exec sh -c "exec cat /dev/zero >&$(cat floods)"
+[ -e floods ] && . ./floods
 answer="answer-$n"
 [ -e "$answer" ] || answer=answer
 cat "$answer"
@@ -814,9 +814,13 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
 
     #[test]
     fn one_that_writes_without_end_is_ended_long_before_its_time() {
-        for to in ["1", "2"] {
+        for floods in [
+            "exec cat /dev/zero",
+            "exec cat /dev/zero >&2",
+            "head -c 20000000 /dev/zero; exit 0",
+        ] {
             let setup = Setup::of_lapce();
-            setup.put("floods", to);
+            setup.put("floods", floods);
             let program = setup.folder.path().join("gh").into_os_string();
             let gh = Gh::of_tests(program, Duration::from_secs(100));
             let begun = std::time::Instant::now();
@@ -860,6 +864,17 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         setup.pushed("another");
         setup.answers(5, no_branch);
         assert_eq!(setup.ask_one().error, None, "they were asked for anew");
+        setup.young = Duration::ZERO;
+        setup.answers(6, &about(&[]));
+        let of_two =
+            r#"{"data":{"repository":{"h0":{"nodes":[]},"h1":{"nodes":[]}}}}"#;
+        setup.answers(7, &with_a_word(of_two, "Of the branches."));
+        assert_eq!(setup.ask_one().error, other("Of the branches."));
+        for name in ["work", "another"] {
+            setup.repo.git(&format!("branch -q -D {name}"));
+        }
+        setup.answers(8, &about(&[]));
+        assert_eq!(setup.ask_one().error, None, "there are none any more");
     }
 
     #[test]
