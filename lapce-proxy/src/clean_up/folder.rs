@@ -272,7 +272,7 @@ pub(super) fn filtered(at: At) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     })?;
     // "<path>", "filter" and its value.
     let attributes: Vec<_> = attributes.split(|byte| *byte == 0).collect();
-    let attributes = attributes.chunks_exact(3);
+    let (attributes, _) = attributes.as_chunks::<3>();
     if attributes.len() != files.len() {
         bail!("git check-attr has not told of all files");
     }

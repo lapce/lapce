@@ -223,7 +223,8 @@ impl Walk<'_> {
         if self.made_again.is_some_and(|above| depth <= above) {
             self.made_again = None;
         }
-        if is_locked(&of) {
+        let is_locked = is_locked(&of);
+        if is_locked {
             self.found(Reason::Locked(self.place(path)));
         }
         // git's own file of the worktree.
@@ -235,7 +236,8 @@ impl Walk<'_> {
             self.found(Reason::HasClone(self.place(place)));
         }
         if of.is_dir() {
-            if !can_be_emptied(path) {
+            // Nobody can write into one that is locked.
+            if !is_locked && !can_be_emptied(path) {
                 self.found(Reason::NoAccess(self.place(path)));
             }
             let is_bare = ["objects", "refs"]
@@ -413,16 +415,32 @@ mod tests {
     fn a_file_that_finder_has_locked_is_named() {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
+        /// Unlocked in the end, as nobody could delete the folder of the test.
+        struct Locks(CString);
+
+        impl Locks {
+            fn set(&self, flags: libc::c_uint) -> bool {
+                // SAFETY: it ends with a zero.
+                unsafe { libc::chflags(self.0.as_ptr(), flags) == 0 }
+            }
+        }
+
+        impl Drop for Locks {
+            fn drop(&mut self) {
+                self.set(0);
+            }
+        }
+
         let folder = tempfile::tempdir().unwrap();
         let inner = folder.path().join("node_modules");
         fs::create_dir(&inner).unwrap();
         let file = inner.join("a");
         fs::write(&file, "").unwrap();
         for (place, name) in [(&file, "node_modules/a"), (&inner, "node_modules")] {
-            let path = CString::new(place.as_os_str().as_bytes()).unwrap();
+            let locks = CString::new(place.as_os_str().as_bytes());
+            let locks = Locks(locks.unwrap());
             for flags in [libc::UF_IMMUTABLE, libc::UF_APPEND, 0] {
-                // SAFETY: `path` ends with a zero.
-                assert_eq!(unsafe { libc::chflags(path.as_ptr(), flags) }, 0);
+                assert!(locks.set(flags));
                 let locked = Reason::Locked(name.to_string());
                 let locked = (flags != 0).then_some(locked);
                 let found = walked(folder.path()).reasons;
@@ -472,9 +490,9 @@ mod tests {
             within: Duration::from_secs(seconds),
         };
         let mut wanted = of(&[&b], 1);
-        let mut goes_on = |wanted: &mut Wanted| super::is_wanted(&news, &a, wanted);
+        let goes_on = |wanted: &mut Wanted| super::is_wanted(&news, &a, wanted);
         assert!(goes_on(&mut wanted));
-        assert_eq!(wanted.folders, [b.clone()]);
+        assert_eq!(wanted.folders, std::slice::from_ref(&b));
         // What is asked for last counts, and it is not walked through again after it.
         sender.send(of(&[&b], 2)).unwrap();
         sender.send(of(&[&c, &a], 3)).unwrap();
@@ -486,7 +504,7 @@ mod tests {
         sender.send(of(&[&a], 1)).unwrap();
         sender.send(of(&[&b], 4)).unwrap();
         assert!(!goes_on(&mut wanted));
-        assert_eq!(wanted.folders, [b.clone()]);
+        assert_eq!(wanted.folders, std::slice::from_ref(&b));
         sender.send(of(&[&a, &b], 4)).unwrap();
         drop(sender);
         goes_on(&mut wanted);
