@@ -32,7 +32,7 @@ use crate::{
     piece_of_work::{Entry, log_of, name_of},
     review::{
         COUNTED_AT_MOST, LARGEST_COUNTED, Seen, all_default_branches, changed_files,
-        is_no_repository, seconds_since_1970,
+        is_no_repository, name_of_default, seconds_since_1970,
     },
 };
 
@@ -312,13 +312,16 @@ struct Row {
     short: String,
     worktree: Option<PathBuf>,
     is_this_windows: bool,
-    title: Option<String>,
+    /// The title of the last commit that is no merge beside those of what it stands on, if it has
+    /// commits beside them.
+    own: Option<Option<String>>,
     /// The last commit's.
     time: Option<i64>,
     /// What is compared, or what the files of its worktree are changes of.
     head: Option<Oid>,
     /// Whether it is an entry even if nothing in its worktree is changed.
     has_commits: bool,
+    is_default: bool,
     merged: Merged,
     base: ReviewBase,
     base_short: String,
@@ -860,7 +863,9 @@ impl Looker {
                 short: row.short.clone(),
                 worktree: row.worktree.clone(),
                 is_this_windows: row.is_this_windows,
-                title: row.title.clone(),
+                has_commits: row.own.is_some(),
+                is_default: row.is_default,
+                title: row.own.clone().flatten(),
                 stands_on,
                 changed: row
                     .time
@@ -1182,10 +1187,14 @@ impl Looker {
                 short: short_of(name).to_string(),
                 worktree: tree.map(|tree| tree.folder.clone()),
                 is_this_windows: tree.is_some_and(|tree| tree.is_this_windows),
-                title: None,
+                own: None,
                 time: Some(commit.time().seconds()),
                 head: Some(head),
                 has_commits,
+                is_default: refs
+                    .defaults
+                    .iter()
+                    .any(|(full, ..)| name_of_default(full) == short_of(name)),
                 merged,
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
@@ -1227,10 +1236,11 @@ impl Looker {
                 short,
                 worktree: Some(tree.folder.clone()),
                 is_this_windows: tree.is_this_windows,
-                title: None,
+                own: None,
                 time: commit.as_ref().map(|commit| commit.time().seconds()),
                 head: tree.head,
                 has_commits,
+                is_default: false,
                 merged: Merged::No,
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
@@ -1310,7 +1320,7 @@ impl Looker {
         }
         for (row, parted) in rows.iter_mut().zip(&partings) {
             if row.has_commits {
-                row.title = title_of_own(repo, row, parted.as_ref())?;
+                row.own = title_of_own(repo, row, parted.as_ref())?;
             }
         }
         rows.sort_by_key(|row| Reverse(row.time));
@@ -2017,13 +2027,13 @@ fn walk(
     Ok(walk)
 }
 
-/// That of the last commit that `row` has beside those of what it stands on. What others have taken
-/// in tells nothing of the work, so no merge has one.
+/// That of the last commit that `row` has beside those of what it stands on, if it has any. What
+/// others have taken in tells nothing of the work, so no merge has one.
 fn title_of_own(
     repo: &Repository,
     row: &Row,
     parted: Option<&Parted>,
-) -> Result<Option<String>> {
+) -> Result<Option<Option<String>>> {
     let Some(head) = row.head else {
         return Ok(None);
     };
@@ -2031,7 +2041,7 @@ fn title_of_own(
         // Of one that is merged only the last commit is known.
         let commit = repo.find_commit(head)?;
         let is_merge = commit.parent_count() > 1;
-        return Ok(title_of(&commit).filter(|_| !is_merge));
+        return Ok(Some(title_of(&commit).filter(|_| !is_merge)));
     };
     let of_base = row.commit.map(|commit| parted.from.of(commit));
     let of_base = of_base.unwrap_or_default();
@@ -2049,13 +2059,13 @@ fn title_of_own(
     while let Some((_, commit)) = left.pop() {
         let parents = &parted.from.commits[&commit];
         if parents.len() <= 1 {
-            return Ok(title_of(&repo.find_commit(commit)?));
+            return Ok(Some(title_of(&repo.find_commit(commit)?)));
         }
         for parent in parents {
             add(&mut left, *parent)?;
         }
     }
-    Ok(None)
+    Ok((!seen.is_empty()).then_some(None))
 }
 
 fn title_of(commit: &Commit) -> Option<String> {
@@ -2439,25 +2449,26 @@ mod tests {
         repo.add("in-main", 1);
         repo.git("checkout -q -b high low");
         let title = |repo: &Repo, name: &str| {
-            seen(repo, &repo.root)[name]
-                .title
-                .clone()
-                .unwrap_or_default()
+            let work = &seen(repo, &repo.root)[name];
+            let title = work.title.clone().unwrap_or_default();
+            (work.has_commits, title)
         };
-        assert_eq!(title(&repo, "high"), "", "it has none");
+        assert_eq!(title(&repo, "high"), (false, String::new()));
         repo.add("high", 1);
         repo.git("merge -q --no-edit main");
-        assert_eq!(title(&repo, "high"), "high");
+        assert_eq!(title(&repo, "high"), (true, "high".into()));
         repo.git("checkout -q low");
         repo.add("lower", 1);
         repo.git("checkout -q high");
         repo.git("merge -q --no-edit low");
-        assert_eq!(title(&repo, "high"), "high", "not the lower one's");
+        let of_high = (true, "high".into());
+        assert_eq!(title(&repo, "high"), of_high, "not the lower one's");
         repo.git("checkout -q -b merges low");
         repo.git("merge -q --no-ff --no-edit main");
-        assert_eq!(title(&repo, "merges"), "", "nothing but a merge");
+        let of_merge = (true, String::new());
+        assert_eq!(title(&repo, "merges"), of_merge, "nothing but a merge");
         repo.add("after", 1);
-        assert_eq!(title(&repo, "merges"), "after");
+        assert_eq!(title(&repo, "merges"), (true, "after".into()));
         // Without a branch, and then as one that main has.
         repo.git("checkout -q --detach high");
         repo.add("loose", 1);
@@ -2467,7 +2478,7 @@ mod tests {
         assert_eq!(own.title.as_deref(), Some("loose"));
         repo.git("checkout -q main");
         repo.git("merge -q --no-ff --no-edit high");
-        assert_eq!(title(&repo, "high"), "", "of main it has none");
+        assert_eq!(title(&repo, "high"), of_merge, "of main it has none");
     }
 
     #[test]
@@ -3120,6 +3131,29 @@ mod tests {
     }
 
     #[test]
+    fn a_default_branch_is_known_as_one() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b develop");
+        repo.git("remote add origin https://example.invalid/of/lapce");
+        repo.git("update-ref refs/remotes/origin/develop HEAD");
+        repo.git("branch side");
+        let is_default = |repo: &mut Repo, name: &str| {
+            repo.git(&format!("checkout -q {name}"));
+            fs::write(repo.root.join("new"), "1\n").unwrap();
+            let work = seen(repo, &repo.root).remove(name).unwrap();
+            assert!(!work.has_commits, "{name}");
+            work.is_default
+        };
+        assert!(is_default(&mut repo, "main"));
+        assert!(!is_default(&mut repo, "develop"));
+        assert!(!is_default(&mut repo, "side"));
+        let head = "refs/remotes/origin/HEAD refs/remotes/origin/develop";
+        repo.git(&format!("symbolic-ref {head}"));
+        assert!(is_default(&mut repo, "develop"));
+        assert!(!is_default(&mut repo, "side"));
+    }
+
+    #[test]
     fn a_worktree_is_an_entry_with_its_changes() {
         let mut repo = Repo::new();
         repo.git("worktree add -q ../work -b work");
@@ -3137,6 +3171,7 @@ mod tests {
         let work = now(&repo).unwrap();
         assert_eq!(real(&work.worktree.unwrap()), real(&folder));
         assert_eq!((work.title, work.changed), (None, 1_800_000_000));
+        assert!(!work.has_commits);
         assert_eq!(work.lines.unwrap().added, 2);
         assert!(!work.is_this_windows);
         time(1_000_000_000);

@@ -1006,9 +1006,12 @@ impl PrWords {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Words {
     pr: Option<PrWords>,
-    first: String,
-    /// Under the first line, unless that is it.
-    branch: Option<String>,
+    /// The branch, or the folder of a worktree without one.
+    name: String,
+    /// The pull request's, or that of the last commit.
+    title: Option<String>,
+    /// What is said without one.
+    no_title: &'static str,
     /// Who has made the pull request, in the place of the branch, if that is another person.
     by: Option<String>,
     has_no_branch: bool,
@@ -1019,27 +1022,28 @@ struct Words {
     /// Not where the row that it is under or its pull request says it.
     shows_merged: bool,
     is_here: bool,
+    /// Whether git makes a worktree of it now.
+    is_made: bool,
     lines: Option<ChangedLines>,
 }
 
 impl Words {
     fn of(row: &WorkRow) -> Self {
         let mut words = row.git.as_ref().map(Self::of_git).unwrap_or_default();
+        words.is_made = row.makes_worktree;
         let Some(pr) = &row.pull_request else {
             return words;
         };
         words.pr = Some(PrWords::of(pr));
         if row.git.is_none() {
-            (words.place, words.branch) = match &pr.branch {
-                Some(name) => (Place::Branch, Some(clean(name))),
-                None => (Place::NotHere, Some(clean(&pr.of.head))),
+            (words.place, words.name) = match &pr.branch {
+                Some(name) => (Place::Branch, clean(name)),
+                None => (Place::NotHere, clean(&pr.of.head)),
             };
             words.on = pr.is_on_another.then(|| clean(&pr.of.base));
             words.lines = pr.of.lines;
-        } else if words.branch.is_none() {
-            words.branch = Some(words.first.clone());
         }
-        words.first = pr.of.title.clone();
+        words.title = Some(pr.of.title.clone());
         words.shows_merged = false;
         words.by = pr.of.author.clone().filter(|_| !pr.is_own);
         words
@@ -1059,12 +1063,19 @@ impl Words {
                 if name.starts_with("refs/heads/")
                     || name.starts_with("refs/remotes/")
         );
+        let has_no_branch = matches!(work.name, WorkName::Commit(_));
+        let is_new = !work.has_commits && !work.is_default && !has_no_branch;
         Self {
             pr: None,
-            branch: title.is_some().then(|| short.clone()),
-            first: title.unwrap_or_else(|| short.clone()),
+            name: short.clone(),
+            title,
+            no_title: match () {
+                () if is_new => "no commit yet",
+                () if !work.has_commits && work.has_changes => UNCOMMITTED,
+                () => "",
+            },
             by: None,
-            has_no_branch: matches!(work.name, WorkName::Commit(_)),
+            has_no_branch,
             place: match work.worktree {
                 Some(_) => Place::Worktree,
                 None => Place::Branch,
@@ -1073,37 +1084,59 @@ impl Words {
             is_merged: work.is_merged,
             shows_merged: work.is_merged,
             is_here: work.is_this_windows,
+            is_made: false,
             lines: work.lines,
         }
     }
 
-    /// Those of a branch while git makes a worktree of it.
-    fn while_made(self) -> Self {
-        Self {
-            branch: Some("Making a worktree...".to_string()),
-            by: None,
-            on: None,
-            ..self
+    /// What the work is called: a pull request by its title, all else by its branch.
+    fn first(&self) -> Line {
+        match &self.pr {
+            Some(_) => Line {
+                text: self.title.clone().unwrap_or_default(),
+                ..Line::default()
+            },
+            None => self.of_branch(),
         }
     }
 
-    /// Under the first line: the branch, or whose it is.
-    fn under(&self) -> Option<String> {
-        let by = self.by.as_ref().map(|by| format!("by {by}"));
-        by.or_else(|| self.branch.clone())
+    fn second(&self) -> Line {
+        let of = |text: &str| Line {
+            place: self.pr.is_some().then_some(self.place),
+            text: text.to_string(),
+            ..Line::default()
+        };
+        match (&self.pr, &self.by, &self.title) {
+            _ if self.is_made => of(MAKING),
+            (Some(_), Some(by), _) => of(&format!("by {by}")),
+            (Some(_), None, _) => self.of_branch(),
+            (None, _, Some(title)) => of(title),
+            (None, ..) => Line {
+                is_dim: true,
+                ..of(match self.no_title {
+                    UNCOMMITTED => "uncommitted",
+                    words => words,
+                })
+            },
+        }
     }
 
-    /// Beside the branch and not beside a name.
-    fn on(&self) -> Option<String> {
-        let on = self.on.as_ref().filter(|_| self.by.is_none());
-        on.map(|on| format!("on {on}"))
+    fn of_branch(&self) -> Line {
+        Line {
+            place: Some(self.place),
+            text: self.name.clone(),
+            is_name: true,
+            is_dim: false,
+            has_no_branch: self.has_no_branch,
+            on: self.on.as_ref().map(|on| format!("on {on}")),
+        }
     }
 
     fn is_draft(&self) -> bool {
         self.pr.as_ref().is_some_and(|pr| pr.is_draft)
     }
 
-    /// After the branch and what it stands on.
+    /// At the end of the second line.
     fn after(&self) -> impl Iterator<Item = &'static str> {
         [
             (self.shows_merged, "merged"),
@@ -1115,25 +1148,36 @@ impl Words {
     }
 
     /// For a screen reader.
-    fn title(&self) -> String {
+    fn label(&self) -> String {
         match &self.pr {
-            Some(pr) => format!("Pull request {}, {}", pr.number, self.first),
-            None => self.first.clone(),
+            Some(pr) => {
+                let title = self.title.as_deref().unwrap_or_default();
+                format!("Pull request {}, {title}", pr.number)
+            }
+            None => self.name.clone(),
         }
     }
 
-    /// For a screen reader, after the title.
+    /// For a screen reader, after the label.
     fn told(&self, ago: &str) -> String {
         let mut parts = Vec::new();
         let state = self.pr.as_ref().and_then(PrWords::state);
         parts.extend(state.map(str::to_string));
         parts.extend(self.pr.as_ref().and_then(PrWords::of_checks));
         parts.extend(self.by.as_ref().map(|by| format!("by {by}")));
-        parts.extend(self.branch.clone());
+        if self.pr.is_some() {
+            parts.push(self.name.clone());
+        }
         if self.has_no_branch {
             parts.push("no branch".to_string());
         }
         parts.extend(self.on.as_ref().map(|on| format!("on {on}")));
+        if self.is_made {
+            parts.push(MAKING.to_string());
+        } else if self.pr.is_none() {
+            let under = self.whole_title();
+            parts.extend((!under.is_empty()).then_some(under));
+        }
         if self.is_merged && state != Some("merged") {
             parts.push("merged".to_string());
         }
@@ -1149,14 +1193,80 @@ impl Words {
         parts.push(ago.to_string());
         parts.join(", ")
     }
+
+    /// The second line, with the words that it has no room for.
+    fn whole_title(&self) -> String {
+        match (&self.pr, &self.title) {
+            (None, None) if !self.is_made => self.no_title.to_string(),
+            _ => self.second().whole(),
+        }
+    }
+
+    /// With the branch also where the name of a person is in its place.
+    fn whole_second(&self) -> String {
+        let line = self.whole_title();
+        match &self.by {
+            Some(_) if !self.is_made => {
+                format!("{line} {}", self.of_branch().whole())
+            }
+            _ => line,
+        }
+    }
+}
+
+const MAKING: &str = "Making a worktree...";
+const UNCOMMITTED: &str = "uncommitted changes";
+
+/// What one of the two lines of a row says before what is at its end.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Line {
+    /// The sign before the text.
+    place: Option<Place>,
+    text: String,
+    /// Whether it is the name of a branch, whose front can go.
+    is_name: bool,
+    is_dim: bool,
+    has_no_branch: bool,
+    on: Option<String>,
+}
+
+impl Line {
+    fn beside(&self) -> impl Iterator<Item = String> + use<> {
+        let no_branch = self.has_no_branch.then(|| "no branch".to_string());
+        no_branch.into_iter().chain(self.on.clone())
+    }
+
+    fn whole(&self) -> String {
+        let beside = self.beside();
+        std::iter::once(self.text.clone())
+            .chain(beside)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// What of it has room in `room`: what the branch stands on goes first.
+    fn that_fits(mut self, room: f64, width: impl Fn(&str) -> f64) -> Self {
+        let beside = |text: &str| GAP + width(text);
+        let no_branch = if self.has_no_branch {
+            beside("no branch")
+        } else {
+            0.0
+        };
+        let room = room - no_branch;
+        let taken = width(&self.text);
+        self.on = self.on.filter(|on| taken + beside(on) <= room);
+        if self.is_name {
+            self.text = end_that_fits(&self.text, room, &width).to_string();
+        }
+        self
+    }
 }
 
 /// What of a row there is room for.
 #[derive(Clone, Debug, PartialEq)]
 struct Fits {
-    first: String,
-    branch: String,
-    on: bool,
+    first: Line,
+    second: Line,
     /// The time of the first line too.
     lines: bool,
 }
@@ -1172,34 +1282,25 @@ impl Fits {
         let lines = panel >= RowParts::LEAST_FOR_COUNTS;
         let beside = |text: &str| GAP + width(text);
         let icon = icon + AFTER_ICON;
+        let of_place = |line: &Line| line.place.map_or(0.0, |_| icon);
         let all = panel - EDGE - PADDING;
+
+        // After the checks. A title is cut at its end alone.
+        let first = words.first();
         let of_time = if lines { beside(time) } else { 0.0 };
-        let first = match words.branch {
-            // The title of a pull request or a commit.
-            Some(_) => &words.first,
-            None => {
-                let room = all - icon - of_time;
-                end_that_fits(&words.first, room, &width)
-            }
-        };
-        let branch = words.under().unwrap_or_default();
-        let no_branch = words.has_no_branch.then(|| beside("no branch"));
+        let room = all - icon - of_place(&first) - of_time;
+        let first = first.that_fits(room, &width);
+
+        let second = words.second();
         let counts = words.lines.filter(|_| lines);
-        let taken = 3.0 * icon
-            + no_branch.unwrap_or(0.0)
+        let taken = 2.0 * icon
+            + of_place(&second)
             + words.after().map(beside).sum::<f64>()
             + counts.map_or(0.0, |counts| counts_width(&counts, &width));
-        let room = all - taken;
-        let of_branch = if branch.is_empty() {
-            0.0
-        } else {
-            width(&branch)
-        };
-        let on = words.on().map(|on| beside(&on));
+        let second = second.that_fits(all - taken, &width);
         Self {
-            first: first.to_string(),
-            branch: end_that_fits(&branch, room, &width).to_string(),
-            on: on.is_some_and(|on| of_branch + on <= room),
+            first,
+            second,
             lines,
         }
     }
@@ -1309,14 +1410,7 @@ impl IntoView for WorkRowView {
         let [of_words, of_time] = [rows.by_key(id.clone()), rows.by_key(id)];
         // The row is drawn once more after its work has gone.
         let words = Memo::new(move |_| {
-            let words = of_words.try_with(|row| {
-                let row = row?;
-                let words = Words::of(row);
-                Some(match row.makes_worktree {
-                    true => words.while_made(),
-                    false => words,
-                })
-            });
+            let words = of_words.try_with(|row| row.map(Words::of));
             let mut words = words.unwrap_or_default();
             words.shows_merged &= !is_under_done();
             words
@@ -1337,12 +1431,11 @@ impl IntoView for WorkRowView {
         let dim = move |s: Style| {
             s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
         };
-        let first = Label::new(move || fits.with(|fits| fits.first.clone()))
-            .style(|s| s.width_full().text_ellipsis());
-        let first = tooltip_label(config, first, move || {
-            words.with_untracked(|words| words.first.clone())
-        })
-        .style(|s| s.flex_grow(1.0f32).flex_basis(0.0).min_width(0.0));
+        let first = LineView::new(
+            move || fits.with(|fits| fits.first.clone()),
+            move || words.with_untracked(|words| words.first().whole()),
+            config,
+        );
         let first_line = Stack::horizontal()
             .children((
                 ChecksSign::new(
@@ -1372,48 +1465,16 @@ impl IntoView for WorkRowView {
                     .apply_if(text.with(Option::is_none), |s| s.hide())
             })
         };
-        let is_named = move || words.with(|words| words.under().is_some());
-        let branch = Label::new(move || fits.with(|fits| fits.branch.clone()))
-            .style(|s| s.width_full().text_ellipsis());
-        let branch = tooltip_label(config, branch, move || {
-            words.with_untracked(|words| {
-                let parts = [
-                    words.by.as_ref().map(|by| format!("by {by}")),
-                    words.branch.clone(),
-                    words.on.as_ref().map(|on| format!("on {on}")),
-                ];
-                parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
-            })
-        })
-        .style(move |s| s.min_width(0.0).apply_if(!is_named(), |s| s.hide()));
-        // The gap is only between those that are shown.
-        let of_words = Stack::horizontal()
-            .children((
-                branch,
-                word(|words| words.has_no_branch.then(|| "no branch".to_string()))
-                    .style(dim),
-                word(Words::on).style(move |s| {
-                    dim(s).apply_if(!fits.with(|fits| fits.on), |s| s.hide())
-                }),
-                word(|words| words.shows_merged.then(|| "merged".to_string())),
-            ))
-            .style(|s| {
-                s.items_center()
-                    .column_gap(GAP)
-                    .flex_grow(1.0f32)
-                    .flex_basis(0.0)
-                    .min_width(0.0)
-            });
-        let place = Svg::new(move || {
-            config.get().ui_svg(words.with(|words| words.place.icon()))
-        })
-        .style(move |s| icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND));
+        let second = LineView::new(
+            move || fits.with(|fits| fits.second.clone()),
+            move || words.with_untracked(Words::whole_second),
+            config,
+        );
         let second_line = Stack::horizontal()
             .children((
-                tooltip_label(config, place, move || {
-                    words.with_untracked(|words| words.place.tip())
-                }),
-                of_words,
+                second,
+                word(|words| words.shows_merged.then(|| "merged".to_string()))
+                    .style(|s| s.margin_left(GAP)),
                 word(|words| words.is_here.then(|| "here".to_string()))
                     .style(|s| s.margin_left(GAP)),
                 word(|words| words.is_draft().then(|| "draft".to_string()))
@@ -1442,7 +1503,7 @@ impl IntoView for WorkRowView {
             .on_event_stop(listener::SecondaryClick, move |_, _| on_menu())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
-                node.set_label(words.with(Words::title));
+                node.set_label(words.with(Words::label));
                 let told = time.with(|(_, ago)| words.with(|words| words.told(ago)));
                 node.set_description(told);
                 node.set_selected(selected());
@@ -1450,6 +1511,89 @@ impl IntoView for WorkRowView {
             .style(move |s| {
                 row_style(s, &config.get(), is_filled()).justify_center()
             })
+    }
+}
+
+/// What a line begins with, on all of the room that the words at its end leave.
+struct LineView {
+    line: Memo<Line>,
+    whole: Rc<dyn Fn() -> String>,
+    config: Config,
+}
+
+impl LineView {
+    /// `whole` is told where the pointer rests, as the line can be cut.
+    fn new(
+        line: impl Fn() -> Line + 'static,
+        whole: impl Fn() -> String + 'static,
+        config: Config,
+    ) -> Self {
+        Self {
+            line: Memo::new(move |_| line()),
+            whole: Rc::new(whole),
+            config,
+        }
+    }
+}
+
+impl IntoView for LineView {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self {
+            line,
+            whole,
+            config,
+        } = self;
+        let place = move || line.with(|line| line.place);
+        let icon = Svg::new(move || {
+            config.get().ui_svg(place().unwrap_or_default().icon())
+        })
+        .style(move |s| icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND));
+        let icon =
+            tooltip_label(config, icon, move || place().unwrap_or_default().tip())
+                .style(move |s| s.apply_if(place().is_none(), |s| s.hide()));
+        let dim = move |s: Style, is_shown: bool| {
+            s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                .flex_shrink(0.0f32)
+                .apply_if(!is_shown, |s| s.hide())
+        };
+        let text = Label::new(move || line.with(|line| line.text.clone()))
+            .style(|s| s.width_full().text_ellipsis());
+        let text = tooltip_label(config, text, move || whole()).style(move |s| {
+            let (is_dim, is_empty) =
+                line.with(|line| (line.is_dim, line.text.is_empty()));
+            s.min_width(0.0)
+                .apply_if(is_dim, |s| {
+                    s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                })
+                .apply_if(is_empty, |s| s.hide())
+        });
+        // The gap is only between those that are shown.
+        let words = Stack::horizontal()
+            .children((
+                text,
+                Label::new(|| "no branch")
+                    .style(move |s| dim(s, line.with(|line| line.has_no_branch))),
+                Label::new(move || {
+                    line.with(|line| line.on.clone().unwrap_or_default())
+                })
+                .style(move |s| dim(s, line.with(|line| line.on.is_some()))),
+            ))
+            .style(|s| {
+                s.items_center()
+                    .column_gap(GAP)
+                    .flex_grow(1.0f32)
+                    .flex_basis(0.0)
+                    .min_width(0.0)
+            });
+        Stack::horizontal().children((icon, words)).style(|s| {
+            s.items_center()
+                .flex_grow(1.0f32)
+                .flex_basis(0.0)
+                .min_width(0.0)
+        })
     }
 }
 
@@ -1546,7 +1690,8 @@ impl IntoView for PrNumber {
                 let state = state.map(|state| format!(", {state}"));
                 let number = words.pr.as_ref().map_or(0, |pr| pr.number);
                 let state = state.unwrap_or_default();
-                format!("Pull request #{number}{state}: {}", words.first)
+                let title = words.title.as_deref().unwrap_or_default();
+                format!("Pull request #{number}{state}: {title}")
             })
         };
         Stack::new()
@@ -1570,7 +1715,7 @@ mod tests {
     };
 
     use super::{
-        Fits, Item, Order, Place, PrWords, Shown, Words, ago, at, by_others,
+        Fits, Item, Line, Order, Place, PrWords, Shown, Words, ago, at, by_others,
         in_place_of_list,
     };
     use crate::{
@@ -1600,6 +1745,8 @@ mod tests {
             short: name.to_string(),
             worktree: None,
             is_this_windows: false,
+            has_commits: true,
+            is_default: false,
             title: Some(format!("Title of {name}")),
             stands_on: StandsOn {
                 base: ReviewBase::Automatic,
@@ -1763,39 +1910,87 @@ mod tests {
     }
 
     #[test]
-    fn a_row_says_the_branch_once() {
-        let of = |change: fn(&mut ListedWork)| {
-            let mut work = work("b");
-            change(&mut work);
-            let words = Words::of(&row(work));
-            (words.first.clone(), words.told("2 days ago"))
+    fn a_row_is_called_by_its_branch() {
+        let of = |change: fn(&mut WorkRow, &mut ListedWork)| {
+            let mut row = row(work("b"));
+            let mut git = work("b");
+            change(&mut row, &mut git);
+            row.git = Some(git);
+            let words = Words::of(&row);
+            assert_eq!(words.label(), "b");
+            let first = words.first();
+            assert!(first.place.is_some() && words.second().place.is_none());
+            [first.whole(), words.second().whole(), words.told("now")]
         };
-        let both = |first: &str, told: &str| (first.to_string(), told.to_string());
-        let lines = "39 added, 18 removed, 2 days ago";
-        assert_eq!(of(|_| {}), both("Title of b", &format!("b, {lines}")));
-        assert_eq!(of(|w| w.title = None), both("b", lines));
-        assert_eq!(of(|w| w.title = Some(" ".into())), both("b", lines));
-        let of_all = of(|w| {
-            w.name = WorkName::Commit("12".into());
-            w.stands_on.base = ReviewBase::Named("refs/heads/panel".into());
-            w.stands_on.short = "panel".into();
-            w.is_merged = true;
-            w.is_this_windows = true;
-            w.lines = None;
+        let lines = "39 added, 18 removed, now";
+        assert_eq!(
+            of(|_, _| {}),
+            ["b", "Title of b", &format!("Title of b, {lines}")]
+        );
+        let none = ["b", "no commit yet", &format!("no commit yet, {lines}")];
+        let no_commit = of(|_, git| {
+            git.title = None;
+            git.has_commits = false;
         });
-        let told = "b, no branch, on panel, merged, This window, 2 days ago";
-        assert_eq!(of_all, both("Title of b", told));
-        let at_a_remote = of(|w| {
-            w.stands_on.base = ReviewBase::Named("refs/remotes/origin/panel".into());
-            w.stands_on.short = "panel".into();
+        assert_eq!(no_commit, none);
+        fn changed(git: &mut ListedWork) {
+            git.title = None;
+            git.has_commits = false;
+            git.has_changes = true;
+        }
+        let words = "uncommitted changes";
+        let mut git = work("b");
+        changed(&mut git);
+        git.is_default = true;
+        assert_eq!(Words::of_git(&git).whole_second(), words);
+        let of_default = of(|_, git| {
+            changed(git);
+            git.is_default = true;
         });
-        let told = format!("b, on panel, {lines}");
-        assert_eq!(at_a_remote, both("Title of b", &told));
-        let on_a_commit = of(|w| {
-            w.stands_on.base = ReviewBase::Named("0123456789".into());
-            w.stands_on.short = "0123456".into();
+        assert_eq!(
+            of_default,
+            ["b", "uncommitted", &format!("{words}, {lines}")]
+        );
+        let of_none = of(|_, git| {
+            changed(git);
+            git.name = WorkName::Commit("12".into());
         });
-        assert_eq!(on_a_commit, both("Title of b", &format!("b, {lines}")));
+        let told = format!("no branch, {words}, {lines}");
+        assert_eq!(of_none, ["b no branch", "uncommitted", &told]);
+        let of_empty = of(|_, git| {
+            git.title = None;
+            git.has_commits = false;
+            git.is_default = true;
+        });
+        assert_eq!(of_empty, ["b", "", lines]);
+        // Merges alone, or a commit without words.
+        assert_eq!(of(|_, git| git.title = None), ["b", "", lines]);
+        assert_eq!(of(|_, git| git.title = Some(" ".into())), ["b", "", lines]);
+        let of_all = of(|_, git| {
+            git.name = WorkName::Commit("12".into());
+            git.stands_on.base = ReviewBase::Named("refs/heads/panel".into());
+            git.stands_on.short = "panel".into();
+            git.is_merged = true;
+            git.is_this_windows = true;
+            git.lines = None;
+        });
+        let told = "no branch, on panel, Title of b, merged, This window, now";
+        assert_eq!(of_all, ["b no branch on panel", "Title of b", told]);
+        let at_a_remote = of(|_, git| {
+            git.stands_on.base =
+                ReviewBase::Named("refs/remotes/origin/panel".into());
+            git.stands_on.short = "panel".into();
+        });
+        let told = format!("on panel, Title of b, {lines}");
+        assert_eq!(at_a_remote, ["b on panel", "Title of b", &told]);
+        let on_a_commit = of(|_, git| {
+            git.stands_on.base = ReviewBase::Named("0123456789".into());
+            git.stands_on.short = "0123456".into();
+        });
+        assert_eq!(on_a_commit[0], "b");
+        let is_made = of(|row, _| row.makes_worktree = true);
+        let making = "Making a worktree...";
+        assert_eq!(is_made, ["b", making, &format!("{making}, {lines}")]);
     }
 
     fn pull_request() -> PullRequestOfRow {
@@ -1842,12 +2037,13 @@ mod tests {
                 makes_worktree: false,
                 is_others: false,
             });
-            assert_eq!(words.title(), "Pull request 12, Its title");
-            let under = [words.under(), words.on()];
-            let under = under
-                .into_iter()
-                .flatten()
-                .chain(words.after().map(Into::into));
+            assert_eq!(words.label(), "Pull request 12, Its title");
+            let first = words.first();
+            assert_eq!((first.whole().as_str(), first.place), ("Its title", None));
+            let under = words.second();
+            assert_eq!(under.place, Some(words.place));
+            let after = words.after().map(Into::into);
+            let under = std::iter::once(under.whole()).chain(after);
             (under.collect::<Vec<_>>().join(" "), words.told("now"))
         };
         let both = |shown: &str, told: &str| (shown.to_string(), told.to_string());
@@ -1897,6 +2093,26 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_pull_request_says_that_its_worktree_is_made() {
+        let mut row = row(work("b"));
+        let mut pr = pull_request();
+        pr.is_own = false;
+        row.pull_request = Some(pr);
+        let told = |row: &WorkRow| {
+            let words = Words::of(row);
+            (words.whole_second(), words.told("now"))
+        };
+        let lines = "39 added, 18 removed, now";
+        // The branch of another person's is nowhere else.
+        let all = ("by ann b".to_string(), format!("by ann, b, {lines}"));
+        assert_eq!(told(&row), all);
+        row.makes_worktree = true;
+        let making = "Making a worktree...";
+        let all = (making.to_string(), format!("by ann, b, {making}, {lines}"));
+        assert_eq!(told(&row), all);
+    }
+
+    #[test]
     fn the_place_of_a_branch_has_a_sign() {
         let mut row = row(work("b"));
         assert_eq!(Words::of(&row).place, Place::Branch);
@@ -1909,7 +2125,7 @@ mod tests {
         row.pull_request.as_mut().unwrap().branch = Some("mine".to_string());
         let words = Words::of(&row);
         assert_eq!(words.place, Place::Branch);
-        assert_eq!(words.under().as_deref(), Some("mine"));
+        assert_eq!(words.second().text, "mine");
         assert!(!words.told("now").contains("pull request only"));
     }
 
@@ -1950,12 +2166,14 @@ mod tests {
         let mut work = work("review");
         work.stands_on.base = ReviewBase::Named("refs/heads/panel".into());
         work.stands_on.short = "panel".into();
-        let words = Words::of(&row(work));
+        let mut row = row(work);
+        row.pull_request = Some(pull_request());
+        let words = Words::of(&row);
         // Ten points for each letter.
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
             let fits = Fits::of(&words, "2d", 13.0, panel, width);
-            (fits.on, fits.lines)
+            (fits.second.on.is_some(), fits.lines)
         };
         // 65 at the sides, 60, 85 and two counts of 35.
         assert_eq!(fits(280.0), (true, true));
@@ -1973,28 +2191,42 @@ mod tests {
         work.stands_on.short = "a".into();
         work.lines = None;
         let width = |text: &str| text.len() as f64 * 10.0;
-        let fits = |work: &ListedWork, panel| {
-            Fits::of(&Words::of(&row(work.clone())), "2d", 13.0, panel, width)
+        let mut row = row(work);
+        let fits = |row: &WorkRow, panel| {
+            Fits::of(&Words::of(row), "2d", 13.0, panel, width)
         };
-        let of_branch = |panel| {
-            let fits = fits(&work, panel);
-            assert_eq!(fits.first, "Title of feature/login/ui");
-            (fits.branch, fits.on)
+        let both = |line: Line| (line.text, line.on.is_some());
+        let named = |branch: &str, on| (branch.to_string(), on);
+        // 48 at the sides, 25 of the time, 160 and 45.
+        let first = |panel| {
+            let fits = fits(&row, panel);
+            assert_eq!(fits.second.text, "Title of feature/login/ui");
+            both(fits.first)
         };
-        let both = |branch: &str, on| (branch.to_string(), on);
-        // 65 at the sides, 160 and 45.
-        assert_eq!(of_branch(270.0), both("feature/login/ui", true));
-        assert_eq!(of_branch(269.0), both("feature/login/ui", false));
-        assert_eq!(of_branch(224.0), both("login/ui", false));
-        assert_eq!(of_branch(144.0), both("ui", false));
+        assert_eq!(first(278.0), named("feature/login/ui", true));
+        assert_eq!(first(277.0), named("feature/login/ui", false));
+        assert_eq!(first(233.0), named("feature/login/ui", false));
+        assert_eq!(first(232.0), named("login/ui", false));
+        assert_eq!(first(127.0), named("ui", false), "without the time");
+        // 95 for "no branch".
+        let mut without = row.clone();
+        without.git.as_mut().unwrap().name = WorkName::Commit("12".into());
+        let first = |panel| both(fits(&without, panel).first);
+        assert_eq!(first(373.0), named("feature/login/ui", true));
+        assert_eq!(first(372.0), named("feature/login/ui", false));
+        assert_eq!(first(327.0), named("login/ui", false));
 
-        // Without a title the name is on the first line, with 31 at the sides and 25 of the time.
-        let mut untitled = work.clone();
-        untitled.title = None;
-        let first = |panel| fits(&untitled, panel).first;
-        assert_eq!(first(229.0), "feature/login/ui");
-        assert_eq!(first(191.0), "feature/login/ui");
-        assert_eq!(first(190.0), "login/ui");
+        // 65 at the sides.
+        row.pull_request = Some(pull_request());
+        let second = |panel| {
+            let fits = fits(&row, panel);
+            assert_eq!(both(fits.first), named("Its title", false));
+            both(fits.second)
+        };
+        assert_eq!(second(270.0), named("feature/login/ui", true));
+        assert_eq!(second(269.0), named("feature/login/ui", false));
+        assert_eq!(second(224.0), named("login/ui", false));
+        assert_eq!(second(144.0), named("ui", false));
     }
 
     #[test]
