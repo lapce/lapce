@@ -1603,7 +1603,7 @@ mod tests {
         let own = test.setup.repo.root.join(".git/worktrees/in");
         let mut commit = |name: &str| {
             let repo = &mut test.setup.repo;
-            repo.git_in(&folder, "checkout -q --detach");
+            repo.git_in(&folder, "checkout -q --detach in");
             repo.git_in(&folder, &format!("commit -q --allow-empty -m {name}"));
             repo.git_in(&folder, "rev-parse HEAD")
         };
@@ -1711,6 +1711,10 @@ mod tests {
     fn a_folder_of_lapce_is_nothing_new_to_git() {
         let mut test = two();
         test.git("worktree move ../in ./its");
+        // By a rule that holds for the top of a worktree alone.
+        let root = test.setup.repo.root.clone();
+        fs::write(root.join(".git/info/exclude"), "/secret\n").unwrap();
+        fs::write(root.join("its/secret"), "KEY=1\n").unwrap();
         let line = test.delete(&["in"]);
         assert_eq!(hows(&line), [&How::Gone]);
         let beside = format!(".lapce-{}", line.number);

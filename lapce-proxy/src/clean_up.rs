@@ -26,6 +26,9 @@ use crate::{
     new_worktree::{Known, real},
 };
 
+#[cfg(feature = "test-support")]
+pub use self::by_app::set_trash;
+
 mod by_app;
 mod cleaner;
 mod folder;

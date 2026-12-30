@@ -21,6 +21,16 @@ use super::{
 };
 use crate::github::Bases;
 
+#[cfg(feature = "test-support")]
+static TRASH: std::sync::OnceLock<fn(&Path) -> Result<()>> =
+    std::sync::OnceLock::new();
+
+/// Has `trash` take the place of the machine's own, for as long as this process lives.
+#[cfg(feature = "test-support")]
+pub fn set_trash(trash: fn(&Path) -> Result<()>) {
+    let _ = TRASH.set(trash);
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct CleansUp {
     /// What only the app knows, as it told last.
@@ -46,6 +56,10 @@ impl Outside for ThisMachine<'_> {
     }
 
     fn trash(&self, folder: &Path) -> Result<()> {
+        #[cfg(feature = "test-support")]
+        if let Some(trash) = TRASH.get() {
+            return trash(folder);
+        }
         Ok(trash::delete(folder)?)
     }
 
