@@ -284,12 +284,14 @@ mod tests {
     #[test]
     fn what_changes_before_the_folder_of_a_file_gets_a_stream_is_reported() {
         let mut set = Set::new(usize::MAX);
-        // So that it is never looked at again.
+        // So that it is looked at as that begins and never again.
         set.watcher.inner.look_every = Duration::from_secs(3600);
         let folder = set.folder.clone();
         let file = folder.join("inside.txt");
         std::fs::write(&file, "before").unwrap();
         set.watch(&file, false);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(set.reported.is_empty());
         std::fs::write(&file, "after").unwrap();
         // The new stream would still hear of what is only some milliseconds old.
         std::thread::sleep(Duration::from_secs(1));
