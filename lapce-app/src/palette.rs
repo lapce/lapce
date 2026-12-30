@@ -1041,7 +1041,9 @@ impl PaletteData {
         let workspaces = db.recent_workspaces().unwrap_or_default();
         let mut hosts = HashSet::new();
         for workspace in workspaces.iter() {
-            if let LapceWorkspaceType::RemoteSSH(host) = &workspace.kind {
+            if let LapceWorkspaceType::RemoteSSH(host) = &workspace.kind
+                && host.validate().is_ok()
+            {
                 hosts.insert(host.clone());
             }
         }
@@ -1533,6 +1535,18 @@ impl PaletteData {
                     self.common.lapce_command.send(cmd.clone());
                 }
                 PaletteItemContent::Workspace { workspace } => {
+                    if let LapceWorkspaceType::RemoteSSH(host) = &workspace.kind
+                        && let Err(err) = host.validate()
+                    {
+                        self.common.internal_command.send(
+                            InternalCommand::ShowAlert {
+                                title: "Invalid SSH host".to_string(),
+                                msg: err.to_string(),
+                                buttons: Vec::new(),
+                            },
+                        );
+                        return;
+                    }
                     self.common.window_common.window_command.send(
                         WindowCommand::SetWorkspace {
                             workspace: workspace.clone(),
@@ -1547,6 +1561,16 @@ impl PaletteData {
                     );
                 }
                 PaletteItemContent::SshHost { host } => {
+                    if let Err(err) = host.validate() {
+                        self.common.internal_command.send(
+                            InternalCommand::ShowAlert {
+                                title: "Invalid SSH host".to_string(),
+                                msg: err.to_string(),
+                                buttons: Vec::new(),
+                            },
+                        );
+                        return;
+                    }
                     self.common.window_common.window_command.send(
                         WindowCommand::SetWorkspace {
                             workspace: LapceWorkspace {
@@ -1688,16 +1712,28 @@ impl PaletteData {
             }
         } else if self.kind.get_untracked() == PaletteKind::SshHost {
             let input = self.input.with_untracked(|input| input.input.clone());
-            let ssh = SshHost::from_string(&input);
-            self.common.window_common.window_command.send(
-                WindowCommand::SetWorkspace {
-                    workspace: LapceWorkspace {
-                        kind: LapceWorkspaceType::RemoteSSH(ssh),
-                        path: None,
-                        last_open: 0,
-                    },
-                },
-            );
+            match SshHost::parse(&input) {
+                Ok(ssh) => {
+                    self.common.window_common.window_command.send(
+                        WindowCommand::SetWorkspace {
+                            workspace: LapceWorkspace {
+                                kind: LapceWorkspaceType::RemoteSSH(ssh),
+                                path: None,
+                                last_open: 0,
+                            },
+                        },
+                    );
+                }
+                Err(err) => {
+                    self.common
+                        .internal_command
+                        .send(InternalCommand::ShowAlert {
+                            title: "Invalid SSH host".to_string(),
+                            msg: err.to_string(),
+                            buttons: Vec::new(),
+                        });
+                }
+            }
         }
     }
 

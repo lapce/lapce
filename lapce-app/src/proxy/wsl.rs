@@ -25,9 +25,9 @@ impl Remote for WslRemote {
         Ok(())
     }
 
-    fn command_builder(&self) -> Command {
+    fn command_builder(&self) -> Result<Command> {
         let mut cmd = new_command("wsl");
         cmd.arg("-d").arg(&self.wsl.host).arg("--");
-        cmd
+        Ok(cmd)
     }
 }

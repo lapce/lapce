@@ -606,7 +606,7 @@ pub fn a_worktree_of_another_machine_opens_there() {
     let mut lapce = start(work_of_each_kind());
     lapce.settle();
     lapce.with_app(|app| {
-        let host = SshHost::from_string("no.machine.invalid");
+        let host = SshHost::parse("no.machine.invalid").unwrap();
         let there = LapceWorkspace {
             kind: LapceWorkspaceType::RemoteSSH(host),
             path: Some("/remote/main".into()),

@@ -173,8 +173,9 @@ pub fn a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached() 
     let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
-    let kind =
-        LapceWorkspaceType::RemoteSSH(SshHost::from_string("me@no.machine.invalid"));
+    let kind = LapceWorkspaceType::RemoteSSH(
+        SshHost::parse("me@no.machine.invalid").unwrap(),
+    );
     open(
         &lapce,
         LapceWorkspace {
