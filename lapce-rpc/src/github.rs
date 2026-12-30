@@ -71,9 +71,12 @@ pub struct PullRequest {
     pub base_commit: String,
     /// Whether the head is in another repository than the base.
     pub is_from_another: bool,
-    pub lines: ChangedLines,
+    /// None for one that is not open and is known by its branch alone, as GitHub takes long to count
+    /// them.
+    pub lines: Option<ChangedLines>,
     /// In seconds since 1970.
     pub updated: i64,
+    /// None of them once it is not open.
     pub checks: Checks,
     /// Whether one is asked to review it now.
     pub asks_review: bool,

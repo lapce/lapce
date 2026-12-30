@@ -13,14 +13,18 @@ use super::{
     remotes::number_of,
 };
 
+/// What GitHub tells at once. What it has to work out is in the other one, for those that are open.
 const FIELDS: &str = "fragment Fields on PullRequest { \
     number url title state isDraft author { login } \
     headRefName headRefOid headRepository { nameWithOwner } \
     headRepositoryOwner { login } baseRefName baseRefOid isCrossRepository \
-    additions deletions updatedAt \
+    updatedAt } ";
+
+const WORKED_OUT: &str = "fragment WorkedOut on PullRequest { \
+    additions deletions \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 1) { \
     checkRunCountsByState { state count } \
-    statusContextCountsByState { state count } } } } } } }";
+    statusContextCountsByState { state count } } } } } } } ";
 
 /// The first question about a repository. Its lists are of what is open.
 pub(super) fn about(of: &GithubRepository) -> Value {
@@ -31,10 +35,10 @@ pub(super) fn about(of: &GithubRepository) -> Value {
         repository(owner: $owner, name: $name) {{ \
         defaultBranchRef {{ name }} parent {{ name owner {{ login }} }} \
         open: pullRequests(states: OPEN) {{ totalCount }} }} \
-        own: search(query: $own, type: ISSUE, first: 50) {{ nodes {{ ...Fields }} }} \
-        asked: search(query: $asked, type: ISSUE, first: 50) {{ nodes {{ ...Fields }} }} \
-        seen: search(query: $seen, type: ISSUE, first: 50) {{ nodes {{ ...Fields }} }} \
-        }} {FIELDS}"
+        own: search(query: $own, type: ISSUE, first: 50) {{ nodes {{ ...Fields ...WorkedOut }} }} \
+        asked: search(query: $asked, type: ISSUE, first: 50) {{ nodes {{ ...Fields ...WorkedOut }} }} \
+        seen: search(query: $seen, type: ISSUE, first: 50) {{ nodes {{ ...Fields ...WorkedOut }} }} \
+        }} {FIELDS} {WORKED_OUT}"
     );
     let search = |by: &str| {
         let GithubRepository { owner, name, .. } = of;
@@ -52,8 +56,16 @@ pub(super) fn about(of: &GithubRepository) -> Value {
     })
 }
 
-/// The question for the pull requests of branches.
-pub(super) fn of_heads(of: &GithubRepository, heads: &[String]) -> Value {
+/// The question for the pull requests of branches, or for what is to be worked out of some.
+pub(super) fn of_heads(
+    of: &GithubRepository,
+    heads: &[String],
+    is_worked_out: bool,
+) -> Value {
+    let (fields_of_one, fragments) = match is_worked_out {
+        true => ("...Fields ...WorkedOut", format!("{FIELDS} {WORKED_OUT}")),
+        false => ("...Fields", FIELDS.to_string()),
+    };
     let mut variables = Map::new();
     variables.insert("owner".to_string(), json!(of.owner));
     variables.insert("name".to_string(), json!(of.name));
@@ -63,8 +75,9 @@ pub(super) fn of_heads(of: &GithubRepository, heads: &[String]) -> Value {
         let value = match number_of(head) {
             Some(number) => {
                 types += &format!(", $h{n}: Int!");
-                fields +=
-                    &format!("h{n}: pullRequest(number: $h{n}) {{ ...Fields }} ");
+                fields += &format!(
+                    "h{n}: pullRequest(number: $h{n}) {{ {fields_of_one} }} "
+                );
                 json!(number)
             }
             None => {
@@ -72,7 +85,7 @@ pub(super) fn of_heads(of: &GithubRepository, heads: &[String]) -> Value {
                 fields += &format!(
                     "h{n}: pullRequests(headRefName: $h{n}, first: 5, \
                     orderBy: {{field: UPDATED_AT, direction: DESC}}) \
-                    {{ nodes {{ ...Fields }} }} "
+                    {{ nodes {{ {fields_of_one} }} }} "
                 );
                 json!(head.strip_prefix("refs/heads/").unwrap_or(head))
             }
@@ -81,7 +94,7 @@ pub(super) fn of_heads(of: &GithubRepository, heads: &[String]) -> Value {
     }
     let query = format!(
         "query($owner: String!, $name: String!{types}) {{ \
-        repository(owner: $owner, name: $name) {{ {fields}}} }} {FIELDS}"
+        repository(owner: $owner, name: $name) {{ {fields}}} }} {fragments}"
     );
     json!({ "query": query, "variables": variables })
 }
@@ -258,8 +271,8 @@ fn pull_request(host: &str, node: Value) -> Option<PullRequest> {
         base_ref_name: String,
         base_ref_oid: String,
         is_cross_repository: bool,
-        additions: usize,
-        deletions: usize,
+        additions: Option<usize>,
+        deletions: Option<usize>,
         updated_at: String,
         commits: Option<Nodes>,
     }
@@ -291,14 +304,17 @@ fn pull_request(host: &str, node: Value) -> Option<PullRequest> {
         base: node.base_ref_name,
         base_commit: node.base_ref_oid,
         is_from_another: node.is_cross_repository,
-        lines: ChangedLines {
-            added: node.additions,
-            removed: node.deletions,
-        },
+        lines: node
+            .additions
+            .zip(node.deletions)
+            .map(|(added, removed)| ChangedLines { added, removed }),
         updated: DateTime::parse_from_rfc3339(&node.updated_at)
             .ok()?
             .timestamp(),
-        checks: commits.last().map(checks_of).unwrap_or_default(),
+        checks: match node.state.as_str() {
+            "OPEN" => commits.last().map(checks_of).unwrap_or_default(),
+            _ => Checks::default(),
+        },
         asks_review: false,
         is_reviewed: false,
     })

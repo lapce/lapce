@@ -1,7 +1,7 @@
 //! What GitHub has told last, on this machine's disk, where all windows of a repository meet.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -156,19 +156,41 @@ impl Kept {
             }
         }
         let wanted = known.wanted(of, branches, self.young);
+        let mut asked = Vec::new();
+        let mut ask = |heads: &[String], is_worked_out: bool| {
+            let answer = gh.ask(&of.host, &of_heads(of, heads, is_worked_out));
+            let answer = answer.map_err(|err| error = Some(err)).ok()?;
+            let (answers, err) = answer_of_heads(&of.host, heads, answer);
+            error = error.take().or(err);
+            Some(answers)
+        };
+        let mut is_reached = true;
         for some in wanted.chunks(IN_ONE) {
             let heads: Vec<_> = some.iter().map(|(head, _)| head.clone()).collect();
-            let answer = match gh.ask(&of.host, &of_heads(of, &heads)) {
-                Ok(answer) => answer,
-                Err(err) => {
-                    error = Some(err);
-                    break;
-                }
+            let Some(answers) = ask(&heads, false) else {
+                is_reached = false;
+                break;
             };
-            let (answers, err) = answer_of_heads(&of.host, &heads, answer);
-            error = error.or(err);
+            asked.extend(
+                answers
+                    .iter()
+                    .flat_map(|(_, list)| list)
+                    .map(|of| of.number),
+            );
             let commits: HashMap<_, _> = some.iter().cloned().collect();
             known.take_heads(answers, &commits);
+        }
+        let to_work_out = match is_reached {
+            true => known.to_work_out(&asked),
+            false => Vec::new(),
+        };
+        for some in to_work_out.chunks(IN_ONE) {
+            let Some(answers) = ask(some, true) else {
+                break;
+            };
+            for of in answers.into_iter().flat_map(|(_, list)| list) {
+                known.put(of);
+            }
         }
         known.forget(branches);
         let told = known.told(found, branches, &login, error);
@@ -253,10 +275,16 @@ impl Known {
             .find(|of| of.number == new.number)
         {
             Some(old) => {
-                let (asks_review, is_reviewed) = (old.asks_review, old.is_reviewed);
+                let is_open = new.state == PullRequestState::Open;
                 *old = PullRequest {
-                    asks_review,
-                    is_reviewed,
+                    asks_review: old.asks_review,
+                    is_reviewed: old.is_reviewed,
+                    // What was worked out stays till it is again.
+                    checks: match new.lines.is_none() && is_open {
+                        true => old.checks,
+                        false => new.checks,
+                    },
+                    lines: new.lines.or(old.lines),
                     ..new
                 };
             }
@@ -318,6 +346,20 @@ impl Known {
             .filter(|(head, _)| had.insert(*head))
             .map(|(head, branch)| (head.clone(), branch.commit.clone()))
             .take(AT_MOST)
+            .collect()
+    }
+
+    /// Those of `numbers` that are open and in none of the lists, which come with all of it.
+    fn to_work_out(&self, numbers: &[u64]) -> Vec<String> {
+        let numbers: BTreeSet<_> = numbers.iter().collect();
+        let is_open = |number: &u64| {
+            let of = self.pull_request(*number);
+            of.is_some_and(|of| of.state == PullRequestState::Open)
+        };
+        let open = numbers
+            .into_iter()
+            .filter(|number| is_open(number) && !self.listed.contains(number));
+        open.map(|number| format!("refs/pull/{number}/head"))
             .collect()
     }
 

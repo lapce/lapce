@@ -23,36 +23,7 @@
       "baseRefName": "master",
       "baseRefOid": "e786cc15e7d5bc9d80a6c03907baa760d10a1800",
       "isCrossRepository": false,
-      "additions": 1760,
-      "deletions": 45,
-      "updatedAt": "2026-12-29T23:10:05Z",
-      "commits": {
-       "nodes": [
-        {
-         "commit": {
-          "statusCheckRollup": {
-           "contexts": {
-            "checkRunCountsByState": [
-             {
-              "state": "CANCELLED",
-              "count": 4
-             },
-             {
-              "state": "SKIPPED",
-              "count": 1
-             },
-             {
-              "state": "SUCCESS",
-              "count": 7
-             }
-            ],
-            "statusContextCountsByState": []
-           }
-          }
-         }
-        }
-       ]
-      }
+      "updatedAt": "2026-12-29T23:10:05Z"
      }
     ]
    },
@@ -76,18 +47,7 @@
       "baseRefName": "master",
       "baseRefOid": "59ce6df700ce4efbe4498a719fe52195e083d2ee",
       "isCrossRepository": true,
-      "additions": 1,
-      "deletions": 1,
-      "updatedAt": "2026-02-08T15:21:08Z",
-      "commits": {
-       "nodes": [
-        {
-         "commit": {
-          "statusCheckRollup": null
-         }
-        }
-       ]
-      }
+      "updatedAt": "2026-02-08T15:21:08Z"
      },
      {
       "number": 3853,
@@ -109,18 +69,7 @@
       "baseRefName": "master",
       "baseRefOid": "a886d68d0b85283154acab5fe8f7bac38b927da2",
       "isCrossRepository": true,
-      "additions": 1,
-      "deletions": 1,
-      "updatedAt": "2026-01-03T03:18:49Z",
-      "commits": {
-       "nodes": [
-        {
-         "commit": {
-          "statusCheckRollup": null
-         }
-        }
-       ]
-      }
+      "updatedAt": "2026-01-03T03:18:49Z"
      },
      {
       "number": 3495,
@@ -140,18 +89,7 @@
       "baseRefName": "master",
       "baseRefOid": "b8772caefc82ecad54aab7c5895108634572b752",
       "isCrossRepository": true,
-      "additions": 4,
-      "deletions": 2,
-      "updatedAt": "2024-09-13T10:07:26Z",
-      "commits": {
-       "nodes": [
-        {
-         "commit": {
-          "statusCheckRollup": null
-         }
-        }
-       ]
-      }
+      "updatedAt": "2024-09-13T10:07:26Z"
      },
      {
       "number": 2596,
@@ -171,18 +109,7 @@
       "baseRefName": "master",
       "baseRefOid": "a67d1920acfbf835a71e12e0a58c366c38da2ff6",
       "isCrossRepository": true,
-      "additions": 1,
-      "deletions": 1,
-      "updatedAt": "2024-03-20T18:56:04Z",
-      "commits": {
-       "nodes": [
-        {
-         "commit": {
-          "statusCheckRollup": null
-         }
-        }
-       ]
-      }
+      "updatedAt": "2024-03-20T18:56:04Z"
      },
      {
       "number": 2253,
@@ -202,18 +129,7 @@
       "baseRefName": "master",
       "baseRefOid": "ce1becfae42431ae95adbb2b4e30a3e34be9dfaa",
       "isCrossRepository": true,
-      "additions": 1,
-      "deletions": 1,
-      "updatedAt": "2023-06-24T11:28:06Z",
-      "commits": {
-       "nodes": [
-        {
-         "commit": {
-          "statusCheckRollup": null
-         }
-        }
-       ]
-      }
+      "updatedAt": "2023-06-24T11:28:06Z"
      }
     ]
    },
@@ -237,32 +153,7 @@
     "baseRefName": "master",
     "baseRefOid": "ea6e454d41e5719708602e735176e243d59ec12b",
     "isCrossRepository": false,
-    "additions": 638,
-    "deletions": 123,
-    "updatedAt": "2026-12-27T15:04:45Z",
-    "commits": {
-     "nodes": [
-      {
-       "commit": {
-        "statusCheckRollup": {
-         "contexts": {
-          "checkRunCountsByState": [
-           {
-            "state": "SKIPPED",
-            "count": 1
-           },
-           {
-            "state": "SUCCESS",
-            "count": 11
-           }
-          ],
-          "statusContextCountsByState": []
-         }
-        }
-       }
-      }
-     ]
-    }
+    "updatedAt": "2026-12-27T15:04:45Z"
    },
    "h3": null
   }

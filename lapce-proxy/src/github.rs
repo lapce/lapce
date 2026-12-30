@@ -370,6 +370,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         assert_eq!(of.head_repository, None);
         assert!(of.is_from_another);
         assert_eq!(of.updated, 1_770_564_068);
+        assert_eq!(of.lines, None);
 
         let questions = setup.questions();
         assert_eq!(questions.len(), 2);
@@ -546,20 +547,40 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let mut own = nodes("/data/own/nodes");
         own[0]["number"] = json!(7);
         let seen = nodes("/data/seen/nodes");
-        for n in [1, 3] {
+        for n in [1, 4] {
             setup.answers(n, &first);
         }
         let all = [&own, &seen].map(|of| of.as_array().unwrap().clone());
         let heads = json!({"h0": {"nodes": all.concat()}});
-        let heads = json!({"data": {"repository": heads}});
+        let mut heads = json!({"data": {"repository": heads}});
+        let nodes = heads.pointer_mut("/data/repository/h0/nodes").unwrap();
+        for node in nodes.as_array_mut().unwrap() {
+            for name in ["additions", "deletions", "commits"] {
+                node.as_object_mut().unwrap().remove(name);
+            }
+        }
         setup.answers(2, &heads.to_string());
+        own[0]["additions"] = json!(77);
+        let worked_out = json!({"data": {"repository": {"h0": own[0]}}});
+        setup.answers(3, &worked_out.to_string());
         let told = setup.ask_one();
+        let of = |number: u64| {
+            let mut all = told.pull_requests.iter();
+            all.find(|of| of.number == number).unwrap()
+        };
+        assert_eq!(of(7).lines.unwrap().added, 77);
+        assert_eq!(of(7).checks, of(4304).checks);
+        assert_ne!(of(7).checks, Default::default());
+        assert!(told.pull_requests.iter().all(|of| of.lines.is_some()));
         assert_eq!(numbers(&told), [7, 1455, 3573, 3615, 4304]);
         let reviewed = told.pull_requests.iter().filter(|of| of.is_reviewed);
         assert_eq!(reviewed.count(), 2);
         let questions = setup.questions();
         assert_eq!(questions[1]["variables"]["h0"], "work");
         assert_eq!(questions[1]["variables"]["h1"], Value::Null, "no trunk");
+        assert_eq!(questions.len(), 3);
+        assert_eq!(questions[2]["variables"]["h0"], 7, "it is in no list");
+        assert_eq!(questions[2]["variables"]["h1"], Value::Null);
         setup.repo.git("branch -D work");
         for told in setup.ask_with(&setup.gh()) {
             assert_eq!(numbers(&told[0]), [1455, 3573, 3615, 4304]);
