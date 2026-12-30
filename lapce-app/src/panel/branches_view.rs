@@ -1363,8 +1363,7 @@ mod tests {
     };
 
     use super::{
-        CheckState, Fits, Item, Order, Place, PrWords, Words, ago, at,
-        in_place_of_list,
+        Fits, Item, Order, Place, PrWords, Words, ago, at, in_place_of_list,
     };
     use crate::{
         all_work::{PullRequestOfRow, RowId, WorkRow},
