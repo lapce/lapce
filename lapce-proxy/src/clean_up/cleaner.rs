@@ -1078,10 +1078,6 @@ mod tests {
     }
 
     impl Test {
-        fn new() -> Self {
-            Self::of(Setup::new())
-        }
-
         fn of(setup: Setup) -> Self {
             let rig = Rig {
                 root: setup.repo.root.clone(),
@@ -1606,6 +1602,39 @@ mod tests {
         assert!(matches!(hows(&line)[..], [How::Stays(_)]), "{line:?}");
         let file = test.setup.beside("in/Config.toml");
         assert_eq!(fs::read_to_string(file).unwrap(), "mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_deleted_is_told_and_comes_back() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: it has no conditions.
+        if unsafe { libc::getuid() } == 0 {
+            // Root can delete all.
+            return;
+        }
+        let mut test = two();
+        let files = test.files();
+        let mode = |folder: &Path, mode: u32| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(folder, mode).unwrap();
+        };
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::Removes, move |rig| {
+            mode(&rig.moved().unwrap().join("1/target/debug"), 0o500);
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(hows(&line), [&How::Gone]);
+        let left = line.pieces[0].left_over.clone().unwrap();
+        assert!(left.join("target/debug/x").exists());
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        let undone = test.undo(&line);
+        assert_eq!(hows(&undone), [&How::CameBack]);
+        assert_eq!(undone.pieces[0].left_over.as_ref(), Some(&left));
+        mode(&left.join("target/debug"), 0o700);
+        fs::remove_dir_all(test.rig.moved().unwrap()).unwrap();
+        assert_eq!(test.files(), files);
     }
 
     #[test]
