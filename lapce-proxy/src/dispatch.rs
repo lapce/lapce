@@ -1190,16 +1190,20 @@ impl ProxyHandler for Dispatcher {
                 self.respond_rpc(id, result);
             }
             TrashPath { path } => {
-                let result = trash::delete(path)
-                    .map(|_| {
-                        self.report_git_changes();
-                        ProxyResponse::Success {}
-                    })
-                    .map_err(|e| RpcError {
-                        code: 0,
-                        message: e.to_string(),
-                    });
-                self.respond_rpc(id, result);
+                let proxy_rpc = self.proxy_rpc.clone();
+                let report_git_changes = self.git_change_reporter();
+                thread::spawn(move || {
+                    let result = trash::delete(path)
+                        .map(|_| {
+                            report_git_changes();
+                            ProxyResponse::Success {}
+                        })
+                        .map_err(|e| RpcError {
+                            code: 0,
+                            message: e.to_string(),
+                        });
+                    proxy_rpc.handle_response(id, result);
+                });
             }
             DuplicatePath {
                 existing_path,
@@ -1516,19 +1520,23 @@ impl Dispatcher {
 
     /// Tells the app of git's state, which no watch does for what is outside the workspace.
     fn report_git_changes(&self) {
-        let Some(workspace) = self.workspace.clone() else {
-            return;
-        };
+        thread::spawn(self.git_change_reporter());
+    }
+
+    fn git_change_reporter(&self) -> impl FnOnce() + Send + use<> {
+        let workspace = self.workspace.clone();
         let core_rpc = self.core_rpc.clone();
         let last_diff = self.last_diff.clone();
         let reviews = self.reviews.clone();
         let (all_work, github) = (self.all_work.clone(), self.github.clone());
-        thread::spawn(move || {
-            report_git_changes(&workspace, &core_rpc, &last_diff);
-            all_work.has_news();
-            github.has_news();
-            reviews.look(&workspace, &core_rpc);
-        });
+        move || {
+            if let Some(workspace) = workspace {
+                report_git_changes(&workspace, &core_rpc, &last_diff);
+                all_work.has_news();
+                github.has_news();
+                reviews.look(&workspace, &core_rpc);
+            }
+        }
     }
 
     fn look_at_the_review(&self) {
