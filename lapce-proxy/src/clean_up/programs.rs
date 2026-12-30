@@ -235,7 +235,8 @@ mod tests {
         let set =
             "# UID_MIN 1\nUID_MIN\t\t 500 # as before\nSYS_UID_MAX 499\nUID_MAX x\n";
         assert_eq!(persons_by(set), 500..=60_000);
-        assert_eq!(persons_by("UID_MAX 70000\nUID_MIN 2"), 2..=70_000);
+        let twice = "UID_MAX 70000\nUID_MIN 2\nUID_MIN 3";
+        assert_eq!(persons_by(twice), 3..=70_000);
     }
 
     #[test]
@@ -251,7 +252,15 @@ mod tests {
             .stdout(Stdio::null())
             .start()
             .unwrap();
-        let programs = all();
+        // It can have the name of this one for a moment more.
+        let mut programs = all();
+        for _ in 0..500 {
+            if programs.running_in(&inner) == Some("cat") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            programs = all();
+        }
         for of in [&root, &root.join("a"), &inner] {
             assert_eq!(programs.running_in(of), Some("cat"), "{}", of.display());
         }

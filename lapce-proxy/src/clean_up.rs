@@ -862,6 +862,7 @@ mod tests {
     #[test]
     fn a_submodule_or_a_worktree_in_it_stays() {
         let mut setup = Setup::new();
+        let had_one = setup.merged("had-one");
         let folder = setup.merged("outer");
         fs::create_dir(folder.join("target")).unwrap();
         tag(&folder.join("target"));
@@ -882,8 +883,7 @@ mod tests {
         assert_eq!(setup.told("outer", None), never("has a submodule"));
 
         // One that is no more, whose commits git would delete with its own files of the worktree.
-        let folder = setup.merged("had-one");
-        let own = Repository::open(&folder).unwrap().path().join("modules");
+        let own = Repository::open(&had_one).unwrap().path().join("modules");
         fs::create_dir(own).unwrap();
         assert_eq!(setup.told("had-one", None), never("has a submodule"));
     }
@@ -968,6 +968,13 @@ mod tests {
         };
         set("target/CACHEDIR.TAG", written + hours(20));
         assert_eq!(setup.told("in", None), ticked());
+        // As a file in it was deleted, which is told as not committed if git knew it.
+        #[cfg(unix)]
+        {
+            let own = fs::File::open(&folder).unwrap();
+            own.set_modified(written + hours(20)).unwrap();
+            assert_eq!(setup.told("in", None), ticked());
+        }
         set("config.toml", written + hours(20));
         assert_eq!(setup.told("in", None), new);
         set("config.toml", written + hours(99));
