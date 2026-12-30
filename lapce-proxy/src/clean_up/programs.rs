@@ -21,7 +21,7 @@ fn folder_of(_: &Metadata) -> Option<Folder> {
     None
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Programs {
     /// Of each its working folder and those above, with its name.
     running: Vec<(Vec<Folder>, String)>,

@@ -35,6 +35,7 @@ mod walk;
 const TOGETHER: usize = 4;
 
 /// What does not belong to one worktree.
+#[cfg_attr(test, derive(Clone))]
 struct Machine {
     programs: Programs,
     disks: Vec<PathBuf>,
@@ -348,20 +349,20 @@ mod tests {
 
     use PullRequestState::{Closed, Merged, Open};
 
-    fn id(branch: &str) -> WorkId {
+    pub(super) fn id(branch: &str) -> WorkId {
         WorkId::Branch(format!("refs/heads/{branch}"))
     }
 
-    struct Setup {
-        repo: Repo,
-        of: WhatCanGo,
-        machine: Machine,
+    pub(super) struct Setup {
+        pub(super) repo: Repo,
+        pub(super) of: WhatCanGo,
+        pub(super) machine: Machine,
         /// Two days after all that a test writes.
-        now: SystemTime,
+        pub(super) now: SystemTime,
     }
 
     impl Setup {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let mut repo = Repo::new();
             repo.write(".gitignore", "target\n.env\nkept\nnode_modules\n");
             repo.write("config.toml", "cfg\n");
@@ -384,12 +385,12 @@ mod tests {
             }
         }
 
-        fn beside(&self, name: &str) -> PathBuf {
+        pub(super) fn beside(&self, name: &str) -> PathBuf {
             self.repo.root.with_file_name(name)
         }
 
         /// A branch with a commit, in a worktree of its own.
-        fn branch(&mut self, name: &str) -> PathBuf {
+        pub(super) fn branch(&mut self, name: &str) -> PathBuf {
             let folder = self.beside(name);
             self.repo
                 .git(&format!("worktree add -q -b {name} ../{name} main"));
@@ -397,30 +398,30 @@ mod tests {
             folder
         }
 
-        fn commit_in(&mut self, folder: &PathBuf, name: &str) {
+        pub(super) fn commit_in(&mut self, folder: &PathBuf, name: &str) {
             fs::write(folder.join(format!("{name}.txt")), "text\n").unwrap();
             self.repo.git_in(folder, "add -A");
             self.repo.git_in(folder, &format!("commit -q -m {name}"));
         }
 
         /// As [`Self::branch`], and main has it by a merge.
-        fn merged(&mut self, name: &str) -> PathBuf {
+        pub(super) fn merged(&mut self, name: &str) -> PathBuf {
             let folder = self.branch(name);
             self.merge(name);
             folder
         }
 
-        fn merge(&mut self, name: &str) {
+        pub(super) fn merge(&mut self, name: &str) {
             self.repo.git(&format!("merge -q --no-ff --no-edit {name}"));
         }
 
-        fn tip(&mut self, name: &str) -> String {
+        pub(super) fn tip(&mut self, name: &str) -> String {
             self.repo.git(&format!("rev-parse {name}"))
         }
 
         /// The answer for `branch` by itself. Nothing is written for it.
         #[track_caller]
-        fn ask(
+        pub(super) fn ask(
             &mut self,
             branch: &str,
             pull_request: Option<(PullRequestState, &str)>,
@@ -444,7 +445,7 @@ mod tests {
 
         /// The reasons in words, and whether it is ticked, once its folder was walked through.
         #[track_caller]
-        fn told(
+        pub(super) fn told(
             &mut self,
             branch: &str,
             pull_request: Option<(PullRequestState, &str)>,
@@ -999,7 +1000,7 @@ mod tests {
         assert_eq!(setup.told("had-one", None), never("has a submodule"));
     }
 
-    fn tag(folder: &Path) {
+    pub(super) fn tag(folder: &Path) {
         let text = "Signature: 8a477f597d28d172789f06886806bc55\n# made by x\n";
         fs::write(folder.join("CACHEDIR.TAG"), text).unwrap();
     }

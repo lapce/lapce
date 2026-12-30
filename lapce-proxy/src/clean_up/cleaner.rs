@@ -76,7 +76,16 @@ pub(super) struct Cleaner<'a> {
     notes: Notes,
     at_github: Bases,
     outside: &'a dyn Outside,
-    _lock: File,
+    lock: File,
+}
+
+/// Not by closing it alone: a program that is started just now has it too, for a moment.
+impl Drop for Cleaner<'_> {
+    fn drop(&mut self) {
+        if let Err(err) = self.lock.unlock() {
+            tracing::error!("{err:?}");
+        }
+    }
 }
 
 /// A git that writes. It goes on if Lapce ends, so that it is not killed halfway with it.
@@ -139,7 +148,7 @@ impl<'a> Cleaner<'a> {
             notes,
             at_github,
             outside,
-            _lock: lock,
+            lock,
         }))
     }
 
@@ -898,4 +907,614 @@ pub(crate) fn is_being_cleaned_up(data: &Path, folder: &Path) -> bool {
             noted.step != Step::Ended && noted.tree.as_ref().is_some_and(is_in)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::RefCell,
+        collections::{BTreeMap, HashSet},
+        fs,
+        panic::{AssertUnwindSafe, catch_unwind, panic_any},
+        path::{Path, PathBuf},
+        rc::Rc,
+        time::{Duration, SystemTime},
+    };
+
+    use anyhow::{Result, bail};
+    use lapce_rpc::clean_up::{AppHas, CleanedUp, DoneWork, How, ToGo, Why};
+
+    use super::{At, Cleaner, Outside, is_being_cleaned_up};
+    use crate::{
+        clean_up::{
+            Machine, look,
+            tests::{Setup, id, tag},
+            walk::walk,
+        },
+        github::Bases,
+        piece_of_work::tests::contents,
+    };
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    const EACH: [At; 13] = [
+        At::Noted,
+        At::Kept,
+        At::Looked,
+        At::Moves,
+        At::HasMoved,
+        At::LookedAgain,
+        At::TookOut,
+        At::Removes,
+        At::HasRemoved,
+        At::Unnames,
+        At::HasUnnamed,
+        At::MakesAgain,
+        At::HasAdded,
+    ];
+
+    struct Killed;
+
+    type Does = Box<dyn Fn(&Rig)>;
+
+    /// The machine, with what a test does to it at one step.
+    struct Rig {
+        root: PathBuf,
+        app: RefCell<AppHas>,
+        machine: RefCell<Machine>,
+        now: RefCell<SystemTime>,
+        does: RefCell<Option<(At, Does)>>,
+        has_trash: RefCell<bool>,
+        told: RefCell<Vec<CleanedUp>>,
+    }
+
+    impl Outside for Rig {
+        fn app(&self) -> AppHas {
+            self.app.borrow().clone()
+        }
+
+        fn machine(&self) -> Machine {
+            self.machine.borrow().clone()
+        }
+
+        fn now(&self) -> SystemTime {
+            *self.now.borrow()
+        }
+
+        fn trash(&self, folder: &Path) -> Result<()> {
+            if !*self.has_trash.borrow() {
+                bail!("There is no trash");
+            }
+            let trash = self.beside("trash");
+            fs::create_dir_all(&trash)?;
+            Ok(fs::rename(folder, trash.join(folder.file_name().unwrap()))?)
+        }
+
+        fn tell(&self, line: &CleanedUp) {
+            self.told.borrow_mut().push(line.clone());
+        }
+
+        fn at(&self, at: At) {
+            let its = self.does.borrow().as_ref().is_some_and(|(of, _)| *of == at);
+            if its {
+                let does = self.does.borrow_mut().take();
+                does.unwrap().1(self);
+            }
+        }
+    }
+
+    impl Rig {
+        fn beside(&self, name: &str) -> PathBuf {
+            self.root.with_file_name(name)
+        }
+
+        fn data(&self) -> PathBuf {
+            self.beside("data")
+        }
+
+        /// The one folder of Lapce beside the worktrees.
+        fn moved(&self) -> Option<PathBuf> {
+            let all = fs::read_dir(self.root.parent().unwrap()).unwrap();
+            let mut all = all.map(|entry| entry.unwrap()).filter(|entry| {
+                entry.file_name().to_string_lossy().starts_with(".lapce-")
+            });
+            let one = all.next().map(|entry| entry.path());
+            assert!(all.next().is_none());
+            one
+        }
+
+        fn at(&self, at: At, does: impl Fn(&Rig) + 'static) {
+            *self.does.borrow_mut() = Some((at, Box::new(does)));
+        }
+
+        fn kill_at(&self, at: At) {
+            self.at(at, |_| panic_any(Killed));
+        }
+    }
+
+    struct Test {
+        setup: Setup,
+        rig: Rig,
+    }
+
+    impl Test {
+        fn new() -> Self {
+            Self::of(Setup::new())
+        }
+
+        fn of(setup: Setup) -> Self {
+            let rig = Rig {
+                root: setup.repo.root.clone(),
+                app: RefCell::new(setup.of.app.clone()),
+                machine: RefCell::new(setup.machine.clone()),
+                now: RefCell::new(setup.now),
+                does: RefCell::new(None),
+                has_trash: RefCell::new(true),
+                told: RefCell::new(Vec::new()),
+            };
+            Self { setup, rig }
+        }
+
+        fn cleaner(&self) -> Cleaner<'_> {
+            let root = &self.setup.repo.root;
+            let data = self.rig.data();
+            let cleaner = Cleaner::new(root, &data, Bases::default(), &self.rig);
+            cleaner.unwrap().expect("nobody else is at it")
+        }
+
+        /// Those that a person could tick, as they are shown.
+        fn shown(&mut self, branches: &[&str]) -> Vec<ToGo> {
+            let done = |branch: &&str| DoneWork {
+                id: id(branch),
+                pull_request: None,
+            };
+            self.setup.of.work = branches.iter().map(done).collect();
+            let of = &self.setup.of;
+            let machine = &self.setup.machine;
+            let found = look(&self.setup.repo.root, of, Bases::default(), machine);
+            let shown: Vec<_> = found
+                .unwrap()
+                .into_iter()
+                .map(|can_go| {
+                    let folder = can_go.worktree.as_ref();
+                    let walked = folder.map(|folder| {
+                        walk(folder, self.setup.now, &mut || true).unwrap()
+                    });
+                    ToGo { can_go, walked }
+                })
+                .collect();
+            assert_eq!(shown.len(), branches.len());
+            shown
+        }
+
+        /// None if it was killed.
+        fn delete_shown(&self, shown: &[ToGo]) -> Option<CleanedUp> {
+            let deletes = || {
+                let cleaner = self.cleaner();
+                let mut note = cleaner.begin(shown).unwrap();
+                cleaner.run(&mut note, &self.setup.of, shown);
+                note.line()
+            };
+            match catch_unwind(AssertUnwindSafe(deletes)) {
+                Ok(line) => Some(line),
+                Err(why) if why.is::<Killed>() => None,
+                Err(why) => std::panic::resume_unwind(why),
+            }
+        }
+
+        fn delete(&mut self, branches: &[&str]) -> CleanedUp {
+            let shown = self.shown(branches);
+            self.delete_shown(&shown).expect("it was not killed")
+        }
+
+        fn start(&self) -> Vec<CleanedUp> {
+            self.cleaner().start()
+        }
+
+        fn undo(&self, line: &CleanedUp) -> CleanedUp {
+            self.cleaner().undo(line.number).unwrap()
+        }
+
+        fn git(&mut self, words: &str) -> String {
+            self.setup.repo.git(words)
+        }
+
+        /// All but what git writes for itself and Lapce for the notes.
+        fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+            let above = self.setup.repo.root.parent().unwrap();
+            let all = walkdir::WalkDir::new(above).into_iter();
+            let all = all.filter_entry(|entry| {
+                let name = entry.file_name();
+                name != ".git" && name != "data" && name != "target"
+            });
+            all.map(|entry| entry.unwrap())
+                .filter(|entry| !entry.file_type().is_dir())
+                .map(|entry| {
+                    let name = entry.path().strip_prefix(above).unwrap();
+                    (name.to_path_buf(), fs::read(entry.path()).unwrap())
+                })
+                .collect()
+        }
+
+        fn refs(&mut self) -> String {
+            self.git("for-each-ref --format=%(refname)=%(objectname)")
+        }
+
+        /// All that a name or a log leads to.
+        fn commits(&mut self, args: &str) -> HashSet<String> {
+            let all = self.git(&format!("rev-list {args}"));
+            all.lines().map(str::to_string).collect()
+        }
+    }
+
+    fn hows(line: &CleanedUp) -> Vec<&How> {
+        line.pieces.iter().map(|piece| &piece.how).collect()
+    }
+
+    fn changed_since() -> How {
+        How::Stays(Why::ChangedSince)
+    }
+
+    /// "in" is merged and has a worktree with what git leaves out, a build folder and a commit that
+    /// was taken back. "bare" is merged and has none.
+    fn two() -> Test {
+        let mut setup = Setup::new();
+        setup.merged("bare");
+        setup.repo.git("worktree remove ../bare");
+        let folder = setup.merged("in");
+        fs::write(folder.join("lost.txt"), "lost\n").unwrap();
+        setup.repo.git_in(&folder, "add -A");
+        setup.repo.git_in(&folder, "commit -q -m lost");
+        setup.repo.git_in(&folder, "reset -q --hard HEAD~1");
+        fs::write(folder.join(".env"), "KEY=1\n").unwrap();
+        for name in ["a/kept/b", "target/debug"] {
+            fs::create_dir_all(folder.join(name)).unwrap();
+        }
+        fs::write(folder.join("a/kept/b/c"), "kept\n").unwrap();
+        fs::write(folder.join("target/debug/x"), "built\n").unwrap();
+        tag(&folder.join("target"));
+        setup.repo.git("config branch.in.remote origin");
+        setup.repo.git("config branch.in.x.remote origin");
+        Test::of(setup)
+    }
+
+    #[test]
+    fn what_goes_can_come_back() {
+        let mut test = two();
+        let (files, refs) = (test.files(), test.refs());
+        let commits = test.commits("--all --reflog");
+        let line = test.delete(&["in", "bare"]);
+        assert_eq!(hows(&line), [&How::Gone, &How::Gone]);
+        let folder = test.setup.beside("in");
+        assert!(!folder.exists());
+        assert!(!test.setup.repo.root.join(".git/worktrees/in").exists());
+        let branches = test.git("branch --format=%(refname:short)");
+        assert_eq!(branches.trim(), "main");
+        // What only git's logs had is kept by a name too.
+        let name = format!("refs/lapce/undo/{}", line.number);
+        assert!(commits.is_subset(&test.commits("--all")));
+        let about = test.git(&format!("log -1 --format=%an:%s {name}"));
+        assert!(about.starts_with("Lapce:Kept by Lapce until "), "{about}");
+
+        let beside = test.rig.moved().unwrap();
+        let left_out = beside.join("1-in");
+        assert_eq!(line.pieces[0].left_out.as_ref(), Some(&left_out));
+        assert_eq!(line.pieces[0].left_over, None);
+        assert!(line.pieces[0].size > 0);
+        assert_eq!(
+            fs::read_to_string(left_out.join(".env")).unwrap(),
+            "KEY=1\n"
+        );
+        let kept = left_out.join("a/kept/b/c");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "kept\n");
+        assert!(!left_out.join("target").exists());
+        // A start goes on telling of it, and deletes nothing.
+        let before = contents(&beside);
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        assert_eq!(contents(&beside), before);
+
+        let line = test.undo(&line);
+        assert_eq!(hows(&line), [&How::CameBack, &How::CameBack]);
+        assert_eq!(line.pieces[0].left_out, None);
+        assert_eq!(test.files(), files);
+        assert_eq!(test.refs(), refs);
+        let status = test.setup.repo.git_in(&folder, "status --porcelain -b");
+        assert!(status.starts_with("## in") && status.lines().count() == 1);
+        assert_eq!(test.rig.moved(), None);
+        assert_eq!(test.start(), []);
+        assert!(test.cleaner().undo(line.number).is_err());
+        // It can go again.
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+    }
+
+    #[test]
+    fn what_git_left_out_goes_to_the_trash_with_the_line() {
+        let mut test = two();
+        let line = test.delete(&["in"]);
+        *test.rig.has_trash.borrow_mut() = false;
+        let closed = test.cleaner().close(line.number).unwrap();
+        let left_out = closed.pieces[0].left_out.clone().unwrap();
+        assert!(left_out.join(".env").exists());
+        assert_eq!(test.start(), []);
+        *test.rig.has_trash.borrow_mut() = true;
+        let closed = test.cleaner().close(line.number).unwrap();
+        assert_eq!(closed.pieces[0].left_out, None);
+        assert!(test.rig.beside("trash/1-in/.env").exists());
+        assert_eq!(test.rig.moved(), None);
+        let config = test.git("config --local --get-regexp ^branch");
+        assert_eq!(config.trim(), "branch.in.x.remote origin");
+        // The commits stay for as long as git keeps its logs.
+        let name = format!("refs/lapce/undo/{}", line.number);
+        *test.rig.now.borrow_mut() += DAY * 29;
+        test.start();
+        assert!(test.refs().contains(&name));
+        *test.rig.now.borrow_mut() += DAY * 2;
+        test.start();
+        assert!(!test.refs().contains("refs/lapce"));
+        assert!(test.cleaner().undo(line.number).is_err());
+    }
+
+    #[test]
+    fn a_line_that_nobody_closes_ends_after_thirty_days() {
+        let mut test = two();
+        test.delete(&["in"]);
+        *test.rig.now.borrow_mut() += DAY * 31;
+        assert_eq!(test.start(), []);
+        assert!(test.rig.beside("trash/1-in/.env").exists());
+        assert!(!test.refs().contains("refs/lapce"));
+        assert_eq!(test.rig.moved(), None);
+    }
+
+    /// Each at the steps before which it has to be seen.
+    #[test]
+    fn what_changes_meanwhile_stays_as_it_is() {
+        let write = |name: &'static str| {
+            move |folder: &Path| fs::write(folder.join(name), "new\n").unwrap()
+        };
+        type Changes = Rc<dyn Fn(&Rig, &Path)>;
+        let all: Vec<(&str, &[At], Changes)> = vec![
+            (
+                "a file",
+                &[At::Kept, At::HasMoved, At::LookedAgain, At::TookOut],
+                Rc::new(move |_, folder| write("new.txt")(folder)),
+            ),
+            (
+                "a changed file",
+                &[At::Kept, At::HasMoved, At::LookedAgain, At::TookOut],
+                Rc::new(move |_, folder| write("config.toml")(folder)),
+            ),
+            (
+                "one that git leaves out",
+                &[At::Kept, At::HasMoved, At::LookedAgain],
+                Rc::new(move |_, folder| write("kept")(folder)),
+            ),
+            (
+                "a text",
+                &[At::Kept, At::HasMoved],
+                Rc::new(|rig, _| {
+                    let file = rig.beside("in").join("config.toml");
+                    rig.app.borrow_mut().not_saved.push(file);
+                }),
+            ),
+            (
+                "a window tab",
+                &[At::Kept, At::HasMoved],
+                Rc::new(|rig, _| {
+                    let folder = rig.beside("in");
+                    rig.app.borrow_mut().open.push(folder);
+                }),
+            ),
+            (
+                "a program",
+                &[At::Kept, At::HasMoved],
+                Rc::new(|rig, folder| {
+                    let folder = folder.canonicalize().unwrap();
+                    rig.machine.borrow_mut().programs.run(&folder, "cargo");
+                }),
+            ),
+            (
+                "a repository",
+                &[At::Kept, At::HasMoved],
+                Rc::new(|_, folder| {
+                    fs::create_dir(folder.join("target/.git")).unwrap();
+                }),
+            ),
+        ];
+        for (what, steps, changes) in all {
+            for step in steps {
+                let mut test = two();
+                let shown = test.shown(&["in", "bare"]);
+                let changes = changes.clone();
+                let changes = Rc::new(move |rig: &Rig| {
+                    let moved = rig.moved().map(|moved| moved.join("1"));
+                    let moved = moved.filter(|moved| moved.exists());
+                    changes(rig, &moved.unwrap_or_else(|| rig.beside("in")));
+                });
+                // What is there then, but for the folder that it is in.
+                let mut other = two();
+                changes(&other.rig);
+                let files = other.files();
+                let refs = |test: &mut Test| {
+                    let refs = test.git("for-each-ref --format=%(refname)");
+                    let refs = refs.lines().filter(|of| !of.contains("undo"));
+                    refs.map(str::to_string).collect::<Vec<_>>()
+                };
+                test.rig.at(*step, move |rig| changes(rig));
+                let line = test.delete_shown(&shown).unwrap();
+                let How::Stays(why) = &line.pieces[0].how else {
+                    panic!("{what} at {step:?}: {line:?}");
+                };
+                if *step != At::TookOut {
+                    assert_eq!(*why, Why::ChangedSince, "{what} at {step:?}");
+                }
+                assert_eq!(line.pieces[1].how, How::Gone, "the other goes");
+                assert_eq!(test.files(), files, "{what} at {step:?}");
+                let mut left = refs(&mut other);
+                left.retain(|of| of != "refs/heads/bare");
+                assert_eq!(refs(&mut test), left);
+                let folder = test.setup.beside("in");
+                let on = test.setup.repo.git_in(&folder, "branch --show-current");
+                assert_eq!(on.trim(), "in");
+            }
+        }
+    }
+
+    #[test]
+    fn a_branch_that_has_moved_on_stays() {
+        for step in [At::Kept, At::Looked, At::HasMoved, At::Unnames] {
+            for branch in ["in", "bare"] {
+                if branch == "bare" && step == At::HasMoved {
+                    continue;
+                }
+                let mut test = two();
+                let files = test.files();
+                let moves = format!("refs/heads/{branch}");
+                test.rig.at(step, move |rig| {
+                    let repo = git2::Repository::open(&rig.root).unwrap();
+                    let main = repo.revparse_single("main").unwrap().id();
+                    repo.reference(&moves, main, true, "").unwrap();
+                });
+                let line = test.delete(&[branch]);
+                let stays = matches!(line.pieces[0].how, How::Stays(_));
+                assert!(stays, "{branch} at {step:?}: {line:?}");
+                let [main, tip] = ["main", branch].map(|of| test.setup.tip(of));
+                assert_eq!(tip, main);
+                if branch == "in" {
+                    assert!(test.setup.beside("in/.env").exists());
+                }
+                assert!(files.keys().all(|of| test.files().contains_key(of)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_kill_at_any_step_loses_nothing() {
+        for step in EACH {
+            for order in [["in", "bare"], ["bare", "in"]] {
+                let mut test = two();
+                let (files, refs) = (test.files(), test.refs());
+                let commits = test.commits("--all --reflog");
+                let shown = test.shown(&order);
+                test.rig.kill_at(step);
+                let ended = test.delete_shown(&shown);
+                let is_of_undo = [At::MakesAgain, At::HasAdded].contains(&step);
+                assert_eq!(ended.is_some(), is_of_undo, "{step:?}");
+                test.rig.told.borrow_mut().clear();
+                let line = test.start().remove(0);
+                assert!(!line.is_going_on(), "{step:?}: {line:?}");
+                let reached = test.commits("--all --reflog");
+                assert!(commits.is_subset(&reached), "{step:?}");
+                for piece in &line.pieces {
+                    let id = &piece.id;
+                    assert!(
+                        [How::Gone, How::Stays(Why::Ended)].contains(&piece.how),
+                        "{step:?}: {piece:?}"
+                    );
+                    let is_there = piece.how != How::Gone;
+                    if let Some(folder) = &piece.worktree {
+                        assert_eq!(folder.exists(), is_there, "{step:?}");
+                        assert_eq!(piece.left_out.is_some(), !is_there);
+                    }
+                    let name = match id {
+                        lapce_rpc::source_control::WorkId::Branch(name) => name,
+                        _ => unreachable!(),
+                    };
+                    let has = refs.contains(name) && test.refs().contains(name);
+                    assert_eq!(has, is_there, "{step:?}: {piece:?}");
+                }
+                assert_eq!(test.start(), std::slice::from_ref(&line));
+                // An undo that is killed is gone on with by the next.
+                if is_of_undo {
+                    test.rig.kill_at(step);
+                    let undo = || test.undo(&line);
+                    assert!(catch_unwind(AssertUnwindSafe(undo)).is_err());
+                    test.start();
+                }
+                let undone = test.undo(&line);
+                let is_back = |how: &&How| {
+                    [How::CameBack, How::Stays(Why::Ended)].contains(how)
+                };
+                assert!(hows(&undone).iter().all(is_back), "{undone:?}");
+                assert_eq!(test.files(), files, "{step:?}");
+                assert_eq!(test.refs(), refs, "{step:?}");
+                assert_eq!(test.rig.moved(), None);
+                let folder = test.setup.beside("in");
+                let status = test.setup.repo.git_in(&folder, "status --porcelain");
+                assert_eq!(status, "", "{step:?}");
+            }
+        }
+    }
+
+    /// Where git itself is killed, and is asked to forget what it does not find.
+    #[test]
+    fn a_kill_within_git_loses_nothing() {
+        let moves = |rig: &Rig| {
+            let to = rig.moved().unwrap().join("1");
+            fs::rename(rig.beside("in"), to).unwrap();
+        };
+        let forgets = |rig: &Rig| {
+            let entry = rig.root.join(".git/worktrees/in");
+            fs::remove_dir_all(entry).unwrap();
+        };
+        let deletes = |rig: &Rig| {
+            let folder = rig.moved().unwrap().join("1");
+            for name in [".git", "config.toml", "target/debug/x"] {
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+        };
+        let all: [(&str, At, Vec<fn(&Rig)>, How); 5] = [
+            ("move", At::Moves, vec![moves], How::Stays(Why::Ended)),
+            (
+                "move and prune",
+                At::Moves,
+                vec![moves, forgets],
+                How::Stays(Why::Ended),
+            ),
+            (
+                "moved and prune",
+                At::TookOut,
+                vec![forgets],
+                How::Stays(Why::Ended),
+            ),
+            ("delete", At::Removes, vec![deletes], How::Stays(Why::Ended)),
+            (
+                "delete and the entry",
+                At::Removes,
+                vec![deletes, forgets],
+                How::Gone,
+            ),
+        ];
+        for (what, step, does, how) in all {
+            let mut test = two();
+            let (files, refs) = (test.files(), test.refs());
+            let shown = test.shown(&["in"]);
+            test.rig.at(step, move |rig| {
+                for does in &does {
+                    does(rig);
+                }
+                panic_any(Killed);
+            });
+            assert_eq!(test.delete_shown(&shown), None);
+            let line = test.start().remove(0);
+            assert_eq!(hows(&line), [&how], "{what}");
+            if how == How::Gone {
+                let left = line.pieces[0].left_over.clone().unwrap();
+                assert!(left.join("in.txt").exists(), "told where it is");
+                fs::remove_dir_all(left).unwrap();
+                let undone = test.undo(&line);
+                assert_eq!(hows(&undone), [&How::CameBack], "{what}");
+            } else {
+                let built = test.setup.beside("in/target/CACHEDIR.TAG");
+                assert!(built.exists(), "{what}");
+            }
+            assert_eq!(test.files(), files, "{what}");
+            let after = test.refs();
+            let after = after.lines().filter(|of| !of.contains("undo"));
+            assert_eq!(after.collect::<Vec<_>>().join("\n"), refs.trim(), "{what}");
+            let folder = test.setup.beside("in");
+            let status = test.setup.repo.git_in(&folder, "status --porcelain");
+            assert_eq!(status, "", "{what}");
+        }
+    }
 }
