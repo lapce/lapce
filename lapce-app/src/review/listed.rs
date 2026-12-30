@@ -25,7 +25,7 @@ use super::{
     ReviewData, Texts, UNCOMMITTED,
     all_comments::WorkComments,
     base_name,
-    comment::{About, CommentSide},
+    comment::{About, CommentSide, Given},
     copied_text::{CommentToCopy, Heading, LinesToCopy},
     name_in, old_path,
     place::{CommentPlace, Sign},
@@ -392,16 +392,22 @@ impl ListedComments {
         self.listed
     }
 
-    /// Whether a comment has another text than the one that was copied last. It tracks the text, so a
-    /// view asks in a memo.
-    pub fn is_new(&self, id: &str) -> bool {
+    /// What was done with a comment as it reads now. It tracks the text, so a view asks in a memo.
+    pub fn given(&self, id: &str) -> Given {
         let Some(comments) = self.review.comments() else {
-            return false;
+            return Given::Copied;
         };
         let one = comments.one(id);
         let copied = one.copied().try_get().flatten();
-        let copied = copied.map(|copied| copied.text);
-        one.text().try_with(|text| text != copied.as_ref())
+        one.text().try_with(|text| match (text, &copied) {
+            (Some(text), Some(copied)) => copied.given(text),
+            (Some(_), None) => Given::New,
+            (None, _) => Given::Copied,
+        })
+    }
+
+    pub fn is_new(&self, id: &str) -> bool {
+        self.given(id) == Given::New
     }
 
     /// One of them, tracked.

@@ -875,13 +875,28 @@ impl Lapce {
     /// [`Lapce::wait_until`], for Lapce's own state. Headless only.
     #[track_caller]
     pub fn wait_until_app(&mut self, what: &str, done: impl Fn(&Lapce) -> bool) {
+        self.wait_until_app_or_tell(what, done, |_| String::new());
+    }
+
+    /// As [`Lapce::wait_until_app`], and `tell` says how things stand if it does not happen.
+    #[track_caller]
+    pub fn wait_until_app_or_tell(
+        &mut self,
+        what: &str,
+        done: impl Fn(&Lapce) -> bool,
+        tell: impl FnOnce(&Lapce) -> String,
+    ) {
         let bound = remaining();
         match self.wait_settled(bound, |lapce| done(lapce).then_some(())) {
             Waited::Done(()) => {}
             Waited::NeverSettled(pending) => {
-                panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
+                let tell = tell(self);
+                panic!("{what}: Lapce did not settle in {bound:?}; {pending}{tell}")
             }
-            Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
+            Waited::NeverHeld => {
+                let tell = tell(self);
+                panic!("{what} did not happen in {bound:?}{tell}")
+            }
         }
     }
 

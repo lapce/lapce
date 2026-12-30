@@ -57,8 +57,31 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-#[cfg(target_os = "linux")]
+/// How many times one is read that becomes another program meanwhile.
+const TRIES: usize = 10;
+
+/// None if it has ended or is not to be read.
 fn read(process: i32) -> Option<Process> {
+    // Its file and its words are asked for one after the other, and can be those of two programs.
+    (0..TRIES).find_map(|_| {
+        let file = file_of(process);
+        let it = read_with(process, file.clone())?;
+        (file_of(process) == file).then_some(it)
+    })
+}
+
+/// Empty for one of another person, which does not tell it.
+#[cfg(target_os = "linux")]
+fn file_of(process: i32) -> PathBuf {
+    let file = std::fs::read_link(format!("/proc/{process}/exe"));
+    let file = file.unwrap_or_default();
+    let file = file.to_string_lossy();
+    // It is replaced while it runs, as an update does.
+    file.strip_suffix(" (deleted)").unwrap_or(&file).into()
+}
+
+#[cfg(target_os = "linux")]
+fn read_with(process: i32, file: PathBuf) -> Option<Process> {
     let folder = PathBuf::from(format!("/proc/{process}"));
     let stat = std::fs::read(folder.join("stat")).ok()?;
     // The name before it can hold any character.
@@ -76,24 +99,34 @@ fn read(process: i32) -> Option<Process> {
     let words = std::fs::read(folder.join("cmdline")).ok()?;
     let words = words.strip_suffix(b"\0").unwrap_or(&words);
     let (called, args) = split_called(words.split(|byte| *byte == 0).map(text));
-    // One of another person does not tell its file and its folder.
-    let file = std::fs::read_link(folder.join("exe")).unwrap_or_default();
-    let file = file.to_string_lossy();
-    // It is replaced while it runs, as an update does.
-    let file = file.strip_suffix(" (deleted)").unwrap_or(&file);
     Some(Process {
         started,
         called,
         args,
-        file: file.into(),
+        file,
+        // One of another person does not tell it.
         folder: std::fs::read_link(folder.join("cwd")).ok(),
         // SAFETY: it has no conditions.
         is_ours: user == unsafe { libc::geteuid() },
     })
 }
 
+/// Empty if there is no such process.
 #[cfg(target_os = "macos")]
-fn read(process: i32) -> Option<Process> {
+fn file_of(process: i32) -> PathBuf {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let mut file = vec![0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `file` has the length that is given.
+    let len = unsafe {
+        libc::proc_pidpath(process, file.as_mut_ptr().cast(), file.len() as u32)
+    };
+    let file = file.get(..len.max(0) as usize).unwrap_or_default();
+    OsStr::from_bytes(file).into()
+}
+
+#[cfg(target_os = "macos")]
+fn read_with(process: i32, file: PathBuf) -> Option<Process> {
     use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt};
 
     /// # Safety
@@ -113,18 +146,15 @@ fn read(process: i32) -> Option<Process> {
         Ok(unsafe { info.assume_init() })
     }
 
-    let mut file = vec![0; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: `file` has the length that is given.
-    let len = unsafe {
-        libc::proc_pidpath(process, file.as_mut_ptr().cast(), file.len() as u32)
-    };
-    let file = PathBuf::from(OsStr::from_bytes(file.get(..len as usize)?));
     // SAFETY: the flavor gives this struct.
     let about: libc::proc_bsdinfo =
         match unsafe { info(process, libc::PROC_PIDTBSDINFO) } {
             Ok(about) => about,
             // It says nothing of a process of another person but the file.
-            Err(err) if err.raw_os_error() == Some(libc::EPERM) && len > 0 => {
+            Err(err)
+                if err.raw_os_error() == Some(libc::EPERM)
+                    && !file.as_os_str().is_empty() =>
+            {
                 return Some(Process {
                     started: 0,
                     called: String::new(),
@@ -212,12 +242,26 @@ fn words(process: i32) -> Vec<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn read(_process: i32) -> Option<Process> {
+fn file_of(_process: i32) -> PathBuf {
+    PathBuf::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn read_with(_process: i32, _file: PathBuf) -> Option<Process> {
     None
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
+    use std::{
+        collections::HashSet,
+        path::Path,
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    use lapce_core::process::Start;
+
     /// The kernel of macOS gives the environment right behind them, but not that of a program of
     /// the system.
     #[test]
@@ -227,5 +271,40 @@ mod tests {
         let mut words = std::env::args();
         assert_eq!(own.called, words.next().unwrap());
         assert_eq!(own.args, words.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_program_that_becomes_another_is_told_as_one_of_them() {
+        let mut told = HashSet::new();
+        let mut last = None;
+        for _ in 0..300 {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "exec sleep 100"])
+                .start()
+                .unwrap();
+            let begun = Instant::now();
+            let mut sleeps = 0;
+            while sleeps < 3 && begun.elapsed() < Duration::from_secs(10) {
+                if let Some(it) = super::read(child.id() as i32) {
+                    sleeps += usize::from(it.called == "sleep");
+                    last = Some(it.file.clone());
+                    told.insert((it.called, it.file));
+                }
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let sleep = last.unwrap();
+        let shell = Path::new("/bin/sh").canonicalize().unwrap();
+        for (called, file) in &told {
+            match called.as_str() {
+                "sleep" => assert_eq!(*file, sleep, "{told:?}"),
+                // They can be one program that goes by its name.
+                "/bin/sh" if shell != sleep => {
+                    assert_ne!(*file, sleep, "{told:?}");
+                }
+                _ => {}
+            }
+        }
     }
 }

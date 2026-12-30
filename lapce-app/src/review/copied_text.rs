@@ -75,7 +75,7 @@ pub fn text_to_copy(heading: &Heading, comments: &[CommentToCopy]) -> String {
 }
 
 impl CommentToCopy {
-    fn place(&self, since: &str) -> String {
+    pub(super) fn place(&self, since: &str) -> String {
         if self.is_file_gone
             && let Some(was) = self.new.as_ref().or(self.old.as_ref())
         {
@@ -218,7 +218,7 @@ fn clean(text: &str) -> String {
     text.chars().filter(stays).collect()
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     let stays = |letter: &char| !letter.is_control() || *letter == '\t';
     text.chars().filter(stays).collect()
 }

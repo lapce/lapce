@@ -23,6 +23,8 @@ pub enum PaletteKind {
     LineEnding,
     SCMReferences,
     ReviewBase,
+    /// The terminals that comments can go to.
+    SendTo,
     TerminalProfile,
     DiffFiles,
     HelpAndFile,
@@ -51,6 +53,7 @@ impl PaletteKind {
             | PaletteKind::LineEnding
             | PaletteKind::SCMReferences
             | PaletteKind::ReviewBase
+            | PaletteKind::SendTo
             | PaletteKind::HelpAndFile
             | PaletteKind::DiffFiles => "",
             #[cfg(windows)]
@@ -108,6 +111,7 @@ impl PaletteKind {
             }
             PaletteKind::ReviewBase => Some(LapceWorkbenchCommand::ReviewChooseBase),
             PaletteKind::TerminalProfile => None, // InternalCommand::NewTerminal
+            PaletteKind::SendTo => Some(LapceWorkbenchCommand::SendCommentsTo),
             PaletteKind::DiffFiles => Some(LapceWorkbenchCommand::DiffFiles),
         }
     }
@@ -136,7 +140,7 @@ impl PaletteKind {
             | PaletteKind::IconTheme
             | PaletteKind::Language
             | PaletteKind::LineEnding
-            | PaletteKind::SCMReferences | PaletteKind::ReviewBase | PaletteKind::HelpAndFile
+            | PaletteKind::SCMReferences | PaletteKind::ReviewBase | PaletteKind::SendTo | PaletteKind::HelpAndFile
             | PaletteKind::DiffFiles => input,
             PaletteKind::PaletteHelp
             | PaletteKind::Command

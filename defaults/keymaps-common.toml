@@ -797,6 +797,11 @@ command = "copy_comments"
 when = "review_on || review_focus"
 
 [[keymaps]]
+key = "shift+p"
+command = "send_comments"
+when = "review_on || review_focus"
+
+[[keymaps]]
 key = "u"
 command = "undo_review"
 when = "review_focus || review_on"

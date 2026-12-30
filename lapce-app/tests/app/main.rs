@@ -45,6 +45,8 @@ mod review_keys;
 mod review_marks;
 mod review_on;
 mod review_panel;
+#[cfg(unix)]
+mod send_comments;
 mod settings_list;
 mod source_control;
 mod tab_names;
@@ -129,9 +131,15 @@ fn main() {
         github::play();
     }
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some(language_server::SERVE) {
+    let first = args.next();
+    if first.as_deref() == Some(language_server::SERVE) {
         let script = args.next().expect("the script's path");
         language_server::serve(std::path::Path::new(&script));
+    }
+    #[cfg(unix)]
+    if first.as_deref() == Some(send_comments::AGENT) {
+        let out = args.next().expect("the path of what it gets");
+        send_comments::agent(std::path::Path::new(&out));
     }
     if let Ok(name) = std::env::var(RUN_ONE) {
         let test = tests::ALL
