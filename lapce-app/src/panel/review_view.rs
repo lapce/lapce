@@ -484,6 +484,63 @@ impl Message {
     }
 }
 
+/// The button of a message, under what that says.
+pub struct MessageButton {
+    name: Rc<dyn Fn() -> String>,
+    on_press: Box<dyn Fn()>,
+    config: ReadSignal<Arc<LapceConfig>>,
+}
+
+impl MessageButton {
+    pub fn new(
+        name: impl Fn() -> String + 'static,
+        on_press: impl Fn() + 'static,
+        config: ReadSignal<Arc<LapceConfig>>,
+    ) -> Self {
+        Self {
+            name: Rc::new(name),
+            on_press: Box::new(on_press),
+            config,
+        }
+    }
+}
+
+impl IntoView for MessageButton {
+    type V = Label;
+    type Intermediate = Label;
+
+    fn into_intermediate(self) -> Label {
+        let Self {
+            name,
+            on_press,
+            config,
+        } = self;
+        let of_label = name.clone();
+        Label::new(move || of_label())
+            .on_event_stop(listener::Click, move |_, _| on_press())
+            .semantics(move |node| {
+                node.set_role(Role::Button);
+                node.set_label(name());
+            })
+            .style(move |s| {
+                let config = config.get();
+                let hovered = config.color(LapceColor::PANEL_HOVERED_BACKGROUND);
+                navigable(wrapped(s), &config)
+                    .line_height(1.4)
+                    .margin_top(4.0)
+                    .max_width_full()
+                    .padding_horiz(10.0)
+                    .padding_vert(2.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| s.background(hovered))
+            })
+    }
+}
+
 impl IntoView for Message {
     type V = Stack;
     type Intermediate = Stack;
@@ -512,30 +569,13 @@ impl IntoView for Message {
             })
         };
         let action = move || said.with(|said| said.as_ref()?.action.clone());
-        let name = move || action().unwrap_or_default();
-        let button = Label::new(name)
-            .on_event_stop(listener::Click, move |_, _| on_action())
-            .semantics(move |node| {
-                node.set_role(Role::Button);
-                node.set_label(name());
-            })
-            .style(move |s| {
-                let config = config.get();
-                let hovered = config.color(LapceColor::PANEL_HOVERED_BACKGROUND);
-                navigable(wrapped(s), &config)
-                    .line_height(1.4)
-                    .margin_top(4.0)
-                    .max_width_full()
-                    .padding_horiz(10.0)
-                    .padding_vert(2.0)
-                    .border(1.0)
-                    .border_radius(6.0)
-                    .border_color(config.color(LapceColor::LAPCE_BORDER))
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
-                    .hover(|s| s.background(hovered))
-                    .apply_if(action().is_none(), |s| s.hide())
-            });
+        let button = MessageButton::new(
+            move || action().unwrap_or_default(),
+            move || on_action(),
+            config,
+        )
+        .into_view()
+        .style(move |s| s.apply_if(action().is_none(), |s| s.hide()));
         let cross = clickable_icon_base(
             || LapceIcons::CLOSE,
             Some(move || on_close()),

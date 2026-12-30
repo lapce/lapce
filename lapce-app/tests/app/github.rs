@@ -286,6 +286,9 @@ pub fn of_each_state() -> (Fixture, PathBuf) {
     let mut theirs = pull_request(22, "theirs");
     theirs["updatedAt"] = at(5 * 60 + 20).into();
     theirs["author"]["login"] = "ann".into();
+    theirs["headRepository"]["nameWithOwner"] = "ann/lapce".into();
+    theirs["headRepositoryOwner"]["login"] = "ann".into();
+    theirs["isCrossRepository"] = true.into();
     let lists = json!({
         "own": {"nodes": [keys, panel, elsewhere]},
         "asked": {"nodes": [theirs]},
@@ -394,7 +397,7 @@ pub fn a_pull_request_opens_its_page() {
     let theirs = "Pull request 22, The title of 22";
     assert_eq!(
         of(&mut lapce, theirs),
-        "(Open) | (Open in New Window) | - | View on GitHub"
+        "Open | (Open in New Window) | - | View on GitHub"
     );
     let keys = "Pull request 12, The title of 12";
     assert_eq!(
@@ -420,6 +423,9 @@ pub fn of_lapce() -> Fixture {
     let fixture = work_of_each_kind();
     let url = "https://github.com/lapce/lapce";
     git_in(fixture.workspace(), &["remote", "add", "origin", url]);
+    // No test asks the real one.
+    let never = ["config", "protocol.https.allow", "never"];
+    git_in(fixture.workspace(), &never);
     fixture
 }
 

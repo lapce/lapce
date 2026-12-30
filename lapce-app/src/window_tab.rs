@@ -272,6 +272,14 @@ pub struct WindowMessage {
     pub id: WindowMessageId,
     pub title: String,
     pub message: ShowMessageParams,
+    pub action: Option<MessageAction>,
+}
+
+/// A button under a message, which goes once it is pressed.
+#[derive(Clone)]
+pub struct MessageAction {
+    pub text: String,
+    pub run: Rc<dyn Fn()>,
 }
 
 #[derive(Clone)]
@@ -3934,11 +3942,21 @@ impl WindowTabData {
     }
 
     pub fn show_message(&self, title: &str, message: &ShowMessageParams) {
+        self.show_message_with(title, message, None);
+    }
+
+    pub fn show_message_with(
+        &self,
+        title: &str,
+        message: &ShowMessageParams,
+        action: Option<MessageAction>,
+    ) {
         self.messages.update(|messages| {
             messages.push(WindowMessage {
                 id: WindowMessageId::next(),
                 title: title.to_string(),
                 message: message.clone(),
+                action,
             });
         });
     }

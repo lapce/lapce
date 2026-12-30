@@ -112,7 +112,7 @@ use crate::{
     },
     panel::{
         kind::PanelKind, position::PanelContainerPosition,
-        view::panel_container_view,
+        review_view::MessageButton, view::panel_container_view,
     },
     plugin::{PluginData, plugin_info_view},
     pointer::{DoneClick, keep_back_clicks},
@@ -127,7 +127,7 @@ use crate::{
     typing::Typing,
     update::ReleaseInfo,
     window::{TabsInfo, WindowData, WindowInfo},
-    window_tab::{Focus, WindowMessage, WindowTabData},
+    window_tab::{Focus, MessageAction, WindowMessage, WindowTabData},
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
 
@@ -3655,7 +3655,21 @@ fn window_message_view(
     let close = move |id| {
         messages.update(|messages| messages.retain(|message| message.id != id));
     };
-    let view_fn = move |WindowMessage { id, title, message }: WindowMessage| {
+    let view_fn = move |message: WindowMessage| {
+        let WindowMessage {
+            id,
+            title,
+            message,
+            action,
+        } = message;
+        let action = action.map(|MessageAction { text, run }| {
+            let press = move || {
+                close(id);
+                run();
+            };
+            MessageButton::new(move || text.clone(), press, config).into_view()
+        });
+        let action = Stack::new().children(action.into_iter().collect::<Vec<_>>());
         Stack::new()
             .children((
                 Svg::new(move || {
@@ -3693,6 +3707,7 @@ fn window_message_view(
                                 .line_height(1.8)
                                 .margin_top(5.0)
                         }),
+                        action,
                     ))
                     .style(move |s| {
                         s.flex_col()

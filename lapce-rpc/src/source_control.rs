@@ -3,7 +3,10 @@ use std::{io, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::github::{GithubRepository, PullRequest};
+use crate::{
+    RpcError,
+    github::{GithubRepository, PullRequest},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct DiffInfo {
@@ -208,6 +211,15 @@ pub struct NotMade {
     pub words: String,
     /// The host at which nobody is signed in, where that can be why.
     pub sign_in_at: Option<String>,
+}
+
+impl From<RpcError> for NotMade {
+    fn from(err: RpcError) -> Self {
+        Self {
+            words: err.message,
+            sign_in_at: None,
+        }
+    }
 }
 
 /// What a branch would change if all that is on disk were committed now.

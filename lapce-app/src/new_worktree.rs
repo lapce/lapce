@@ -1,4 +1,5 @@
-//! A worktree for a branch that has none, once a person has said yes to it.
+//! A worktree for a branch that has none, or for a pull request without a branch here, once a person
+//! has said yes to it.
 
 use std::rc::Rc;
 
@@ -6,62 +7,128 @@ use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_rpc::{
     RpcError,
     proxy::ProxyResponse,
-    source_control::{ListedWork, MadeWorktree, NewWorktree, WorkId},
+    source_control::{
+        ListedWork, MadeWorktree, NewWorktree, NotMade, WorkId, WorktreeOf,
+    },
 };
 use lsp_types::{MessageType, ShowMessageParams};
 
-use crate::{alert::AlertButton, command::WindowCommand, window_tab::WindowTabData};
+use crate::{
+    alert::AlertButton,
+    all_work::{PullRequestOfRow, RowId, WorkRow},
+    command::WindowCommand,
+    window_tab::{MessageAction, WindowTabData},
+};
+
+/// What a worktree can be made for.
+#[derive(Clone)]
+struct Wanted {
+    row: RowId,
+    of: WorktreeOf,
+    /// "review-panel", or "#4147 by mossy".
+    name: String,
+}
+
+impl Wanted {
+    /// None for a worktree without a branch.
+    fn of_work(work: &ListedWork) -> Option<Self> {
+        let WorkId::Branch(branch) = &work.id else {
+            return None;
+        };
+        Some(Self {
+            row: RowId::Work(work.id.clone()),
+            of: WorktreeOf::Branch(branch.clone()),
+            name: work.short.clone(),
+        })
+    }
+
+    fn of_pull_request(row: RowId, pr: PullRequestOfRow) -> Option<Self> {
+        let RowId::PullRequest(id) = &row else {
+            return None;
+        };
+        if let Some(branch) = pr.branch {
+            return Some(Self {
+                of: WorktreeOf::Branch(format!("refs/heads/{branch}")),
+                row,
+                name: branch,
+            });
+        }
+        let author = pr.of.author.as_ref().filter(|_| !pr.is_own);
+        let by = author.map(|author| format!(" by {author}"));
+        Some(Self {
+            name: format!("#{}{}", pr.of.number, by.unwrap_or_default()),
+            of: WorktreeOf::PullRequest(id.repository.clone(), Box::new(pr.of)),
+            row,
+        })
+    }
+}
 
 impl WindowTabData {
     /// Asks whether to make one for `work`, whose branch has none.
     pub fn ask_for_worktree(&self, work: &ListedWork) {
-        let WorkId::Branch(branch) = work.id.clone() else {
-            return;
-        };
-        if self.all_work.makes_worktree_of(&work.id) {
+        if let Some(wanted) = Wanted::of_work(work) {
+            self.ask_for(wanted);
+        }
+    }
+
+    /// Asks whether to make one for the pull request of `row`, whose branch is not here or has no
+    /// commits of its own.
+    pub fn ask_for_pull_request(&self, row: WorkRow) {
+        let wanted = row.pull_request;
+        let wanted = wanted.and_then(|pr| Wanted::of_pull_request(row.id, pr));
+        if let Some(wanted) = wanted {
+            self.ask_for(wanted);
+        }
+    }
+
+    fn ask_for(&self, wanted: Wanted) {
+        if self.all_work.makes_worktree_of(&wanted.row) {
             return;
         }
         let config = self.common.config.get_untracked();
         let folder = config.core.worktrees_folder.clone();
-        let short = work.short.clone();
+        let of = wanted.of.clone();
         let typing = self.common.window_common.typing.clone();
         let presses = typing.presses();
         let tab = self.clone();
-        let send = {
-            let branch = branch.clone();
-            self.scope.create_sender(
-                move |result: Result<ProxyResponse, RpcError>| match result {
-                    // Enter says yes, which a person who has gone on by now does not mean.
-                    Ok(ProxyResponse::PlaceWorktree { new })
-                        if typing.presses() == presses =>
-                    {
-                        tab.ask_at(branch.clone(), &short, new)
-                    }
-                    Ok(_) => {}
-                    Err(err) => tab.tell_of_worktree(&short, err.message),
-                },
-            )
-        };
-        self.common.proxy.place_worktree(branch, folder, send);
+        let send = self.scope.create_sender(
+            move |result: Result<ProxyResponse, RpcError>| match result {
+                // Enter says yes, which a person who has gone on by now does not mean.
+                Ok(ProxyResponse::PlaceWorktree { new })
+                    if typing.presses() == presses =>
+                {
+                    tab.ask_at(wanted.clone(), new)
+                }
+                Ok(_) => {}
+                Err(err) => tab.tell_of_worktree(&wanted, err.into()),
+            },
+        );
+        self.common.proxy.place_worktree(of, folder, send);
     }
 
-    fn ask_at(&self, branch: String, short: &str, new: NewWorktree) {
+    fn ask_at(&self, wanted: Wanted, new: NewWorktree) {
         // One that came meanwhile is not taken away.
         if self.alert_data.active.get_untracked() {
             return;
         }
+        let gets = match wanted.of {
+            WorktreeOf::Branch(_) => "The branch gets",
+            WorktreeOf::PullRequest(..) => {
+                "Its branch is fetched from GitHub and gets"
+            }
+        };
         let text = format!(
-            "The branch gets a folder of its own, {}, which opens in a window tab.",
+            "{gets} a folder of its own, {}, which opens in a window tab.",
             new.shown
         );
+        let title = format!("Make a worktree for {}?", wanted.name);
         let tab = self.clone();
-        let of = short.to_string();
         let make = move || {
             tab.alert_data.active.set(false);
-            tab.make_worktree(branch.clone(), of.clone(), new.clone());
+            tab.make_worktree(wanted.clone(), new.clone());
         };
         self.show_alert(
-            format!("Make a worktree for {short}?"),
+            title,
             text,
             vec![AlertButton {
                 text: "Make a Worktree".to_string(),
@@ -71,48 +138,63 @@ impl WindowTabData {
         self.alert_data.enter_answers.set(true);
     }
 
-    fn make_worktree(&self, branch: String, short: String, new: NewWorktree) {
-        let id = WorkId::Branch(branch.clone());
-        if self.all_work.makes_worktree_of(&id) {
+    fn make_worktree(&self, wanted: Wanted, new: NewWorktree) {
+        if self.all_work.makes_worktree_of(&wanted.row) {
             return;
         }
-        self.all_work.set_makes_worktree(&id, true);
+        self.all_work.set_makes_worktree(&wanted.row, true);
+        let of = wanted.of.clone();
         let acts = self.common.window_common.typing.acts();
         let tab = self.clone();
         let send = self.scope.create_sender(
             move |result: Result<ProxyResponse, RpcError>| {
-                tab.all_work.set_makes_worktree(&id, false);
-                match result {
-                    Ok(ProxyResponse::MakeWorktree { made }) => {
-                        let MadeWorktree { folder, words } = made;
-                        let message = words.map(|message| {
-                            let typ = MessageType::WARNING;
-                            let title = format!("Worktree for {short}");
-                            (title, ShowMessageParams { typ, message })
-                        });
-                        // It does not come in front under a person's hands.
-                        if tab.common.window_common.typing.acts() == acts {
-                            let commands = tab.common.window_common.window_command;
-                            commands.send(WindowCommand::GoToWorkspace {
-                                workspace: tab.workspace.with_folder(folder),
-                                in_new_window: false,
-                                message,
-                            });
-                        } else if let Some((title, message)) = message {
-                            tab.show_message(&title, &message);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(err) => tab.tell_of_worktree(&short, err.message),
+                tab.all_work.set_makes_worktree(&wanted.row, false);
+                let made = match result {
+                    Ok(ProxyResponse::MakeWorktree { made }) => made,
+                    Ok(_) => return,
+                    Err(err) => Err(err.into()),
+                };
+                let MadeWorktree { folder, words } = match made {
+                    Ok(made) => made,
+                    Err(err) => return tab.tell_of_worktree(&wanted, err),
+                };
+                let message = words.map(|message| {
+                    let typ = MessageType::WARNING;
+                    let title = format!("Worktree for {}", wanted.name);
+                    (title, ShowMessageParams { typ, message })
+                });
+                // It does not come in front under a person's hands.
+                if tab.common.window_common.typing.acts() == acts {
+                    let commands = tab.common.window_common.window_command;
+                    commands.send(WindowCommand::GoToWorkspace {
+                        workspace: tab.workspace.with_folder(folder),
+                        in_new_window: false,
+                        message,
+                    });
+                } else if let Some((title, message)) = message {
+                    tab.show_message(&title, &message);
                 }
             },
         );
-        self.common.proxy.make_worktree(branch, new, send);
+        self.common.proxy.make_worktree(of, new, send);
     }
 
-    fn tell_of_worktree(&self, short: &str, message: String) {
-        let title = format!("Can't make a worktree for {short}");
+    fn tell_of_worktree(&self, wanted: &Wanted, err: NotMade) {
+        let title = format!("Can't make a worktree for {}", wanted.name);
         let typ = MessageType::ERROR;
-        self.show_message(&title, &ShowMessageParams { typ, message });
+        let message = ShowMessageParams {
+            typ,
+            message: err.words,
+        };
+        let action = err.sign_in_at.map(|host| {
+            let tab = self.clone();
+            let machine = self.workspace.kind.machine();
+            let on = machine.map(|machine| format!(" on {machine}"));
+            MessageAction {
+                text: format!("Sign In to GitHub{}", on.unwrap_or_default()),
+                run: Rc::new(move || tab.sign_in_to_github(Some(host.clone()))),
+            }
+        });
+        self.show_message_with(&title, &message, action);
     }
 }
