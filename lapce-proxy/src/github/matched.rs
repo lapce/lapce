@@ -45,7 +45,8 @@ pub(super) fn matched(
 }
 
 /// The one whose number the branch follows, else that of the branch that it follows, else the one of
-/// its name whose last commit it has. An open one goes before the others, then the latest.
+/// its name that it was pushed to or whose last commit it has. An open one goes before the others,
+/// then the latest.
 fn pull_request_of<'a>(
     repo: &Repository,
     branch: &Branch,
@@ -73,6 +74,9 @@ fn pull_request_of<'a>(
             of.head == *name && is_of(from, of, repository)
         })
     };
+    let was_pushed_to = |(from, of): &Found| {
+        of.head == own && pushed(repo, told, (from, of)).next().is_some()
+    };
     let has_its_commit = |(_, of): &Found| {
         let is_in = || {
             let [head, tip] = [&of.head_commit, &branch.commit]
@@ -85,7 +89,7 @@ fn pull_request_of<'a>(
     let follows_its_name =
         branch.follows.as_ref().is_some_and(|(_, name)| name == own);
     let followed = || best(&is_followed);
-    let of_its_name = || best(&has_its_commit);
+    let of_its_name = || best(&was_pushed_to).or_else(|| best(&has_its_commit));
     // One that was begun from another's branch follows that one still once it was pushed under its
     // own name.
     match follows_its_name {
@@ -108,27 +112,38 @@ fn is_of(
             .is_some_and(|head| head.eq_ignore_ascii_case(&name))
 }
 
-/// By what was pushed as this clone knows it, else by the commit that GitHub has.
+/// What this clone knows of the head in the repository that it is in, by each remote that is that.
+fn pushed<'a>(
+    repo: &'a Repository,
+    told: &'a [FromGithub],
+    (from, of): Found<'a>,
+) -> impl Iterator<Item = Oid> + 'a {
+    let its = told
+        .iter()
+        .filter(move |other| is_of(from, of, &other.repository));
+    its.flat_map(|other| &other.remotes)
+        .filter_map(move |remote| {
+            let name = format!("refs/remotes/{remote}/{}", of.head);
+            repo.refname_to_id(&name).ok()
+        })
+}
+
+/// By what was pushed as this clone knows it or by the commit that GitHub has. Either can be the
+/// older one.
 fn not_pushed(
     repo: &Repository,
     branch: &Branch,
     told: &[FromGithub],
-    (from, of): Found,
+    found: Found,
 ) -> Option<usize> {
-    let remotes = told
-        .iter()
-        .filter(|other| is_of(from, of, &other.repository))
-        .flat_map(|other| &other.remotes);
-    let mut pushed = remotes.filter_map(|remote| {
-        let name = format!("refs/remotes/{remote}/{}", of.head);
-        repo.refname_to_id(&name).ok()
-    });
-    let pushed = pushed
-        .next()
-        .or_else(|| Oid::from_str(&of.head_commit).ok())?;
     let tip = Oid::from_str(&branch.commit).ok()?;
-    let (ahead, _) = repo.graph_ahead_behind(tip, pushed).ok()?;
-    Some(ahead)
+    let at_github = Oid::from_str(&found.1.head_commit).ok();
+    let known = pushed(repo, told, found).chain(at_github);
+    let counts = known.filter_map(|commit| {
+        let (ahead, _) = repo.graph_ahead_behind(tip, commit).ok()?;
+        Some(ahead)
+    });
+    counts.min()
 }
 
 #[cfg(test)]
@@ -248,6 +263,38 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_pushed_without_following_keeps_its_own() {
+        let mut repo = Repo::new();
+        repo.git(&format!("remote add origin {LAPCE}"));
+        let pushed = work(&mut repo, "work");
+        repo.git(&format!("update-ref refs/remotes/origin/work {pushed}"));
+        work(&mut repo, "patch-1");
+        repo.git("update-ref refs/remotes/origin/patch-1 patch-1");
+        repo.git("checkout -q work");
+        let told = |commit: &str| {
+            // A stranger's of the same name is in another repository.
+            let theirs = of(5, "patch-1", NONE, "stranger");
+            let all = vec![of(1, "work", commit, "lapce"), theirs];
+            told(&[("origin", "lapce")], all)
+        };
+        assert_eq!(found(&repo, &told(&pushed)), ["work #1 Some(0)"]);
+        repo.commit();
+        assert_eq!(found(&repo, &told(&pushed)), ["work #1 Some(1)"]);
+        // In the place of what was pushed, as an amend puts it.
+        repo.git("reset -q --hard main");
+        let other = repo.commit();
+        assert_eq!(found(&repo, &told(&pushed)), ["work #1 Some(1)"]);
+        assert_eq!(found(&repo, &told(NONE)), ["work #1 Some(1)"]);
+        repo.commit();
+        // GitHub has it, and this clone does not know that.
+        assert_eq!(found(&repo, &told(&other)), ["work #1 Some(1)"]);
+        repo.git(&format!("update-ref refs/remotes/origin/work {other}"));
+        assert_eq!(found(&repo, &told(NONE)), ["work #1 Some(1)"], "fetched");
+        repo.git("branch -q -m work another");
+        assert!(found(&repo, &told(NONE)).is_empty(), "by its name alone");
+    }
+
+    #[test]
     fn an_open_one_goes_before_the_latest() {
         let mut repo = Repo::new();
         repo.git(&format!("remote add origin {LAPCE}"));
@@ -319,6 +366,12 @@ mod tests {
         let told =
             told(&[("origin", "lapce")], vec![of(1, "work", &first, "lapce")]);
         assert_eq!(found(&repo, &told), ["work #1 Some(1)"]);
+        // It was pushed by address, so the ref is the older one.
+        let last = repo.commit();
+        let by_address =
+            self::told(&[("origin", "lapce")], vec![of(1, "work", &last, "lapce")]);
+        assert_eq!(found(&repo, &by_address), ["work #1 Some(0)"]);
+        repo.git("reset -q --hard HEAD~1");
         repo.git("update-ref -d refs/remotes/origin/work");
         assert_eq!(found(&repo, &told), ["work #1 Some(3)"]);
     }
