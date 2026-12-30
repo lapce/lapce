@@ -159,7 +159,7 @@ mod tests {
         fs,
         io::Write,
         os::unix::fs::PermissionsExt,
-        path::Path,
+        path::{Path, PathBuf},
         process::{Command, Stdio},
         thread,
         time::Duration,
@@ -883,9 +883,9 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let kept = setup.folder.path().join("kept/github");
         let first = setup.ask_one();
         assert_eq!(first.pull_requests.len(), 4);
-        let file = files_below(&kept).into_iter();
-        let file = file.filter(|file| file.extension() == Some("json".as_ref()));
-        let file = file.last().unwrap();
+        let mut files = files_below(&kept).into_iter();
+        let is_json = |file: &PathBuf| file.extension() == Some("json".as_ref());
+        let file = files.find(is_json).unwrap();
         // In the way of the file, and then of the folder.
         fs::remove_file(&file).unwrap();
         fs::create_dir_all(file.join("within")).unwrap();
