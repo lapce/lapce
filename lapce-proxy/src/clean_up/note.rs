@@ -78,6 +78,14 @@ pub(super) struct Tree {
     pub(super) config: Option<Vec<u8>>,
     /// Who can look into it, on Unix.
     pub(super) mode: Option<u32>,
+    pub(super) above: Option<Above>,
+}
+
+/// The folder that has the worktree, by its real path, and where the disk of that is mounted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Above {
+    pub(super) folder: PathBuf,
+    pub(super) disk: PathBuf,
 }
 
 impl Tree {

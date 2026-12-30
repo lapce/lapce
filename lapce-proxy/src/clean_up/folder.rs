@@ -433,6 +433,44 @@ pub(super) fn disks() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Where the disk is mounted that has `folder`, by the real path. None if that cannot be told.
+#[cfg(unix)]
+pub(super) fn disk_of(folder: &Path) -> Option<PathBuf> {
+    let folder = folder.canonicalize().ok()?;
+    let mut ancestors = folder.ancestors();
+    ancestors.find(|at| is_mounted(at)).map(Path::to_path_buf)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn is_mounted(at: &Path) -> bool {
+    disks().iter().any(|disk| disk == at)
+}
+
+/// Not by the number of the disk alone, which can be another one after a restart.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn is_mounted(at: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let disk = |at: &Path| Some(at.metadata().ok()?.dev());
+    match at.parent() {
+        Some(above) => disk(at).is_some_and(|of| Some(of) != disk(above)),
+        None => true,
+    }
+}
+
+/// A disk can be mounted in a folder too, which is a kind of link.
+#[cfg(windows)]
+pub(super) fn disk_of(folder: &Path) -> Option<PathBuf> {
+    let has_link = folder.ancestors().any(Path::is_symlink);
+    let drive = folder.ancestors().last()?;
+    (!has_link && drive.has_root()).then(|| drive.to_path_buf())
+}
+
+#[cfg(windows)]
+pub(super) fn is_mounted(at: &Path) -> bool {
+    at.is_dir()
+}
+
 /// A space is "\040" there.
 #[cfg(target_os = "linux")]
 fn without_octals(text: &[u8]) -> Vec<u8> {
@@ -449,10 +487,33 @@ fn without_octals(text: &[u8]) -> Vec<u8> {
     plain
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use super::without_octals;
+    use super::{disk_of, is_mounted};
 
+    #[test]
+    fn a_folder_has_a_disk_that_is_mounted() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = disk_of(folder.path()).unwrap();
+        assert!(is_mounted(&disk), "{}", disk.display());
+        let folder = folder.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        assert!(folder.starts_with(&disk) && !is_mounted(&folder));
+        assert!(!is_mounted(&folder.join("none")));
+        assert_eq!(disk_of(&folder.join("none")).is_some(), cfg!(windows));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_in_another_is_the_one_that_counts() {
+        let disk = disk_of("/proc/self".as_ref());
+        assert_eq!(disk.as_deref(), Some("/proc".as_ref()));
+        assert_eq!(disk_of("/".as_ref()).as_deref(), Some("/".as_ref()));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_place_of_a_disk_can_have_a_space() {
         let plain =
