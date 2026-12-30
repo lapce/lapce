@@ -401,6 +401,8 @@ pub enum ProxyNotification {
     ListWork {
         bases: Option<Vec<(WorkId, ReviewBase)>>,
     },
+    /// Asks to be told of the pull requests at GitHub: what is known of them, and then what is new.
+    AskGithub {},
     LspCancel {
         id: i32,
     },
@@ -803,6 +805,10 @@ impl ProxyRpcHandler {
 
     pub fn list_work(&self, bases: Option<Vec<(WorkId, ReviewBase)>>) {
         self.notification(ProxyNotification::ListWork { bases });
+    }
+
+    pub fn ask_github(&self) {
+        self.notification(ProxyNotification::AskGithub {});
     }
 
     pub fn review(&self, base: Option<ReviewBase>) {

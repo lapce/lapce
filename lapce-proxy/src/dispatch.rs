@@ -49,7 +49,9 @@ use parking_lot::Mutex;
 use crate::{
     all_work::TellsAllWork,
     buffer::{Buffer, Saved, get_mod_time},
-    disk, new_worktree,
+    disk,
+    github::AsksGithub,
+    new_worktree,
     plugin::{PluginCatalogRpcHandler, catalog::PluginCatalog},
     quiet_paths::when_quiet,
     review::{self, Reviews, review_texts},
@@ -78,6 +80,7 @@ pub struct Dispatcher {
     last_diff: Arc<Mutex<DiffInfo>>,
     reviews: Arc<Reviews>,
     all_work: Arc<TellsAllWork>,
+    github: AsksGithub,
     window_id: usize,
     tab_id: usize,
 }
@@ -414,6 +417,11 @@ impl ProxyHandler for Dispatcher {
                 }
                 None => {}
             },
+            AskGithub {} => {
+                if let Some(workspace) = &self.workspace {
+                    self.github.ask(workspace, &self.core_rpc);
+                }
+            }
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_init(workspace) {
@@ -1476,6 +1484,7 @@ impl Dispatcher {
             last_diff: Default::default(),
             reviews: Default::default(),
             all_work: Default::default(),
+            github: Default::default(),
             window_id: 1,
             tab_id: 1,
         }

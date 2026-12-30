@@ -1,0 +1,384 @@
+//! Which repositories the remotes of a clone are, and what its branches are called there.
+
+use std::{cmp::Reverse, collections::HashMap, process::Command};
+
+use anyhow::Result;
+use git2::{BranchType, Config, Repository};
+use lapce_rpc::github::GithubRepository;
+use url::Url;
+
+use super::gh::{ENDS_AFTER, GITHUB, run_for_output};
+use crate::{
+    new_worktree::{of_no_repository, outlive_lapce},
+    review::all_default_branches,
+};
+
+/// A repository, with the remotes that are it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Found {
+    pub repository: GithubRepository,
+    pub remotes: Vec<String>,
+}
+
+/// The names of hosts by ssh's own config.
+#[derive(Default)]
+pub(super) struct SshHosts {
+    known: HashMap<String, String>,
+    #[cfg(test)]
+    pub(super) config: Option<std::path::PathBuf>,
+}
+
+impl SshHosts {
+    /// The name itself if ssh cannot tell another.
+    fn host(&mut self, name: &str) -> String {
+        if let Some(known) = self.known.get(name) {
+            return known.clone();
+        }
+        let host = self.ask(name).unwrap_or_else(|| name.to_string());
+        self.known.insert(name.to_string(), host.clone());
+        host
+    }
+
+    /// Without the network.
+    fn ask(&self, name: &str) -> Option<String> {
+        let mut command = Command::new("ssh");
+        #[cfg(test)]
+        if let Some(config) = &self.config {
+            command.arg("-F").arg(config);
+        }
+        command.args(["-G", name]);
+        of_no_repository(&mut command);
+        outlive_lapce(&mut command);
+        let ended = run_for_output(&mut command, "", ENDS_AFTER).ok()?;
+        let output = String::from_utf8(ended.output).ok()?;
+        let mut lines = output.lines();
+        let host = lines.find_map(|line| line.strip_prefix("hostname "))?;
+        Some(host.trim().to_string())
+    }
+}
+
+/// Those of the remotes as git has them, with what its config puts in the place of a part of them.
+pub(super) fn repositories(
+    repo: &Repository,
+    ssh: &mut SshHosts,
+) -> Result<Vec<Found>> {
+    let names = repo.remotes()?;
+    let mut names: Vec<_> = names.iter().flatten().flatten().collect();
+    names.sort_by_key(|name| *name != "origin");
+    let mut all: Vec<Found> = Vec::new();
+    for name in names {
+        let Some(repository) = of_remote(repo, name, ssh) else {
+            continue;
+        };
+        match all.iter_mut().find(|found| found.repository == repository) {
+            Some(found) => found.remotes.push(name.to_string()),
+            None => all.push(Found {
+                repository,
+                remotes: vec![name.to_string()],
+            }),
+        }
+    }
+    Ok(all)
+}
+
+fn of_remote(
+    repo: &Repository,
+    name: &str,
+    ssh: &mut SshHosts,
+) -> Option<GithubRepository> {
+    // `gh` writes the address in the place of the name if there is no remote.
+    let remote = repo.find_remote(name);
+    let remote = remote.or_else(|_| repo.remote_anonymous(name)).ok()?;
+    of_url(remote.url().ok()?, ssh)
+}
+
+/// None for what cannot be a repository of GitHub's, as a folder.
+fn of_url(url: &str, ssh: &mut SshHosts) -> Option<GithubRepository> {
+    let (is_ssh, host, path) = if url.contains("://") {
+        let url = Url::parse(url).ok()?;
+        let is_ssh = match url.scheme() {
+            "ssh" | "git+ssh" | "ssh+git" => true,
+            "https" | "http" | "git" => false,
+            _ => return None,
+        };
+        // `gh` knows no host by its port, and ssh's is not that of the questions.
+        if !is_ssh && url.port().is_some() {
+            return None;
+        }
+        (is_ssh, url.host_str()?.to_string(), url.path().to_string())
+    } else {
+        let (host, path) = url.split_once(':')?;
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        // One letter is a drive.
+        if host.len() < 2 || host.contains('/') {
+            return None;
+        }
+        (true, host.to_string(), path.to_string())
+    };
+    // It becomes a word of commands.
+    if !is_name(&host) || host.starts_with(['-', '.']) {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = path.split_once('/')?;
+    if !is_name(owner) || !is_name(name) {
+        return None;
+    }
+    let host = match own_name(&host) {
+        host if is_ssh && host != GITHUB => own_name(&ssh.host(&host)),
+        host => host,
+    };
+    (is_name(&host) && !host.starts_with(['-', '.'])).then(|| GithubRepository {
+        host,
+        owner: owner.to_string(),
+        name: name.to_string(),
+    })
+}
+
+fn is_name(name: &str) -> bool {
+    let is_part =
+        |letter: char| letter.is_ascii_alphanumeric() || "-_.".contains(letter);
+    !name.is_empty() && name.chars().all(is_part)
+}
+
+/// The host that is asked. GitHub has others for ssh over the port of HTTPS and for browsers.
+fn own_name(host: &str) -> String {
+    let host = host.to_ascii_lowercase();
+    match host.as_str() {
+        "ssh.github.com" | "www.github.com" => GITHUB.to_string(),
+        _ => host,
+    }
+}
+
+/// A branch that is here.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Branch {
+    /// What it is asked by: "refs/pull/5/head", or the names that it can have where it was pushed
+    /// to, as "refs/heads/work". That can be its own though it follows another one.
+    pub heads: Vec<String>,
+    /// The only repository that they are of.
+    pub of: Option<GithubRepository>,
+    pub commit: String,
+}
+
+/// All but the default ones, that with the latest commit first.
+pub(super) fn branches(
+    repo: &Repository,
+    ssh: &mut SshHosts,
+) -> Result<Vec<Branch>> {
+    let config = repo.config()?.snapshot()?;
+    let defaults = all_default_branches(repo)?;
+    let is_default = |name: &str| {
+        defaults.iter().any(|(full, ..)| {
+            let of_remote = full.strip_prefix("refs/remotes/");
+            let of_remote = of_remote.and_then(|name| name.split_once('/'));
+            of_remote.map(|(_, name)| name) == Some(name)
+                || full.strip_prefix("refs/heads/") == Some(name)
+        })
+    };
+    let mut all = Vec::new();
+    for branch in repo.branches(Some(BranchType::Local))? {
+        let (branch, _) = branch?;
+        // One that is no text cannot be a name at GitHub.
+        let Ok(Some(own)) = branch.name() else {
+            continue;
+        };
+        let Ok(commit) = branch.get().peel_to_commit() else {
+            continue;
+        };
+        let (mut heads, of) = heads(repo, &config, own, ssh);
+        heads.retain(|head| {
+            let name = head.strip_prefix("refs/heads/");
+            !name.is_some_and(is_default)
+        });
+        if heads.is_empty() {
+            continue;
+        }
+        let time = commit.time().seconds();
+        let commit = commit.id().to_string();
+        all.push((time, Branch { heads, of, commit }));
+    }
+    all.sort_by_key(|(time, _)| Reverse(*time));
+    Ok(all.into_iter().map(|(_, branch)| branch).collect())
+}
+
+/// By the config: the pull request that the branch `own` follows, or else the names that it can have
+/// where it was pushed to.
+fn heads(
+    repo: &Repository,
+    config: &Config,
+    own: &str,
+    ssh: &mut SshHosts,
+) -> (Vec<String>, Option<GithubRepository>) {
+    let of_branch = |key: &str| {
+        let found = config.get_string(&format!("branch.{own}.{key}"));
+        found.unwrap_or_default()
+    };
+    let (remote, merge) = (of_branch("remote"), of_branch("merge"));
+    if number_of(&merge).is_some()
+        && let Some(of) = of_remote(repo, &remote, ssh)
+    {
+        return (vec![merge], Some(of));
+    }
+    // By "." it follows another branch of this repository.
+    let followed = merge
+        .strip_prefix("refs/heads/")
+        .filter(|name| remote != "." && *name != own);
+    let names = followed.into_iter().chain([own]);
+    (
+        names.map(|name| format!("refs/heads/{name}")).collect(),
+        None,
+    )
+}
+
+/// Of "refs/pull/5/head".
+pub(super) fn number_of(head: &str) -> Option<u64> {
+    let number = head.strip_prefix("refs/pull/")?.strip_suffix("/head")?;
+    number.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use git2::Repository;
+
+    use super::{SshHosts, branches, of_url, repositories};
+    use crate::piece_of_work::tests::Repo;
+
+    /// Without asking ssh.
+    fn ssh(names: &[(&str, &str)]) -> SshHosts {
+        let names = names.iter();
+        let mut hosts = SshHosts::default();
+        hosts.known = names
+            .map(|(of, is)| (of.to_string(), is.to_string()))
+            .collect();
+        hosts
+    }
+
+    #[test]
+    fn a_repository_is_read_from_each_way_to_write_its_address() {
+        let mut ssh = ssh(&[
+            ("work", "github.com"),
+            ("over-443", "ssh.github.com"),
+            ("git.example.com", "git.example.com"),
+        ]);
+        let mut of = |url: &str| Some(of_url(url, &mut ssh)?.key());
+        let same = Some("github.com/lapce/lapce".to_string());
+        for url in [
+            "https://github.com/lapce/lapce",
+            "https://github.com/lapce/lapce.git",
+            "https://somebody:secret@github.com/lapce/lapce.git/",
+            "https://www.github.com/Lapce/Lapce",
+            "http://GitHub.com/lapce/lapce",
+            "git://github.com/lapce/lapce.git",
+            "git@github.com:lapce/lapce.git",
+            "github.com:/lapce/lapce",
+            "ssh://git@github.com/lapce/lapce.git",
+            "ssh://git@ssh.github.com:443/lapce/lapce.git",
+            "work:lapce/lapce.git",
+            "git@over-443:lapce/lapce",
+        ] {
+            assert_eq!(of(url), same, "{url}");
+        }
+        let other = Some("git.example.com/a/b.c".to_string());
+        assert_eq!(of("git@git.example.com:a/b.c.git"), other);
+        for url in [
+            "",
+            "/srv/git/lapce.git",
+            "../lapce",
+            "C:\\code\\lapce",
+            "C:/code/lapce",
+            "file:///srv/lapce/lapce",
+            "https://github.com/lapce",
+            "https://github.com/lapce/lapce/tree",
+            "https://git.example.com:8443/lapce/lapce",
+            "ssh://-oProxyCommand=x/lapce/lapce",
+            "-oProxyCommand=x:lapce/lapce",
+            "git@github.com:lapce/$(x)",
+            "ext::sh -c x",
+        ] {
+            assert_eq!(of(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn remotes_are_those_that_git_resolves() {
+        let mut repo = Repo::new();
+        repo.git("config url.https://github.com/.insteadOf gh:");
+        repo.git("remote add upstream gh:lapce/lapce");
+        repo.git("remote add origin git@github.com:me/lapce.git");
+        repo.git("remote add again https://github.com/LAPCE/lapce.git");
+        repo.git("remote add disk /srv/lapce/lapce");
+        let git = Repository::open(&repo.root).unwrap();
+        let found = repositories(&git, &mut ssh(&[])).unwrap();
+        let found = found
+            .iter()
+            .map(|of| (of.repository.key(), of.remotes.clone()));
+        let of = |key: &str, remotes: &[&str]| {
+            let remotes = remotes.iter().map(|name| name.to_string());
+            (key.to_string(), remotes.collect::<Vec<_>>())
+        };
+        assert_eq!(
+            found.collect::<Vec<_>>(),
+            [
+                of("github.com/me/lapce", &["origin"]),
+                of("github.com/lapce/lapce", &["again", "upstream"]),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_of_sshs_own_config_is_resolved_by_ssh() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config");
+        std::fs::write(&config, "Host work\n  HostName ssh.github.com\n").unwrap();
+        let mut ssh = SshHosts {
+            config: Some(config),
+            ..SshHosts::default()
+        };
+        let of = of_url("git@work:lapce/lapce", &mut ssh).unwrap();
+        assert_eq!(of.key(), "github.com/lapce/lapce");
+    }
+
+    #[test]
+    fn a_branch_is_asked_for_by_what_it_follows() {
+        let mut repo = Repo::new();
+        repo.git("remote add origin https://github.com/lapce/lapce");
+        let follow = |repo: &mut Repo, name: &str, remote: &str, merge: &str| {
+            repo.git(&format!("checkout -q -b {name} main"));
+            repo.commit();
+            repo.git(&format!("config branch.{name}.remote {remote}"));
+            repo.git(&format!("config branch.{name}.merge {merge}"));
+        };
+        follow(&mut repo, "by-number", "origin", "refs/pull/5/head");
+        let fork = "https://github.com/lapce/lapce.git";
+        follow(&mut repo, "by-address", fork, "refs/pull/6/head");
+        follow(&mut repo, "of-disk", "/srv/x", "refs/pull/7/head");
+        follow(&mut repo, "mine", "origin", "refs/heads/theirs");
+        follow(&mut repo, "from-main", "origin", "refs/heads/main");
+        follow(&mut repo, "on-top", ".", "refs/heads/mine");
+        repo.git("branch master main");
+        let git = Repository::open(&repo.root).unwrap();
+        let all = branches(&git, &mut ssh(&[])).unwrap();
+        let all = all.iter().map(|of| {
+            let of_one = of.of.as_ref().map(|of| of.key());
+            (of.heads.join(" "), of_one)
+        });
+        let named = |heads: &str| (heads.to_string(), None);
+        let numbered = |head: &str| {
+            (head.to_string(), Some("github.com/lapce/lapce".to_string()))
+        };
+        assert_eq!(
+            all.collect::<Vec<_>>(),
+            [
+                named("refs/heads/on-top"),
+                named("refs/heads/from-main"),
+                named("refs/heads/theirs refs/heads/mine"),
+                named("refs/heads/of-disk"),
+                numbered("refs/pull/6/head"),
+                numbered("refs/pull/5/head"),
+            ]
+        );
+    }
+}

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 alacritty_terminal = { workspace = true }
 anyhow             = { workspace = true }
+chrono             = { workspace = true }
 clap               = { workspace = true }
 crossbeam-channel  = { workspace = true }
 directories        = { workspace = true }
