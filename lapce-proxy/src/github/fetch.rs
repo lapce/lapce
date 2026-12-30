@@ -187,7 +187,7 @@ const STALLS_AFTER: Duration = Duration::from_secs(120);
 const STALLED: &str = "GitHub has not answered for two minutes.";
 
 /// Where fetches put what they get. One that was killed leaves its ref there.
-const FETCHED: &str = "refs/lapce/fetched/";
+const FETCHED: &str = "refs/lapce/fetch/";
 
 /// By its name, which begins with the time.
 fn remove_old_ones(repo: &Repository, now: i64) -> Result<()> {
@@ -512,6 +512,7 @@ mod tests {
                      'auth token --hostname github.com') exit {end} ;;\n\
                      --version) echo 'gh version 2.88.1 (2026-03-12)' ;;\n\
                      'auth git-credential get') cat > asked\n\
+                     echo \"$GH_PROMPT_DISABLED$GH_ENTERPRISE_TOKEN\" > env\n\
                      printf 'username=x\\npassword={TOKEN}\\n' ;;\n\
                      esac"
                 ),
@@ -714,7 +715,19 @@ mod tests {
         );
 
         setup.signed_in(true);
-        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        let trace = setup.beside.path().join("trace");
+        let traced = || {
+            let mut command = git();
+            command
+                .env("GIT_TRACE", &trace)
+                .env("GH_ENTERPRISE_TOKEN", "for another host");
+            command
+        };
+        assert_eq!(setup.fetch(&traced, &pr).as_deref(), Ok("patch-1"));
+        let trace = setup.read("trace");
+        assert!(trace.contains("fetch"), "the first try, by their own git");
+        assert!(!trace.contains("auth git-credential"), "{trace}");
+        assert_eq!(setup.read("env"), "1\n");
         assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
         assert!(setup.read("asked").contains("host=127.0.0.1"));
         let told = setup.read("told");
