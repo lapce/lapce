@@ -949,6 +949,7 @@ impl Doc {
             }
         } else {
             self.buffer.update(|buffer| buffer.set_pristine());
+            self.kept_is_another();
         }
         self.changed_on_disk.set(false);
         self.deleted.set(false);
@@ -1261,6 +1262,13 @@ impl Doc {
         }
     }
 
+    /// Has what is kept of the text be as it is now, in a moment.
+    pub fn kept_is_another(&self) {
+        if !self.content.with_untracked(DocContent::is_local) {
+            self.common.kept_soon.has_changed();
+        }
+    }
+
     /// What a session keeps of the text, if it is not saved.
     pub fn unsaved_text(&self) -> Option<UnsavedText> {
         // It is as unsaved as it was till the file's text is here.
@@ -1268,7 +1276,7 @@ impl Doc {
             return Some(kept.clone());
         }
         (!self.is_pristine()).then(|| UnsavedText {
-            text: self.buffer.with_untracked(|b| b.to_string()),
+            text: self.buffer.with_untracked(|b| b.text().clone()),
             was_on_disk: self.was_on_disk.get(),
             text_from: self.text_from.borrow().clone(),
         })
@@ -1287,6 +1295,7 @@ impl Doc {
     }
 
     fn on_update(&self) {
+        self.kept_is_another();
         Effect::batch(|| {
             self.parse();
             self.trigger_head_change();
@@ -2307,6 +2316,7 @@ impl Doc {
                             buffer.update(|buffer| {
                                 buffer.set_pristine();
                             });
+                            doc.common.kept_soon.at_once();
                             after();
                         }
                     }

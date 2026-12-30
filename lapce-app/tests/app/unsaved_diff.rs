@@ -541,10 +541,11 @@ pub fn a_diff_of_an_older_session_leaves_the_tab_behind_it_its_text() {
         let file = file.to_data(tab.main_split.clone(), id);
         // Lapce can be closed again before the files are read.
         let kept = diff.diff_editor_info().right_unsaved.unwrap();
-        assert_eq!(kept.text, "MINE alpha\n");
+        assert_eq!(kept.text.to_string(), "MINE alpha\n");
         let file = tab.main_split.editors.editor_untracked(file).unwrap();
         let kept = file.editor_info(tab);
-        assert_eq!(kept.unsaved.as_deref(), Some("MINE alpha\n"));
+        let text = kept.unsaved.as_ref().map(|text| text.to_string());
+        assert_eq!(text.as_deref(), Some("MINE alpha\n"));
         assert!(kept.was_on_disk, "a.txt was on disk");
     });
     wait_loaded(&mut lapce);
@@ -621,7 +622,7 @@ pub fn a_text_that_waits_for_its_file_keeps_a_diff_without_tabs() {
     diffs(&lapce, |diff| {
         let doc = diff.left.doc();
         doc.kept.replace(Some(UnsavedText {
-            text: "MINE alpha\n".to_string(),
+            text: "MINE alpha\n".into(),
             was_on_disk: true,
             text_from: None,
         }));
@@ -629,7 +630,7 @@ pub fn a_text_that_waits_for_its_file_keeps_a_diff_without_tabs() {
     compare(&mut lapce, "c.txt", "b.txt");
     let mut texts = diffs(&lapce, |diff| {
         let text = diff.left.doc().unsaved_text();
-        text.map(|unsaved| unsaved.text)
+        text.map(|unsaved| unsaved.text.to_string())
     });
     texts.sort();
     assert_eq!(texts, [None, Some("MINE alpha\n".to_string())]);

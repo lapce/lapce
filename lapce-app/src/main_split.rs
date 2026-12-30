@@ -398,7 +398,7 @@ impl Editors {
 /// The text of a document that a session kept, since it was not saved.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UnsavedText {
-    pub text: String,
+    pub text: Rope,
     pub was_on_disk: bool,
     /// What was on disk when the text was read from it or last saved, if the session says so.
     pub text_from: Option<DiskStamp>,
@@ -884,6 +884,16 @@ impl MainSplitData {
                             let Some(unsaved) = unsaved else {
                                 return;
                             };
+                            // Lapce can have ended right after a save.
+                            let is_the_files =
+                                local_doc.buffer.with_untracked(|b| {
+                                    String::from(b.text())
+                                        == String::from(&unsaved.text)
+                                });
+                            if on_disk && !read_only && is_the_files {
+                                local_doc.kept_is_another();
+                                return;
+                            }
                             if read_only {
                                 // The text says why there is no other.
                                 local_doc.unreadable.replace(Some(of_file));
@@ -1758,6 +1768,7 @@ impl MainSplitData {
 
     /// Removes a diff editor and its two editors, whose scopes end with its own.
     pub fn remove_diff_editor(&self, diff_editor_id: DiffEditorId) {
+        self.common.kept_soon.has_changed();
         let removed = self
             .diff_editors
             .try_update(|diff_editors| diff_editors.remove(&diff_editor_id))
@@ -1776,6 +1787,7 @@ impl MainSplitData {
     }
 
     pub fn remove_editor(&self, editor_id: EditorId) {
+        self.common.kept_soon.has_changed();
         if let Some(editor) = self.editors.remove(editor_id) {
             editor.save_doc_position();
 
@@ -2990,6 +3002,7 @@ impl MainSplitData {
                         buffer.set_pristine();
                     });
                     main_split.goes_on_as(&doc, path);
+                    main_split.common.kept_soon.at_once();
                     action();
                 }
             })

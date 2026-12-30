@@ -17,9 +17,10 @@ use crate::{
     driver::{Lapce, has_node},
     quit::{KEPT, answer, assert_question, ended, quit, wait_ended},
     tests::{
-        assert_nothing_asked, editors_on, give_answer, messages, on_disk,
-        open_confirmed, pass_time, read_first_tab, replace_with_a_folder, restart,
-        save, two_files, type_unsaved, wait_saved, with_first_tab,
+        assert_nothing_asked, close_focused_editor, editors_on, give_answer,
+        messages, on_disk, open_a_diff_editor, open_confirmed, pass_time,
+        read_first_tab, replace_with_a_folder, repository, restart, save, two_files,
+        type_unsaved, wait_saved, with_first_tab,
     },
 };
 
@@ -459,6 +460,20 @@ pub fn a_text_that_waits_for_its_file_is_asked_about() {
 }
 
 #[cfg(unix)]
+pub fn a_text_that_waits_for_its_file_stays_as_its_folder_is_deleted() {
+    let (mut lapce, held) = Held::start();
+    let folder = lapce.fixture.workspace().to_path_buf();
+    in_tab(&lapce, 0, move |tab| {
+        tab.main_split.close_unchanged_in(&folder)
+    });
+    held.release(&mut lapce);
+    wait_read(&mut lapce);
+    assert!(!is_asked(&lapce));
+    let mine = [texts(&[("a.txt", "MINE alpha\n")])];
+    assert_eq!(unsaved(&lapce), mine);
+}
+
+#[cfg(unix)]
 pub fn a_text_that_is_given_up_while_it_waits_does_not_come() {
     let (mut lapce, held) = Held::start();
     close_first_editor(&lapce);
@@ -739,6 +754,314 @@ pub fn a_text_whose_file_has_gone_is_saved_there() {
     lapce.wait_until_app("it is there again", |lapce| {
         on_disk(lapce, "a.txt").as_deref() == Some("MINE alpha\n")
     });
+}
+
+/// The texts that are on the disk for the next start.
+fn on_disk_unsaved(lapce: &Lapce) -> Vec<String> {
+    let files = std::fs::read_dir(db(lapce).join("unsaved"));
+    let paths = files.into_iter().flatten().map(|file| file.unwrap().path());
+    let is_text = |path: &PathBuf| {
+        let end = path.extension().and_then(|end| end.to_str());
+        end.is_some_and(|end| end.len() == 64)
+    };
+    let mut texts: Vec<_> = paths
+        .filter(is_text)
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[track_caller]
+fn wait_on_disk(lapce: &mut Lapce, what: &str, all: &[&str]) {
+    let db = db(lapce);
+    let is_there = |lapce: &Lapce| {
+        let has_list = std::fs::read_dir(db.join("unsaved"))
+            .into_iter()
+            .flatten()
+            .any(|file| file.unwrap().path().extension() == Some("tabs".as_ref()));
+        on_disk_unsaved(lapce) == all && has_list != all.is_empty()
+    };
+    lapce.wait_until_app(what, is_there);
+}
+
+/// As a person rests from typing.
+fn rest(lapce: &mut Lapce) {
+    for _ in 0..2 {
+        pass_time(lapce, 1000);
+    }
+}
+
+/// Windows lets nobody read a file that is locked. Such a one is made anew, as empty as a Lapce
+/// leaves it that is killed before it has written its name there.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let from = entry.unwrap().path();
+        let to = to.join(from.file_name().unwrap());
+        if from.is_dir() {
+            copy(&from, &to);
+        } else if from.extension() == Some("lock".as_ref()) {
+            std::fs::write(&to, "").unwrap();
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+/// Starts Lapce with what is on the disk now, as it is after a kill.
+fn kill(lapce: Lapce) -> Lapce {
+    let db = db(&lapce);
+    let now = db.with_file_name("db-now");
+    copy(&db, &now);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    LapceDb::global().write_all();
+    // Closes the locks: Windows can keep a folder in which a file is open.
+    LapceDb::global().begin();
+    std::fs::remove_dir_all(&db).unwrap();
+    std::fs::rename(now, db).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    wait_read(&mut lapce);
+    lapce
+}
+
+pub fn what_is_typed_is_there_after_a_kill() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "ONE ");
+    type_in(&mut lapce, 0, None, "NEW");
+    set_message(&lapce, 0, "why");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "both", &["NEW", "ONE alpha\n"]);
+    type_in(&mut lapce, 0, Some("a.txt"), "LAST ");
+    let lapce = kill(lapce);
+    let all = [("Untitled-1", "NEW"), ("a.txt", "ONE alpha\n")];
+    assert_eq!(unsaved(&lapce), [texts(&all)], "all but the last second's");
+    assert_eq!(message(&lapce, 0), "why");
+    // What came back is there once more, and a message alone is kept too.
+    let mut lapce = kill(lapce);
+    assert_eq!(unsaved(&lapce), [texts(&all)]);
+    rest(&mut lapce);
+    set_message(&lapce, 0, "why not");
+    rest(&mut lapce);
+    LapceDb::global().write_all();
+    let lapce = kill(lapce);
+    assert_eq!(message(&lapce, 0), "why not");
+    assert_eq!(unsaved(&lapce), [texts(&all)]);
+}
+
+pub fn typing_on_is_kept_every_ten_seconds() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    wait_read(&mut lapce);
+    rest(&mut lapce);
+    let mut begun = None;
+    for step in 1..=25 {
+        type_in(&mut lapce, 0, Some("a.txt"), "x");
+        pass_time(&mut lapce, 500);
+        LapceDb::global().write_all();
+        let kept = on_disk_unsaved(&lapce);
+        assert!(kept.len() <= 1, "{kept:?}");
+        if let Some(text) = kept.first() {
+            begun.get_or_insert((step, text.clone()));
+        }
+    }
+    let (step, text) = begun.expect("it was kept while typing went on");
+    assert!((15..=21).contains(&step), "{step}");
+    let letters = text.strip_suffix("alpha\n").unwrap().len();
+    assert!(step - letters <= 1, "{letters} at {step}");
+}
+
+pub fn a_text_that_is_the_disks_is_given_up() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    std::fs::write(lapce.fixture.workspace().join("a.txt"), "MINE alpha\n").unwrap();
+    let doc = |tab: &WindowTabData| tab.main_split.editors.in_tabs()[0].doc();
+    lapce.wait_until_app("the mark", move |lapce| {
+        in_tab(lapce, 0, move |tab| {
+            doc(tab).changed_on_disk.get_untracked()
+        })
+    });
+    rest(&mut lapce);
+    in_tab(&lapce, 0, move |tab| {
+        doc(tab).use_disk_text(Box::new(|| {}))
+    });
+    lapce.wait_until_app("it is the file's", |lapce| unsaved(lapce) == [vec![]]);
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing", &[]);
+}
+
+pub fn a_text_of_a_closed_difference_is_given_up() {
+    let mut lapce = Lapce::start(repository(true));
+    open_a_diff_editor(&mut lapce);
+    let is_loaded = |lapce: &Lapce| {
+        in_tab(lapce, 0, |tab| {
+            let mut all = tab.main_split.editors.in_tabs().into_iter();
+            all.all(|editor| editor.doc().loaded())
+        })
+    };
+    lapce.wait_until_app("the texts come", is_loaded);
+    lapce.settle();
+    type_unsaved(&mut lapce, "MINE ");
+    rest(&mut lapce);
+    LapceDb::global().write_all();
+    assert_eq!(on_disk_unsaved(&lapce).len(), 1);
+    close_focused_editor(&mut lapce);
+    give_answer(&mut lapce, "Don't Save");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing", &[]);
+}
+
+pub fn letters_composed_in_the_commit_message_are_kept() {
+    let mut lapce = Lapce::start(repository(true));
+    lapce.open_source_control();
+    lapce.click_node("MultilineTextInput \"Commit Message\"");
+    lapce.settle();
+    rest(&mut lapce);
+    compose(&mut lapce, "ni");
+    rest(&mut lapce);
+    LapceDb::global().write_all();
+    let lapce = kill(lapce);
+    assert_eq!(message(&lapce, 0), "ni");
+}
+
+/// Whatever was typed after the last time it was kept.
+pub fn a_text_is_given_up_as_soon_as_it_is_saved() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    type_in(&mut lapce, 0, Some("a.txt"), "MORE ");
+    lapce.focus_editor();
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "MORE MINE alpha\n");
+    wait_on_disk(&mut lapce, "nothing after the save", &[]);
+
+    type_in(&mut lapce, 0, None, "NEW");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the new text", &["NEW"]);
+    let path = lapce.fixture.workspace().join("new.txt");
+    in_tab(&lapce, 0, move |tab| {
+        let doc = tab.main_split.active_editor.get_untracked().unwrap().doc();
+        tab.main_split.save_as(doc, path, || {});
+    });
+    wait_on_disk(&mut lapce, "nothing after it has a name", &[]);
+    let lapce = kill(lapce);
+    assert_eq!(unsaved(&lapce), [vec![]]);
+}
+
+/// Before what was kept of it is gone.
+pub fn a_text_that_was_saved_just_before_a_kill_is_saved() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    LapceDb::global().hold_writes(true);
+    lapce.focus_editor();
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "MINE alpha\n");
+    assert_eq!(
+        on_disk_unsaved(&lapce),
+        ["MINE alpha\n"],
+        "it is not gone yet"
+    );
+    let mut lapce = kill(lapce);
+    LapceDb::global().hold_writes(false);
+    assert_eq!(unsaved(&lapce), [vec![]]);
+    let is_changed = in_tab(&lapce, 0, |tab| {
+        let editors = tab.main_split.editors.in_tabs();
+        let mut docs = editors.iter().map(|editor| editor.doc());
+        docs.any(|doc| doc.changed_on_disk.get_untracked())
+    });
+    assert!(!is_changed);
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing", &[]);
+}
+
+pub fn a_text_has_the_new_name_of_its_file_after_a_kill() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    crate::tests::rename(&mut lapce, "a.txt", "c.txt");
+    lapce.settle();
+    rest(&mut lapce);
+    LapceDb::global().write_all();
+    let lapce = kill(lapce);
+    assert_eq!(unsaved(&lapce), [texts(&[("c.txt", "MINE alpha\n")])]);
+}
+
+pub fn a_text_that_was_saved_or_given_up_does_not_come_after_a_kill() {
+    let mut lapce = Lapce::start(two_files());
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+    lapce.focus_editor();
+    save(&mut lapce);
+    wait_saved(&mut lapce, "a.txt", "MINE alpha\n");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing after a save", &[]);
+
+    type_in(&mut lapce, 0, Some("a.txt"), "MORE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["MORE MINE alpha\n"]);
+    lapce.press_command_key("z", &[]);
+    lapce.settle();
+    assert_eq!(unsaved(&lapce), [vec![]]);
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing after an undo", &[]);
+
+    type_in(&mut lapce, 0, None, "NEW");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the new text", &["NEW"]);
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    give_answer(&mut lapce, "Don't Save");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "nothing after a close", &[]);
+    let lapce = kill(lapce);
+    assert_eq!(unsaved(&lapce), [vec![]]);
+}
+
+pub fn what_is_typed_on_a_full_disk_is_kept_once_there_is_room() {
+    let mut lapce = Lapce::start(two_files());
+    LapceDb::global().fail_writes(true);
+    type_in(&mut lapce, 0, Some("a.txt"), "MINE ");
+    for _ in 0..12 {
+        pass_time(&mut lapce, 1000);
+        LapceDb::global().write_all();
+    }
+    assert!(on_disk_unsaved(&lapce).is_empty());
+    LapceDb::global().fail_writes(false);
+    LapceDb::global().try_again_after(std::time::Duration::from_millis(50));
+    wait_on_disk(&mut lapce, "the text", &["MINE alpha\n"]);
+}
+
+/// Of more than 20 MB, which rest for five seconds.
+pub fn a_long_text_is_written_less_often() {
+    let long = "a line of a long text\n".repeat(1_000_000);
+    let mut lapce = Lapce::start(two_files().file("long.txt", &long));
+    type_in(&mut lapce, 0, Some("long.txt"), "ONE ");
+    rest(&mut lapce);
+    let begins = |lapce: &Lapce| {
+        LapceDb::global().write_all();
+        let all = on_disk_unsaved(lapce);
+        all.iter()
+            .map(|text| text[..8].to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(begins(&lapce), ["ONE a li"]);
+    type_in(&mut lapce, 0, Some("long.txt"), "TWO ");
+    for _ in 0..4 {
+        pass_time(&mut lapce, 1000);
+    }
+    assert_eq!(begins(&lapce), ["ONE a li"]);
+    for _ in 0..2 {
+        pass_time(&mut lapce, 1000);
+    }
+    assert_eq!(begins(&lapce), ["TWO ONE "]);
 }
 
 pub fn each_of_three_commit_messages_is_there() {

@@ -14,17 +14,21 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use floem_rope::Rope;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
     id::WindowTabId,
-    stored_files::{StoredFiles, UNREADABLE, is_broken, is_missing, name_aside},
+    stored_files::{
+        StoredFiles, UNREADABLE, is_broken, is_missing, make_private_folder,
+        name_aside, private,
+    },
     unsaved_tabs::Unsaved,
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
@@ -60,7 +64,24 @@ struct Index {
 struct OpenTab {
     /// The one it has from the start, and over a restart of its window.
     name: String,
+    /// That of what was asked last to be kept. What was asked before it is of no use any more.
+    turn: u64,
     held: Option<Held>,
+    /// The texts that were kept last with their names, so that only another one is read through.
+    names: Names,
+}
+
+type Names = Vec<(Rope, String)>;
+
+impl OpenTab {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            turn: 0,
+            held: None,
+            names: Names::new(),
+        }
+    }
 }
 
 /// A tab that is about to be opened again with its window.
@@ -70,10 +91,20 @@ struct Awaited {
     takes_rest: bool,
 }
 
+/// The file of a lock, which is let go with this. A process that is just being made by another thread
+/// has the file open too, and would hold it for that moment.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// What an open window tab keeps.
 struct Held {
     name: String,
-    lock: File,
+    lock: Lock,
     /// The files of its texts, as they were last put.
     texts: HashSet<String>,
     message: String,
@@ -86,7 +117,7 @@ struct Free {
     name: String,
     tab: String,
     kept: Vec<Unsaved>,
-    lock: File,
+    lock: Lock,
     files: Vec<PathBuf>,
     /// Those that no list names.
     others: Vec<PathBuf>,
@@ -99,10 +130,16 @@ pub struct KeptTexts {
     tabs: Arc<Mutex<HashMap<WindowTabId, OpenTab>>>,
     awaited: Arc<Mutex<Vec<Awaited>>>,
     /// The locks of tabs that have ended, till all of theirs is on the disk.
-    ending: Arc<Mutex<HashMap<String, File>>>,
+    ending: Arc<Mutex<HashMap<String, Lock>>>,
     #[cfg(test)]
     has_no_locks: bool,
+    /// Runs after each look at a lock that is still held, with how many there were.
+    #[cfg(test)]
+    after_look: Arc<Mutex<Option<AfterLook>>>,
 }
+
+#[cfg(test)]
+type AfterLook = Box<dyn FnMut(usize) + Send>;
 
 const INDEX: &str = "tabs";
 const LOCK: &str = "lock";
@@ -119,6 +156,8 @@ impl KeptTexts {
             ending: Arc::default(),
             #[cfg(test)]
             has_no_locks: false,
+            #[cfg(test)]
+            after_look: Arc::default(),
         }
     }
 
@@ -191,7 +230,7 @@ impl KeptTexts {
         let mut all = before;
         all.extend(taken.iter().flat_map(|free| free.kept.iter().cloned()));
 
-        self.tabs.lock().insert(id, OpenTab { name, held: None });
+        self.tabs.lock().insert(id, OpenTab::new(name));
         let own = match self.keep(id, place, &all) {
             Ok(own) => own,
             Err(err) => return (all, Err(err)),
@@ -286,7 +325,7 @@ impl KeptTexts {
         let ending = self.ending.lock().remove(name);
         let lock = match ending {
             Some(lock) => Some(lock),
-            None => self.lock(name)?,
+            None => self.lock_of_an_ended(name)?,
         };
         let Some(lock) = lock else {
             return Ok(None);
@@ -301,11 +340,11 @@ impl KeptTexts {
         let mut files = vec![path.clone()];
         let mut is_whole = true;
         let mut failed = None;
-        let mut read = |text: &mut String| {
-            let file = self.file(name, text);
+        let mut read = |text: &mut Rope| {
+            let file = self.file(name, &text.to_string());
             match self.files.read_text(&file) {
                 Ok(read) => {
-                    *text = read;
+                    *text = Rope::from(read);
                     files.push(file);
                     true
                 }
@@ -353,7 +392,7 @@ impl KeptTexts {
     }
 
     /// Keeps `all` as what the open tab `id` has, and gives the files. What has no time is of now, if
-    /// it is not as it was.
+    /// it is not as it was. If it fails it is tried again later too.
     pub fn keep(
         &self,
         id: WindowTabId,
@@ -361,35 +400,107 @@ impl KeptTexts {
         all: &[Unsaved],
     ) -> Result<Vec<PathBuf>> {
         let mut tabs = self.tabs.lock();
+        let tab = tabs.entry(id);
+        let tab = tab.or_insert_with(|| OpenTab::new(new_name()));
+        tab.turn += 1;
+        let turn = tab.turn;
+        drop(tabs);
+        let kept = self.keep_in(turn, id, place, all);
+        if kept.is_err() {
+            self.keep_later(turn, id, place.clone(), all.to_vec());
+        }
+        kept
+    }
+
+    fn keep_later(
+        &self,
+        turn: u64,
+        id: WindowTabId,
+        place: Place,
+        all: Vec<Unsaved>,
+    ) {
+        let this = self.clone();
+        self.files.try_to_run(&[], move || {
+            let kept = this.keep_in(turn, id, &place, &all);
+            kept.map(drop).context("the unsaved texts can't be kept")
+        });
+    }
+
+    /// As [`Self::keep`], on the thread that writes, if the tab `id` is open and nothing newer is
+    /// kept till then. Gives the bytes of the texts that are others than those kept last.
+    pub fn keep_soon(
+        &self,
+        id: WindowTabId,
+        place: Place,
+        mut unsaved: Unsaved,
+    ) -> usize {
+        let mut tabs = self.tabs.lock();
+        let Some(tab) = tabs.get_mut(&id) else {
+            return 0;
+        };
+        tab.turn += 1;
+        let turn = tab.turn;
+        let texts = unsaved.tabs.iter_mut().flat_map(|tab| tab.texts());
+        let is_kept =
+            |text: &Rope| tab.names.iter().any(|(kept, _)| kept.ptr_eq(text));
+        let bytes = texts.filter(|text| !is_kept(text)).map(|text| text.len());
+        let bytes = bytes.sum();
+        drop(tabs);
+        self.keep_later(turn, id, place, vec![unsaved]);
+        bytes
+    }
+
+    fn keep_in(
+        &self,
+        turn: u64,
+        id: WindowTabId,
+        place: &Place,
+        all: &[Unsaved],
+    ) -> Result<Vec<PathBuf>> {
         let mut kept: Vec<_> =
             all.iter().filter(|one| !one.is_empty()).cloned().collect();
-        let tab = tabs.get(&id);
-        let is_held = tab.is_some_and(|tab| tab.held.is_some());
-        if !is_held && kept.is_empty() {
+        let names_before = match self.tabs.lock().get(&id) {
+            Some(tab) if tab.turn == turn => tab.names.clone(),
+            _ => return Ok(Vec::new()),
+        };
+        // Without the lock, which is asked for where letters are drawn: a text can be long.
+        let mut names = Names::new();
+        let texts = kept.iter_mut().flat_map(|one| &mut one.tabs);
+        for text in texts.flat_map(|tab| tab.texts()) {
+            let known = names.iter().chain(&names_before);
+            let known = known.into_iter().find(|(known, _)| known.ptr_eq(text));
+            let name = match known {
+                Some((_, name)) => name.clone(),
+                None => digest(text),
+            };
+            names.push((std::mem::replace(text, Rope::from(&name)), name));
+        }
+
+        let mut tabs = self.tabs.lock();
+        let Some(tab) = tabs.get(&id).filter(|tab| tab.turn == turn) else {
             return Ok(Vec::new());
+        };
+        let made = match &tab.held {
+            Some(_) => None,
+            None if kept.is_empty() => return Ok(Vec::new()),
+            None => Some(self.make(&tabs)?),
+        };
+        let Some(tab) = tabs.get_mut(&id) else {
+            return Ok(Vec::new());
+        };
+        if made.is_some() {
+            tab.held = made;
         }
-        if !is_held {
-            let name = tab.map_or_else(new_name, |tab| tab.name.clone());
-            let held = Some(self.make(&tabs)?);
-            tabs.insert(id, OpenTab { name, held });
-        }
-        let tab = tabs.get_mut(&id).expect("it is there now");
         let tab_name = tab.name.clone();
         let held = tab.held.as_mut().expect("it has one now");
-        let mut files = Vec::new();
+        let mut texts = Vec::new();
         let mut now = HashSet::new();
-        let tabs = kept.iter_mut().flat_map(|one| &mut one.tabs);
-        for text in tabs.flat_map(|tab| tab.texts()) {
-            let name = format!("{:x}", Sha256::digest(text.as_bytes()));
-            let path = self.file(&held.name, &name);
-            let text = std::mem::replace(text, name.clone());
+        for (text, name) in &names {
             if now.insert(name.clone()) {
-                if !held.texts.contains(&name) {
-                    self.files.put_text(path.clone(), text);
-                }
-                files.push(path);
+                texts.push((self.file(&held.name, name), text.clone()));
             }
         }
+        tab.names = names;
         let messages = kept.iter().map(|one| one.commit_message.as_str());
         let messages = messages.filter(|message| !message.trim().is_empty());
         let message = messages.collect::<Vec<_>>().join("\0");
@@ -404,29 +515,45 @@ impl KeptTexts {
         }
         (held.message, held.written) = (message, written);
         let index = self.file(&held.name, INDEX);
+        let mut files = Vec::new();
         if !kept.is_empty() {
             let of_tab = Index {
                 place: place.clone(),
                 tab: tab_name,
                 kept,
             };
-            self.files.put_safely(index.clone(), of_tab, &files);
-            files.push(index.clone());
+            self.files.put_list(index.clone(), of_tab, texts);
+            files.push(index);
             held.is_there = true;
         } else if held.is_there {
-            self.files.remove(index.clone(), &[]);
+            self.files.end_list(index);
             held.is_there = false;
-        }
-        for gone in held.texts.difference(&now) {
-            let index = std::slice::from_ref(&index);
-            self.files.remove(self.file(&held.name, gone), index);
         }
         held.texts = now;
         Ok(files)
     }
 
+    /// As [`Self::lock`]. One of a process that has ended can be held for a moment still, by another
+    /// that it was just making.
+    fn lock_of_an_ended(&self, name: &str) -> Result<Option<Lock>> {
+        for _look in 1..=5 {
+            let lock = self.lock(name)?;
+            let owner = fs::read_to_string(self.file(name, LOCK));
+            let owner = owner.ok().and_then(|owner| owner.parse::<Owner>().ok());
+            if lock.is_some() || owner.is_none_or(|owner| owner.lives()) {
+                return Ok(lock);
+            }
+            #[cfg(test)]
+            if let Some(after_look) = &mut *self.after_look.lock() {
+                after_look(_look);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(None)
+    }
+
     /// The lock of `name`, or none if another has it.
-    fn lock(&self, name: &str) -> Result<Option<File>> {
+    fn lock(&self, name: &str) -> Result<Option<Lock>> {
         self.lock_beside(name, || has(&self.tabs.lock(), name))
     }
 
@@ -435,14 +562,11 @@ impl KeptTexts {
         &self,
         name: &str,
         is_ours: impl Fn() -> bool,
-    ) -> Result<Option<File>> {
+    ) -> Result<Option<Lock>> {
         let path = self.file(name, LOCK);
-        let mut file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)?;
+        let mut options = private();
+        let options = options.create(true).truncate(false).read(true);
+        let mut file = options.open(&path)?;
         let locked = file.try_lock();
         #[cfg(test)]
         let locked = match self.has_no_locks {
@@ -468,16 +592,16 @@ impl KeptTexts {
                 }
                 file.rewind()?;
                 sign(&mut file, false)?;
-                return Ok(Some(file));
+                return Ok(Some(Lock(file)));
             }
         }
         sign(&mut file, true)?;
-        Ok(Some(file))
+        Ok(Some(Lock(file)))
     }
 
     /// Begins to keep by a name of its own.
     fn make(&self, tabs: &HashMap<WindowTabId, OpenTab>) -> Result<Held> {
-        fs::create_dir_all(&self.folder)?;
+        make_private_folder(&self.folder)?;
         loop {
             let name = new_name();
             if let Some(lock) = self.lock_beside(&name, || has(tabs, &name))? {
@@ -502,13 +626,11 @@ impl KeptTexts {
         let Held {
             name,
             lock,
-            texts,
             is_there,
             ..
         } = held;
         let lock_file = self.file(&name, LOCK);
-        let mut after = vec![self.file(&name, INDEX)];
-        after.extend(texts.iter().map(|text| self.file(&name, text)));
+        let after = [self.file(&name, INDEX)];
         self.ending.lock().insert(name.clone(), lock);
         let ending = self.ending.clone();
         self.files.run(&after, move || {
@@ -520,6 +642,15 @@ impl KeptTexts {
             ending.remove(&name);
         });
     }
+}
+
+/// The end of the name of the file of `text`, which is another for another text.
+fn digest(text: &Rope) -> String {
+    let mut hasher = Sha256::new();
+    for part in text.iter_chunks(..) {
+        hasher.update(part.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// Whether one of `tabs` keeps by `name`.
@@ -654,7 +785,7 @@ mod tests {
     }
 
     fn typed(texts: &[&str]) -> Vec<Unsaved> {
-        let tab = |text: &&str| untitled(text, format!("text of {text}"));
+        let tab = |text: &&str| untitled(text, format!("text of {text}").into());
         vec![Unsaved {
             tabs: texts.iter().map(tab).collect(),
             ..Default::default()
@@ -665,7 +796,7 @@ mod tests {
         let tabs = all.into_iter().flat_map(|one| one.tabs);
         let texts = |mut tab: crate::editor_tab::EditorTabChildInfo| {
             let texts = tab.texts().into_iter();
-            texts.map(|text| text.clone()).collect::<Vec<_>>()
+            texts.map(|text| text.to_string()).collect::<Vec<_>>()
         };
         tabs.flat_map(texts).collect()
     }
@@ -734,6 +865,83 @@ mod tests {
     }
 
     #[test]
+    fn what_was_asked_before_the_last_time_or_the_end_is_not_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let [one, two] = [(); 2].map(|()| WindowTabId::next());
+        let soon = |text| {
+            let unsaved = typed(&[text]).remove(0);
+            kept.keep_soon(one, place("/a"), unsaved)
+        };
+        assert_eq!(soon("w"), 0);
+        assert_eq!(files(&kept), 0, "it is not open");
+        assert!(open(&kept, one, "/a").is_empty());
+        assert_eq!(soon("x"), "text of x".len());
+        assert_eq!(files(&kept), 3, "a list, a lock and a text");
+        // The thread waits here, as on a slow disk.
+        let writing = kept.files.hold_writing();
+        soon("y");
+        kept.keep(one, &place("/a"), &typed(&["z"])).unwrap();
+        drop(writing);
+        assert_eq!(files(&kept), 3);
+        let writing = kept.files.hold_writing();
+        soon("late");
+        kept.end(one);
+        drop(writing);
+        assert_eq!(open(&kept, two, "/a"), ["text of z"]);
+        assert_eq!(files(&kept), 3);
+    }
+
+    #[test]
+    fn a_text_that_is_as_it_was_is_not_read_or_written_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let one = WindowTabId::next();
+        let mut all = typed(&["x", "y"]);
+        kept.keep(one, &place("/a"), &all).unwrap();
+        let names = |kept: &KeptTexts| kept.tabs.lock()[&one].names.clone();
+        let before = names(&kept);
+        // As far as its name goes, it is what it was.
+        kept.tabs.lock().get_mut(&one).unwrap().names[0].1 = "known".to_string();
+        *all[0].tabs[1].texts()[0] = Rope::from("text of z");
+        kept.keep(one, &place("/a"), &all).unwrap();
+        let now = names(&kept);
+        assert_eq!(now[0].1, "known");
+        assert!(now[1].1 != before[1].1 && now[1].1.len() == 64);
+        assert_eq!(digest(&Rope::from("text of y")), before[1].1);
+    }
+
+    /// Run by hand, in release.
+    #[test]
+    #[ignore]
+    fn time_of_a_long_text() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let one = WindowTabId::next();
+        kept.keep(one, &place("/a"), &[]).unwrap();
+        let mut text = Rope::from("a line of a long text\n".repeat(500_000));
+        for _ in 0..5 {
+            text.edit(5..5, "x");
+            let begun = std::time::Instant::now();
+            let unsaved = Unsaved {
+                tabs: vec![untitled("long", text.clone())],
+                ..Default::default()
+            };
+            kept.keep_soon(one, place("/a"), unsaved);
+            let asked = begun.elapsed();
+            let begun = std::time::Instant::now();
+            text.edit(5..5, "y");
+            let letter = begun.elapsed();
+            let begun = std::time::Instant::now();
+            kept.files.write_all().unwrap();
+            println!(
+                "asked {asked:?}, letter {letter:?}, all {:?}",
+                begun.elapsed()
+            );
+        }
+    }
+
+    #[test]
     fn a_difference_keeps_the_side_that_can_be_read() {
         use crate::{doc::DocContent, editor::diff::DiffEditorInfo};
         let side = |name: &str| DocContent::File {
@@ -742,7 +950,7 @@ mod tests {
         };
         let text = |text: &str| {
             Some(UnsavedText {
-                text: text.to_string(),
+                text: text.into(),
                 was_on_disk: true,
                 text_from: None,
             })
@@ -860,7 +1068,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn what_cannot_be_read_for_a_moment_is_left_for_the_next_time() {
-        use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
         let kept = kept_in(folder.path());
         let one = WindowTabId::next();
@@ -869,17 +1076,164 @@ mod tests {
         let all = files(&kept);
         let paths = fs::read_dir(&kept.folder).unwrap();
         let paths: Vec<_> = paths.map(|file| file.unwrap().path()).collect();
+        let aside = folder.path().join("aside");
         for path in &paths {
-            let set = |mode| {
-                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
-            };
-            set(0o000);
+            fs::rename(path, &aside).unwrap();
+            // Root cannot read a link to itself either.
+            std::os::unix::fs::symlink(path, path).unwrap();
             assert!(open(&kept, WindowTabId::next(), "/a").is_empty());
-            set(0o600);
+            fs::remove_file(path).unwrap();
+            fs::rename(&aside, path).unwrap();
             assert_eq!(files(&kept), all);
         }
         let last = open(&kept, WindowTabId::next(), "/a");
         assert_eq!(last, ["text of x", "text of y"]);
+    }
+
+    #[test]
+    fn many_pauses_on_a_full_disk_leave_as_much_waiting_as_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let [one, two] = [(); 2].map(|()| WindowTabId::next());
+        let soon = |text: &str| {
+            kept.keep_soon(one, place("/a"), typed(&["same", text]).remove(0));
+            let _ = kept.files.write_all();
+            kept.files.count_waiting()
+        };
+        assert!(open(&kept, one, "/a").is_empty());
+        for is_there_before in [false, true] {
+            kept.files.fail_writes(true);
+            let round = if is_there_before { "b" } else { "a" };
+            let after_one = soon(round);
+            assert!(after_one > 0);
+            for n in 1..6 {
+                let waiting = soon(&format!("{round}{n}"));
+                assert_eq!(waiting, after_one, "{is_there_before}");
+            }
+            kept.files.fail_writes(false);
+            assert_eq!(files(&kept), 4, "a list, a lock and two texts");
+            assert_eq!(kept.files.count_waiting(), 0);
+        }
+        kept.end(one);
+        assert_eq!(open(&kept, two, "/a"), ["text of same", "text of b5"]);
+    }
+
+    #[test]
+    fn it_is_kept_once_its_folder_can_be_made() {
+        for is_soon in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let kept = kept_in(folder.path());
+            kept.files.try_again_after(Duration::from_millis(20));
+            let one = WindowTabId::next();
+            kept.tabs
+                .lock()
+                .insert(one, OpenTab::new("a tab".to_string()));
+            fs::write(&kept.folder, "in its way").unwrap();
+            match is_soon {
+                true => {
+                    kept.keep_soon(one, place("/a"), typed(&["x"]).remove(0));
+                }
+                false => {
+                    let failed = kept.keep(one, &place("/a"), &typed(&["x"]));
+                    assert!(failed.is_err());
+                }
+            }
+            assert!(kept.files.write_all().is_err());
+            fs::remove_file(&kept.folder).unwrap();
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            while kept.names().is_empty() {
+                assert!(std::time::Instant::now() < end, "not tried again");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            kept.end(one);
+            assert_eq!(open(&kept, WindowTabId::next(), "/a"), ["text of x"]);
+        }
+    }
+
+    /// As a program that is started then has it, till it runs.
+    #[test]
+    fn a_lock_goes_though_another_has_its_file_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let [one, two, three] = [(); 3].map(|()| WindowTabId::next());
+        kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        let also = |id| {
+            let tabs = kept.tabs.lock();
+            tabs[&id].held.as_ref().unwrap().lock.0.try_clone().unwrap()
+        };
+        let _of_child = also(one);
+        kept.end(one);
+        kept.files.write_all().unwrap();
+        assert_eq!(open(&kept, two, "/a"), ["text of x"]);
+        kept.files.write_all().unwrap();
+        let _of_child = also(two);
+        kept.begin();
+        assert_eq!(open(&kept, three, "/a"), ["text of x"]);
+    }
+
+    /// The system closes the files of one that was killed, and not those of its child.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_outlives_its_process_for_a_moment_is_waited_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let one = WindowTabId::next();
+        kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        kept.end(one);
+        kept.files.write_all().unwrap();
+        let path = kept.file(&kept.names()[0], LOCK);
+        let of = |process| Owner {
+            process,
+            machine: machine(),
+        };
+        // What it finds as the lock goes after so many looks, and how many there were.
+        let open_of = |process: u32, goes_after: usize| {
+            fs::write(&path, of(process).to_string()).unwrap();
+            let held = File::open(&path).unwrap();
+            held.try_lock().unwrap();
+            let looks = Arc::new(Mutex::new(0));
+            let of_hook = looks.clone();
+            *kept.after_look.lock() = Some(Box::new(move |look| {
+                *of_hook.lock() = look;
+                if look == goes_after {
+                    // A program that is just being started can have the file open too.
+                    held.unlock().unwrap();
+                }
+            }));
+            let all = open(&kept, WindowTabId::next(), "/a");
+            *kept.after_look.lock() = None;
+            let looks = *looks.lock();
+            (all, looks)
+        };
+        assert_eq!(open_of(std::process::id(), 1), (vec![], 0), "it has it");
+        let ended = i32::MAX as u32;
+        assert_eq!(open_of(ended, usize::MAX), (vec![], 5));
+        assert_eq!(open_of(ended, 2), (vec!["text of x".to_string()], 2));
+    }
+
+    /// What is typed in a file that nobody else can read is not for others here either.
+    #[cfg(unix)]
+    #[test]
+    fn only_their_owner_can_read_the_kept_texts() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let mode =
+            |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        let set = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        // As an older Lapce made it.
+        fs::create_dir(&kept.folder).unwrap();
+        set(&kept.folder, 0o755);
+        let one = WindowTabId::next();
+        kept.keep(one, &place("/a"), &typed(&["x"])).unwrap();
+        assert_eq!(files(&kept), 3);
+        assert_eq!(mode(&kept.folder), 0o700);
+        for file in fs::read_dir(&kept.folder).unwrap() {
+            let path = file.unwrap().path();
+            assert_eq!(mode(&path), 0o600, "{}", path.display());
+        }
     }
 
     #[test]

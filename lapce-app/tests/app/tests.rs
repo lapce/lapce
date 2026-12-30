@@ -1884,6 +1884,8 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_text_that_waits_for_its_file_is_asked_about", crate::kept_texts::a_text_that_waits_for_its_file_is_asked_about),
     #[cfg(unix)]
+    Test::headless_only("a_text_that_waits_for_its_file_stays_as_its_folder_is_deleted", crate::kept_texts::a_text_that_waits_for_its_file_stays_as_its_folder_is_deleted),
+    #[cfg(unix)]
     Test::headless_only("a_text_that_is_given_up_while_it_waits_does_not_come", crate::kept_texts::a_text_that_is_given_up_while_it_waits_does_not_come),
     #[cfg(unix)]
     Test::headless_only("a_text_that_waits_for_its_file_is_saved_once_that_is_read", crate::kept_texts::a_text_that_waits_for_its_file_is_saved_once_that_is_read),
@@ -1898,6 +1900,17 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_full_disk_keeps_lapce_open_at_a_quit", crate::kept_texts::a_full_disk_keeps_lapce_open_at_a_quit),
     Test::headless_only("a_full_disk_does_not_hold_a_quit_with_nothing_unsaved", crate::kept_texts::a_full_disk_does_not_hold_a_quit_with_nothing_unsaved),
     Test::headless_only("no_text_is_lost_over_many_steps", crate::kept_texts::no_text_is_lost_over_many_steps),
+    Test::headless_only("what_is_typed_is_there_after_a_kill", crate::kept_texts::what_is_typed_is_there_after_a_kill),
+    Test::headless_only("typing_on_is_kept_every_ten_seconds", crate::kept_texts::typing_on_is_kept_every_ten_seconds),
+    Test::headless_only("a_text_that_is_the_disks_is_given_up", crate::kept_texts::a_text_that_is_the_disks_is_given_up),
+    Test::headless_only("a_text_of_a_closed_difference_is_given_up", crate::kept_texts::a_text_of_a_closed_difference_is_given_up),
+    Test::headless_only("letters_composed_in_the_commit_message_are_kept", crate::kept_texts::letters_composed_in_the_commit_message_are_kept),
+    Test::headless_only("a_text_is_given_up_as_soon_as_it_is_saved", crate::kept_texts::a_text_is_given_up_as_soon_as_it_is_saved),
+    Test::headless_only("a_text_that_was_saved_just_before_a_kill_is_saved", crate::kept_texts::a_text_that_was_saved_just_before_a_kill_is_saved),
+    Test::headless_only("a_text_has_the_new_name_of_its_file_after_a_kill", crate::kept_texts::a_text_has_the_new_name_of_its_file_after_a_kill),
+    Test::headless_only("a_text_that_was_saved_or_given_up_does_not_come_after_a_kill", crate::kept_texts::a_text_that_was_saved_or_given_up_does_not_come_after_a_kill),
+    Test::headless_only("what_is_typed_on_a_full_disk_is_kept_once_there_is_room", crate::kept_texts::what_is_typed_on_a_full_disk_is_kept_once_there_is_room),
+    Test::headless_only("a_long_text_is_written_less_often", crate::kept_texts::a_long_text_is_written_less_often),
     Test::headless_only("each_of_three_commit_messages_is_there", crate::kept_texts::each_of_three_commit_messages_is_there),
     Test::headless_only("a_text_that_waits_for_its_file_keeps_a_diff_without_tabs", crate::unsaved_diff::a_text_that_waits_for_its_file_keeps_a_diff_without_tabs),
     Test::headless_only("each_window_tab_has_its_own_texts_after_a_restart", crate::kept_texts::each_window_tab_has_its_own_texts_after_a_restart),
@@ -14797,7 +14810,7 @@ fn a_file_dropped_over_an_editor_opens() {
 }
 
 /// Renames `from` to `to`, both relative to the workspace, as the explorer does.
-fn rename(lapce: &mut Lapce, from: &str, to: &str) {
+pub fn rename(lapce: &mut Lapce, from: &str, to: &str) {
     ask_for_rename(lapce, from, to);
     let workspace = lapce.fixture.workspace().to_path_buf();
     let (from, to) = (workspace.join(from), workspace.join(to));

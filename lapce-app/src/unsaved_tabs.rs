@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use floem_rope::Rope;
 use lapce_rpc::buffer::BufferId;
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +50,7 @@ impl Unsaved {
                 commit_message = message;
             } else if !message.trim().is_empty() && message != commit_message {
                 // Beside its own tabs too: one can be an earlier message.
-                split.add_unsaved(vec![untitled(COMMIT_MESSAGE, message)]);
+                split.add_unsaved(vec![untitled(COMMIT_MESSAGE, message.into())]);
             }
         }
         split.leave_out_untitled_without_text();
@@ -187,7 +188,7 @@ impl EditorTabChildInfo {
     }
 
     /// The unsaved texts themselves.
-    pub fn texts(&mut self) -> Vec<&mut String> {
+    pub fn texts(&mut self) -> Vec<&mut Rope> {
         match self {
             EditorTabChildInfo::Editor(info) => info.unsaved.iter_mut().collect(),
             EditorTabChildInfo::DiffEditor(info) => {
@@ -202,7 +203,7 @@ impl EditorTabChildInfo {
     }
 
     /// Leaves out the texts that `is_to_stay` is not said of.
-    pub fn retain_texts(&mut self, mut is_to_stay: impl FnMut(&mut String) -> bool) {
+    pub fn retain_texts(&mut self, mut is_to_stay: impl FnMut(&mut Rope) -> bool) {
         match self {
             EditorTabChildInfo::Editor(info) => {
                 info.unsaved.take_if(|text| !is_to_stay(text));
@@ -269,7 +270,7 @@ impl EditorTabChildInfo {
     }
 }
 
-pub fn untitled(name: &str, text: String) -> EditorTabChildInfo {
+pub fn untitled(name: &str, text: Rope) -> EditorTabChildInfo {
     EditorTabChildInfo::Editor(EditorInfo {
         content: DocContent::Scratch {
             id: BufferId::next(),
@@ -352,7 +353,7 @@ fn beside<'a>(
                 && matches!(called, Called::Untitled(_));
             match text {
                 Some(text) => {
-                    texts.insert(called, text.text);
+                    texts.insert(called, text.text.to_string());
                 }
                 None if is_empty_untitled => {
                     texts.entry(called).or_default();
@@ -374,7 +375,7 @@ fn beside<'a>(
             .map(|(content, text)| {
                 let called = Called::of(content)?;
                 let own = texts.get(&called)?;
-                let text = text?.text;
+                let text = text?.text.to_string();
                 (*own != text).then_some((called, text))
             })
             .collect();
@@ -432,11 +433,12 @@ mod tests {
 
     /// An editor of the file at a path, or of an untitled file by its name.
     fn tab(name: &str, text: Option<&str>) -> EditorTabChildInfo {
-        let EditorTabChildInfo::Editor(info) = untitled(name, String::new()) else {
+        let EditorTabChildInfo::Editor(info) = untitled(name, Rope::default())
+        else {
             unreachable!();
         };
         EditorTabChildInfo::Editor(EditorInfo {
-            unsaved: text.map(str::to_string),
+            unsaved: text.map(Rope::from),
             content: match name.starts_with('/') {
                 true => file(name),
                 false => info.content,
@@ -598,7 +600,7 @@ mod tests {
     fn each_side_of_a_difference_has_its_text() {
         let diff = |left: Option<&str>, right: Option<&str>| {
             let text = |text: &str| UnsavedText {
-                text: text.to_string(),
+                text: text.into(),
                 was_on_disk: true,
                 text_from: None,
             };

@@ -186,7 +186,7 @@ impl LapceDb {
 
     /// Writes all that was saved so far.
     #[cfg(feature = "test-support")]
-    pub(crate) fn write_all(&self) {
+    pub fn write_all(&self) {
         if let Err(err) = self.files.write_all() {
             tracing::error!("{err:?}");
         }
@@ -196,6 +196,12 @@ impl LapceDb {
     #[cfg(feature = "test-support")]
     pub fn fail_writes(&self, fails: bool) {
         self.files.fail_writes(fails);
+    }
+
+    /// Has what could not be kept be tried again after `again`.
+    #[cfg(feature = "test-support")]
+    pub fn try_again_after(&self, again: std::time::Duration) {
+        self.files.try_again_after(again);
     }
 
     /// Begins with no window tab.
@@ -295,8 +301,16 @@ impl LapceDb {
         Ok(())
     }
 
+    /// Keeps what `tab` has that is not saved, in a while, and gives the bytes that are to be written.
+    pub fn keep_unsaved_soon(&self, tab: &WindowTabData) -> usize {
+        let place = Place::of(&tab.workspace);
+        self.unsaved
+            .keep_soon(tab.window_tab_id, place, tab.unsaved())
+    }
+
     /// Keeps what `tab` has, which ends, for the next one in its place.
     pub fn end_tab(&self, tab: &WindowTabData) {
+        tab.common.kept_soon.end();
         tab.end_compositions();
         if let Err(err) = self.save_window_tab(tab) {
             tracing::error!("{err:?}");

@@ -424,7 +424,8 @@ pub fn a_folders_window_closed_beside_another_keeps_its_unsaved_text() {
             let tabs = windows.values().flat_map(|w| w.window_tabs.get_untracked());
             let docs = tabs.flat_map(|(_, tab)| tab.main_split.editors.in_tabs());
             docs.map(|editor| editor.doc()).any(|doc| {
-                doc.unsaved_text().is_some_and(|u| u.text == "MINE alpha\n")
+                doc.unsaved_text()
+                    .is_some_and(|u| u.text.to_string() == "MINE alpha\n")
             })
         })
     });
