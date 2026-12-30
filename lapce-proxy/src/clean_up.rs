@@ -564,6 +564,57 @@ mod tests {
         assert_eq!(setup.ask("on", None), None, "as a new one");
     }
 
+    /// Of "in", which is checked out in the clone's own folder.
+    #[track_caller]
+    fn assert_goes_by_its_pull_request(mut setup: Setup) {
+        let root = setup.repo.root.clone();
+        setup.commit_in(&root, "its");
+        let tip = setup.tip("in");
+        setup.commit_in(&root, "nowhere-else");
+        setup.repo.git("checkout -q --detach");
+        let more = never("1 commit not in #7");
+        assert_eq!(setup.told("in", Some((Merged, &tip))), more);
+        assert_eq!(setup.ask("in", None), None);
+        let tip = setup.tip("in");
+        assert_eq!(setup.told("in", Some((Merged, &tip))), ticked());
+    }
+
+    #[test]
+    fn a_branch_without_a_default_one_goes_by_its_pull_request() {
+        let mut setup = Setup::new();
+        setup.repo.git("branch -m main trunk");
+        setup.repo.git("checkout -q -b in");
+        assert_goes_by_its_pull_request(setup);
+    }
+
+    #[test]
+    fn a_branch_with_nothing_in_common_goes_by_its_pull_request() {
+        let mut setup = Setup::new();
+        setup.repo.git("checkout -q --orphan in");
+        assert_goes_by_its_pull_request(setup);
+    }
+
+    #[test]
+    fn a_branch_of_a_shallow_clone_goes_by_its_pull_request() {
+        let mut setup = Setup::new();
+        let from = setup.repo.root.display().to_string().replace('\\', "/");
+        let from = format!("file:///{}", from.trim_start_matches('/'));
+        setup
+            .repo
+            .git(&format!("clone -q --depth 1 {from} ../shallow"));
+        let shallow = setup.beside("shallow");
+        setup.repo.git_in(&shallow, "checkout -q -b in");
+        setup.repo.write("later", "");
+        setup.repo.git("add -A");
+        setup.repo.commit();
+        setup.repo.git_in(&shallow, "fetch -q --depth 1");
+        setup
+            .repo
+            .git_in(&shallow, "branch -q -f main refs/remotes/origin/main");
+        setup.repo.root = shallow;
+        assert_goes_by_its_pull_request(setup);
+    }
+
     #[test]
     fn what_stands_at_the_place_of_a_worktree_is_not_asked_for_it() {
         let mut setup = Setup::new();

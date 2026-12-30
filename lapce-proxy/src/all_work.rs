@@ -343,8 +343,10 @@ pub(crate) struct Branch {
 pub(crate) enum InDefault {
     /// It has commits of its own, which came in by a merge.
     Merged,
-    /// It has none, or they are on the default branch's own line.
+    /// The default branch has its last commit, and not by a merge.
     OnLine,
+    /// It has nothing in common with a default branch, or none is known.
+    Apart,
     /// It has what they change, in other commits.
     ByContent,
     /// The branch of this name lacks some of them, and what they change if that was asked for.
@@ -797,12 +799,19 @@ impl Looker {
         }
         let Self { rows, refs, .. } = &looker;
         let refs = refs.as_ref().expect("they were looked at");
+        let is_in_another = |name: &str, tip: Oid| {
+            refs.defaults.iter().any(|(other, _, of)| {
+                let has = || repo.graph_descendant_of(*of, tip).unwrap_or(false);
+                other != name && (*of == tip || has())
+            })
+        };
         let found = refs.branches.iter().filter_map(|(name, tip)| {
             let id = WorkId::Branch(name.clone());
             let row = rows.iter().find(|row| row.id == id)?;
             let in_default = match row.merged {
                 Merged::By(_) => InDefault::Merged,
-                Merged::No => InDefault::OnLine,
+                Merged::No if is_in_another(name, *tip) => InDefault::OnLine,
+                Merged::No => InDefault::Apart,
                 Merged::ByContentOf(_) if is_in.contains(tip) => {
                     InDefault::ByContent
                 }
