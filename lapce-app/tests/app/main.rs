@@ -24,6 +24,7 @@ mod edit_menu;
 mod extension_search;
 mod find_bar;
 mod first_line;
+mod github;
 mod given;
 mod input_method;
 mod kept_places;
@@ -122,6 +123,9 @@ const PROCESS_BOUND: Duration = Duration::from_secs(240);
 const RUN_ONE: &str = "LAPCE_TEST_RUN";
 
 fn main() {
+    if github::is_gh() {
+        github::play();
+    }
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some(language_server::SERVE) {
         let script = args.next().expect("the script's path");
@@ -247,6 +251,7 @@ fn main() {
             });
         }
     });
+    github::clean_up();
     let failed = failed.into_inner().unwrap();
     let (passed, skipped) =
         (passed.into_inner().unwrap(), skipped.into_inner().unwrap());
@@ -276,6 +281,8 @@ pub fn run_in_child_with(
     command
         .envs(env.iter().copied())
         .env(RUN_ONE, name)
+        .env("PATH", github::path())
+        .env(github::ANSWERS, github::answers_of(name))
         .env("FLOEM_RUN_TRACES_LABEL", name)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

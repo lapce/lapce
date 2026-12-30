@@ -830,12 +830,17 @@ impl WindowTabData {
             let is_tab_in_front = window_tab_data.is_in_front;
             let is_window_in_front =
                 window_tab_data.common.window_common.is_in_front;
-            window_tab_data.all_work.ask_while(cx, move || {
-                let is_seen = panel.is_panel_shown(&PanelKind::Branches, true)
+            let is_seen = cx.create_memo(move |_| {
+                panel.is_panel_shown(&PanelKind::Branches, true)
                     && is_tab_in_front.get()
-                    && is_window_in_front.get();
-                is_seen.then(|| review.chosen_bases())
+                    && is_window_in_front.get()
             });
+            window_tab_data
+                .all_work
+                .ask_while(cx, move || is_seen.get().then(|| review.chosen_bases()));
+            window_tab_data
+                .all_work
+                .ask_github_while(cx, move || is_seen.get());
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -2384,6 +2389,9 @@ impl WindowTabData {
             }
             CoreNotification::AllWork { all, now } => {
                 self.all_work.receive(all, *now);
+            }
+            CoreNotification::FromGithub { repositories } => {
+                self.all_work.receive_from_github(repositories);
             }
             CoreNotification::WorkChanged { changed, gone, now } => {
                 self.all_work.receive_changes(changed, gone, *now);

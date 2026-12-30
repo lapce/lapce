@@ -15,12 +15,16 @@ use floem::{
 };
 use floem_store::Store;
 use lapce_rpc::{
+    github::{FromGithub, GithubRepository, PullRequest},
     proxy::ProxyRpcHandler,
     source_control::{AllWork, ListedWork, ReviewBase, ReviewError, WorkId},
 };
 
 /// How often its clock goes on.
 const TICK: Duration = Duration::from_secs(30);
+
+/// How often GitHub is asked while checks run.
+const WHILE_CHECKS_RUN: Duration = Duration::from_secs(60);
 
 /// A piece of work, with what is known of it from each side.
 #[derive(Clone, Debug, PartialEq, Store)]
@@ -39,6 +43,20 @@ impl WorkRow {
     }
 }
 
+/// A pull request by the repository that it is made to and its number.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequestId {
+    pub repository: GithubRepository,
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Store)]
+pub struct PullRequestRow {
+    #[store(key, rename = key)]
+    pub id: PullRequestId,
+    pub of: PullRequest,
+}
+
 #[derive(Clone)]
 pub struct AllWorkData {
     /// The newest first. A row that is the same runs nothing when others change.
@@ -48,7 +66,11 @@ pub struct AllWorkData {
     /// The clock of the repository's machine, in seconds since 1970. It goes on by half minutes
     /// while the work is asked for.
     pub now: RwSignal<i64>,
+    pub pull_requests: Store<Vec<PullRequestRow>>,
+    /// The repositories at GitHub, without their pull requests, which are in the rows.
+    pub github: RwSignal<Vec<FromGithub>>,
     tick: Rc<Cell<Option<Timer>>>,
+    asks_again: Rc<Cell<Option<Timer>>>,
     proxy: ProxyRpcHandler,
 }
 
@@ -58,7 +80,10 @@ impl AllWorkData {
             rows: cx.enter(|| Store::new(Vec::new())),
             repository: cx.create_rw_signal(None),
             now: cx.create_rw_signal(0),
+            pull_requests: cx.enter(|| Store::new(Vec::new())),
+            github: cx.create_rw_signal(Vec::new()),
             tick: Rc::default(),
+            asks_again: Rc::default(),
             proxy,
         }
     }
@@ -81,6 +106,64 @@ impl AllWorkData {
             }
             is_asked
         });
+    }
+
+    /// Asks GitHub as `is_seen` begins to say so, and then once a minute while checks run.
+    pub fn ask_github_while(&self, cx: Scope, is_seen: impl Fn() -> bool + 'static) {
+        let is_seen = cx.create_memo(move |_| is_seen());
+        let rows = self.pull_requests;
+        let has_running = cx.create_memo(move |_| {
+            rows.with(|rows| rows.iter().any(|row| row.of.checks.running > 0))
+        });
+        let proxy = self.proxy.clone();
+        cx.create_effect(move |_| {
+            if is_seen.get() {
+                proxy.ask_github();
+            }
+        });
+        let data = self.clone();
+        cx.create_effect(move |_| {
+            if is_seen.get() && has_running.get() {
+                data.ask_github_later();
+            } else if let Some(timer) = data.asks_again.take() {
+                timer.cancel();
+            }
+        });
+    }
+
+    fn ask_github_later(&self) {
+        let data = self.clone();
+        let timer = Timer::after(WHILE_CHECKS_RUN, move || {
+            // The window tab can be closed by then.
+            if data.github.try_with_untracked(|github| github.is_some()) {
+                data.proxy.ask_github();
+                data.ask_github_later();
+            }
+        });
+        if let Some(before) = self.asks_again.replace(Some(timer)) {
+            before.cancel();
+        }
+    }
+
+    pub(crate) fn receive_from_github(&self, repositories: &[FromGithub]) {
+        let rows = repositories.iter().flat_map(|from| {
+            from.pull_requests.iter().map(|of| PullRequestRow {
+                id: PullRequestId {
+                    repository: from.repository.clone(),
+                    number: of.number,
+                },
+                of: of.clone(),
+            })
+        });
+        self.pull_requests.patch(rows.collect());
+        let without = |from: &FromGithub| FromGithub {
+            pull_requests: Vec::new(),
+            ..from.clone()
+        };
+        let github: Vec<_> = repositories.iter().map(without).collect();
+        if self.github.with_untracked(|known| *known != github) {
+            self.github.set(github);
+        }
     }
 
     fn go_on(&self) {

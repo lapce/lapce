@@ -1099,6 +1099,8 @@ pub fn a_turn_leaves_the_bars_whatever_is_at_the_top() {
             rows.with_untracked(|rows| rows.bars().collect::<Vec<_>>())
         })
     };
+    let has_bars = |lapce: &Lapce| !bars(lapce).is_empty();
+    lapce.wait_until_app("the difference", has_bars);
     let before = bars(&lapce);
     let at = before.iter().position(|(_, [_, right], _)| *right >= 220);
     let at = at.expect("a bar below line 220");
@@ -1115,7 +1117,7 @@ pub fn a_turn_leaves_the_bars_whatever_is_at_the_top() {
         wait_for_kind(&mut lapce, "a.txt", false);
         turn_on(&mut lapce);
         wait_for_kind(&mut lapce, "a.txt", true);
-        lapce.settle();
+        lapce.wait_until_app("the difference", has_bars);
         assert_eq!(bars(&lapce), before, "row {row} at the top");
     }
 }
