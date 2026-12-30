@@ -37,6 +37,7 @@ pub struct DoneWork {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ItsPullRequest {
+    pub number: u64,
     pub state: PullRequestState,
     pub head_commit: String,
 }
@@ -97,6 +98,19 @@ pub enum Stopped {
     Am,
 }
 
+impl Stopped {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rebase => "rebase",
+            Self::Merge => "merge",
+            Self::Bisect => "bisect",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+            Self::Am => "am",
+        }
+    }
+}
+
 /// Names are as a person reads them, and are to be cleaned before they are shown.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Reason {
@@ -107,10 +121,17 @@ pub enum Reason {
     /// Files that git was told to skip, so that it does not tell of changes.
     Skipped(Vec<String>),
     HasStopped(Stopped),
+    /// One in another worktree goes back to the branch as it ends.
+    GoesBack(Stopped),
     /// How many commits the pull request does not have.
-    NotInPullRequest(usize),
+    NotInPullRequest {
+        count: usize,
+        number: u64,
+    },
     /// Which commits it has cannot be told, as its last one is not here.
-    NotAtPullRequest,
+    NotAtPullRequest {
+        number: u64,
+    },
     /// The default branch of this name does not have all of it, and no pull request is known.
     NotInBase(String),
     /// The default branch has what it changes, but not its commits.
@@ -155,63 +176,50 @@ impl Reason {
         }
     }
 
+    /// Short enough for a row.
     pub fn words(&self) -> String {
         match self {
-            Self::NotKnown(words) => format!("git cannot look at it: {words}"),
-            Self::NotCommitted(1) => "1 file not committed".to_string(),
-            Self::NotCommitted(count) => format!("{count} files not committed"),
-            Self::Skipped(names) => {
-                format!("git was told to skip {}", some_of(names))
+            Self::NotKnown(_) => "git can't read it".to_string(),
+            Self::NotCommitted(count) => format!("{} not committed", files(*count)),
+            Self::NotSaved(count) => format!("text not saved in {}", files(*count)),
+            Self::HasMessage => "commit message begun".to_string(),
+            Self::Skipped(names) => format!("git skips {}", some_of(names)),
+            Self::HasStopped(what) => format!("unfinished {}", what.name()),
+            Self::GoesBack(what) => format!("a {} stands on it", what.name()),
+            Self::NotInPullRequest { count: 1, number } => {
+                format!("1 commit not in #{number}")
             }
-            Self::HasStopped(what) => {
-                let what = match what {
-                    Stopped::Rebase => "a rebase",
-                    Stopped::Merge => "a merge",
-                    Stopped::Bisect => "a bisect",
-                    Stopped::CherryPick => "a cherry-pick",
-                    Stopped::Revert => "a revert",
-                    Stopped::Am => "git am",
-                };
-                format!("{what} has stopped halfway")
+            Self::NotInPullRequest { count, number } => {
+                format!("{count} commits not in #{number}")
             }
-            Self::NotInPullRequest(1) => {
-                "1 commit not in the pull request".to_string()
-            }
-            Self::NotInPullRequest(count) => {
-                format!("{count} commits not in the pull request")
-            }
-            Self::NotAtPullRequest => {
-                "not at the last commit of its pull request".to_string()
-            }
+            Self::NotAtPullRequest { number } => format!("differs from #{number}"),
             Self::NotInBase(base) => format!("its commits are not in {base}"),
             Self::MergedAsOthers => "merged as other commits".to_string(),
-            Self::NotSaved(1) => "text not saved in 1 file".to_string(),
-            Self::NotSaved(count) => format!("text not saved in {count} files"),
-            Self::HasMessage => "a commit message is begun".to_string(),
-            Self::HasClone(place) => format!("a repository is in it: {place}"),
-            Self::NoAccess(place) => format!("no access to {place}"),
             Self::HasSubmodule => "has a submodule".to_string(),
-            Self::HasWorktree => "another worktree is in it".to_string(),
-            Self::HasDisk => "another disk is mounted in it".to_string(),
+            Self::HasWorktree => "has a worktree in it".to_string(),
+            Self::HasClone(_) => "has a repository in it".to_string(),
+            Self::HasDisk => "has a mounted disk in it".to_string(),
+            Self::NoAccess(_) => "can't read all of it".to_string(),
             Self::NoFolder => "its folder is not there".to_string(),
-            Self::Runs(program) => format!("a program runs in it: {program}"),
-            Self::NoTrash(names) => {
-                format!("{}, and there is no trash here", not_in_git(names))
+            Self::Runs(program) => format!("{program} runs in it"),
+            Self::NoTrash(names) => format!("no trash here for {}", some_of(names)),
+            Self::LeftOut(names) if names.len() == 1 => {
+                format!("{} is not in git", names[0])
             }
-            Self::LeftOut(names) => not_in_git(names),
+            Self::LeftOut(names) => format!("{} not in git", some_of(names)),
             Self::Closed => "closed without a merge".to_string(),
             Self::StoodOnBy(branch) => format!("{branch} stands on it"),
             Self::ChangedToday => "changed in the last day".to_string(),
-            Self::ProgramsNotSeen => {
-                "cannot see whether a program runs in it".to_string()
-            }
+            Self::ProgramsNotSeen => "can't see what runs in it".to_string(),
         }
     }
 }
 
-fn not_in_git(names: &[String]) -> String {
-    let are = if names.len() == 1 { "is" } else { "are" };
-    format!("{} {are} not in git", some_of(names))
+fn files(count: usize) -> String {
+    match count {
+        1 => "1 file".to_string(),
+        _ => format!("{count} files"),
+    }
 }
 
 /// The first of them, and how many more there are.
@@ -219,7 +227,6 @@ fn some_of(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [one, other] => format!("{one} and {other}"),
         [first, others @ ..] => format!("{first} and {} more", others.len()),
     }
 }
@@ -260,19 +267,20 @@ mod tests {
 
     #[test]
     fn names_and_counts_are_said_as_one_does() {
-        let left_out = |names: &[&str]| {
-            let names = names.iter().map(|name| name.to_string());
-            Reason::LeftOut(names.collect()).words()
+        let names = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| name.to_string()).collect()
         };
-        assert_eq!(left_out(&[".env"]), ".env is not in git");
-        assert_eq!(left_out(&[".env", "a"]), ".env and a are not in git");
-        let more = ".env and 2 more are not in git";
-        assert_eq!(left_out(&[".env", "a", "b"]), more);
-        let files = |count| Reason::NotCommitted(count).words();
-        assert_eq!(files(1), "1 file not committed");
-        assert_eq!(files(2), "2 files not committed");
-        let commits = |count| Reason::NotInPullRequest(count).words();
-        assert_eq!(commits(1), "1 commit not in the pull request");
-        assert_eq!(commits(3), "3 commits not in the pull request");
+        let words = |reason: Reason| reason.words();
+        let one = names(&[".env"]);
+        assert_eq!(words(Reason::LeftOut(one.clone())), ".env is not in git");
+        assert_eq!(words(Reason::NoTrash(one)), "no trash here for .env");
+        let more = names(&[".env", "a", "b"]);
+        assert_eq!(words(Reason::LeftOut(more)), ".env and 2 more not in git");
+        assert_eq!(words(Reason::NotCommitted(1)), "1 file not committed");
+        assert_eq!(words(Reason::NotCommitted(2)), "2 files not committed");
+        assert_eq!(words(Reason::NotSaved(2)), "text not saved in 2 files");
+        let lacks = |count| Reason::NotInPullRequest { count, number: 7 };
+        assert_eq!(words(lacks(1)), "1 commit not in #7");
+        assert_eq!(words(lacks(3)), "3 commits not in #7");
     }
 }

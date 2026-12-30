@@ -19,7 +19,7 @@ const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// How git looks at a worktree, whatever the person's settings and those of the worktree are: by the
 /// others a changed file can be hidden from it, and it would remove that.
-const LOOKS: [&str; 10] = [
+const LOOKS: &[&str] = &[
     "-c",
     "status.showUntrackedFiles=all",
     "-c",
@@ -99,7 +99,6 @@ pub(super) fn files(folder: &Path) -> Result<Files> {
             "status",
             "--porcelain=v2",
             "-z",
-            "--untracked-files=all",
             "--ignored=matching",
             "--ignore-submodules=none",
             "--no-renames",
