@@ -1,6 +1,8 @@
 //! In which folders programs run.
 
-use std::{fs::Metadata, ops::RangeInclusive, path::Path};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::ops::RangeInclusive;
+use std::{fs::Metadata, path::Path};
 
 /// A folder by its disk and its number there. It has others than its name: in a container, and after
 /// it was moved.
