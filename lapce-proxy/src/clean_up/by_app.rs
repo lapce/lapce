@@ -60,7 +60,7 @@ impl Outside for ThisMachine<'_> {
         if let Some(trash) = TRASH.get() {
             return trash(folder);
         }
-        Ok(trash::delete(folder)?)
+        Ok(trash_context().delete(folder)?)
     }
 
     fn tell(&self, line: &CleanedUp) {
@@ -68,6 +68,20 @@ impl Outside for ThisMachine<'_> {
         let it = CoreNotification::CleanedUp { line };
         self.core_rpc.notification(it);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trash_context() -> trash::TrashContext {
+    trash::TrashContext::new()
+}
+
+/// Without a script, so macOS asks no question.
+#[cfg(target_os = "macos")]
+fn trash_context() -> trash::TrashContext {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut context = trash::TrashContext::new();
+    context.set_delete_method(DeleteMethod::NsFileManager);
+    context
 }
 
 fn data() -> Result<PathBuf> {
