@@ -18,7 +18,7 @@ use lapce_rpc::{
 use parking_lot::Mutex;
 use walkdir::{DirEntry, WalkDir};
 
-use super::folder::is_build_folder;
+use super::folder::{is_build_folder, is_finders};
 
 /// How many files are passed between two looks at what is wanted.
 const AT_ONCE: usize = 1_000;
@@ -209,6 +209,9 @@ impl Walk<'_> {
         if self.made_again.is_some_and(|above| depth <= above) {
             self.made_again = None;
         }
+        if is_locked(&of) {
+            self.found(Reason::Locked(self.place(path)));
+        }
         // git's own file of the worktree.
         if depth == 1 && entry.file_name() == ".git" {
             return true;
@@ -237,7 +240,7 @@ impl Walk<'_> {
             let is_old = written.is_ok_and(|at| {
                 self.now.duration_since(at).is_ok_and(|ago| ago >= DAY)
             });
-            if !is_old {
+            if !is_old && !is_finders(path) {
                 self.found(Reason::ChangedToday);
             }
         }
@@ -260,6 +263,19 @@ fn can_be_emptied(folder: &Path) -> bool {
 #[cfg(not(unix))]
 fn can_be_emptied(_: &Path) -> bool {
     true
+}
+
+/// Whether nobody can delete it before that is taken back, as Finder has it for a file.
+#[cfg(target_os = "macos")]
+fn is_locked(of: &Metadata) -> bool {
+    let all =
+        libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+    std::os::macos::fs::MetadataExt::st_flags(of) & all != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_locked(_: &Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -376,6 +392,29 @@ mod tests {
             assert_eq!(of_mode(mode), std::slice::from_ref(&none), "{mode:o}");
         }
         of_mode(0o700);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_that_finder_has_locked_is_named() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+        let folder = tempfile::tempdir().unwrap();
+        let inner = folder.path().join("node_modules");
+        fs::create_dir(&inner).unwrap();
+        let file = inner.join("a");
+        fs::write(&file, "").unwrap();
+        for (place, name) in [(&file, "node_modules/a"), (&inner, "node_modules")] {
+            let path = CString::new(place.as_os_str().as_bytes()).unwrap();
+            for flags in [libc::UF_IMMUTABLE, libc::UF_APPEND, 0] {
+                // SAFETY: `path` ends with a zero.
+                assert_eq!(unsafe { libc::chflags(path.as_ptr(), flags) }, 0);
+                let locked = Reason::Locked(name.to_string());
+                let locked = (flags != 0).then_some(locked);
+                let found = walked(folder.path()).reasons;
+                assert_eq!(found, Vec::from_iter(locked), "{flags:x}");
+            }
+        }
     }
 
     /// Each walk of `run`, as its folder and size, while the folders are asked for.

@@ -18,6 +18,9 @@ use crate::new_worktree::of_no_repository;
 /// https://bford.info/cachedir/
 const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
+/// How a file of Finder's begins. It writes one into each folder that is looked at in it.
+const FINDERS: &[u8] = b"\0\0\0\x01Bud1";
+
 /// How git looks at a worktree, whatever the person's settings and those of the worktree are: by the
 /// others a changed file can be hidden from it, and it would remove that.
 pub(super) const LOOKS: &[&str] = &[
@@ -36,26 +39,37 @@ pub(super) const LOOKS: &[&str] = &[
 
 /// Whether what is in `folder` can be made again.
 pub(super) fn is_build_folder(folder: &Path) -> bool {
-    let is = |path: &Path, is_it: fn(&fs::Metadata) -> bool| {
-        fs::symlink_metadata(path).is_ok_and(|of| is_it(&of))
-    };
-    if !is(folder, fs::Metadata::is_dir) {
-        return false;
-    }
-    let tag = folder.join("CACHEDIR.TAG");
-    let begins_so = || {
-        let mut begin = [0; TAG.len()];
-        let read = File::open(&tag).and_then(|mut tag| tag.read_exact(&mut begin));
-        read.is_ok() && begin == TAG
-    };
-    folder.file_name() == Some("node_modules".as_ref())
-        || is(&tag, fs::Metadata::is_file) && begins_so()
+    fs::symlink_metadata(folder).is_ok_and(|of| of.is_dir())
+        && (folder.file_name() == Some("node_modules".as_ref())
+            || is_file_with(&folder.join("CACHEDIR.TAG"), TAG))
 }
 
-/// A git that writes nothing, not even what it has found out of the files.
+pub(super) fn is_finders(path: &Path) -> bool {
+    path.file_name() == Some(".DS_Store".as_ref()) && is_file_with(path, FINDERS)
+}
+
+fn is_file_with(path: &Path, begin: &[u8]) -> bool {
+    let mut read = vec![0; begin.len()];
+    fs::symlink_metadata(path).is_ok_and(|of| of.is_file())
+        && File::open(path).is_ok_and(|mut file| file.read_exact(&mut read).is_ok())
+        && read == begin
+}
+
+/// Whether the disk has two files for two cases of a name. `core.ignorecase` can say otherwise, as
+/// in a clone that was copied from another disk.
+fn tells_cases(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(".GIT")).is_err()
+}
+
+/// A git that does not write down what it has found out of the files. It can still run a filter that
+/// the person has set, as any `git status` does, and that can write.
 fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = Command::new("git");
     of_no_repository(&mut command);
+    #[cfg(test)]
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "none");
     let output = command
         .current_dir(folder)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -94,25 +108,36 @@ pub(super) struct Files {
 }
 
 pub(super) fn files(folder: &Path) -> Result<Files> {
-    let output = git(
-        folder,
-        &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--ignored=matching",
-            "--ignore-submodules=none",
-            "--no-renames",
-        ],
-    )?;
+    let status = [
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+        "--no-renames",
+    ];
+    let args = match tells_cases(folder) {
+        // Else a new file is hidden by a known one of its name in another case.
+        true => [&["-c", "core.ignorecase=false"], &status[..]].concat(),
+        false => status.to_vec(),
+    };
+    let output = git(folder, &args)?;
     let mut files = Files::default();
     for part in parts(&output) {
-        let Some(path) = part.strip_prefix(b"! ") else {
+        let is_left_out = part.starts_with(b"! ");
+        if !is_left_out && !part.starts_with(b"? ") {
             files.not_committed += 1;
             continue;
-        };
+        }
+        let path = &part[2..];
         let path = path_of(path.strip_suffix(b"/").unwrap_or(path));
-        if !is_build_folder(&folder.join(&path)) {
+        let place = folder.join(&path);
+        if is_finders(&place) {
+            continue;
+        }
+        if !is_left_out {
+            files.not_committed += 1;
+        } else if !is_build_folder(&place) {
             files.left_out.push(path);
         }
     }
@@ -202,6 +227,23 @@ pub(super) fn filtered(folder: &Path) -> Result<Vec<(String, Vec<PathBuf>)>> {
         }
     }
     Ok(found)
+}
+
+/// The branches that git's own files of a worktree name: the one in hand, and those that what has
+/// begun goes back to. Each as it was typed.
+pub(super) fn names(own: &Path) -> Vec<String> {
+    let read = |file: &str| {
+        let text = fs::read_to_string(own.join(file)).ok()?;
+        Some(text.trim_end().to_string())
+    };
+    let head = read("HEAD");
+    let head = head.and_then(|head| Some(head.strip_prefix("ref: ")?.to_string()));
+    let bisects = read("BISECT_START").map(|short| format!("refs/heads/{short}"));
+    let rebases = ["rebase-merge/head-name", "rebase-apply/head-name"].map(read);
+    head.into_iter()
+        .chain(bisects)
+        .chain(rebases.into_iter().flatten())
+        .collect()
 }
 
 /// What has begun at `branch` and goes back to it as it ends, by git's own files of a worktree.
