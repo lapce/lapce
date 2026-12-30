@@ -1831,7 +1831,7 @@ impl Looker {
         is_to_stop: &dyn Fn() -> bool,
     ) -> Result<Option<bool>> {
         let (head, tip) = compared.is_of;
-        while let Some(commit) = read.left.next() {
+        for commit in read.left.by_ref() {
             if let Some(content) = self.content_of(repo, commit)? {
                 read.by_content.entry(content).or_default().push(commit);
             }
@@ -1839,7 +1839,7 @@ impl Looker {
                 return Ok(None);
             }
         }
-        while let Some(commit) = compared.left.next() {
+        for commit in compared.left.by_ref() {
             if let Some(content) = self.content_of(repo, commit)? {
                 compared.has_any = true;
                 let changed_by = read.by_content.get(&content);
