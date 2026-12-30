@@ -133,7 +133,13 @@ pub struct KeptTexts {
     ending: Arc<Mutex<HashMap<String, Lock>>>,
     #[cfg(test)]
     has_no_locks: bool,
+    /// Runs after each look at a lock that is still held, with how many there were.
+    #[cfg(test)]
+    after_look: Arc<Mutex<Option<AfterLook>>>,
 }
+
+#[cfg(test)]
+type AfterLook = Box<dyn FnMut(usize) + Send>;
 
 const INDEX: &str = "tabs";
 const LOCK: &str = "lock";
@@ -150,6 +156,8 @@ impl KeptTexts {
             ending: Arc::default(),
             #[cfg(test)]
             has_no_locks: false,
+            #[cfg(test)]
+            after_look: Arc::default(),
         }
     }
 
@@ -528,12 +536,16 @@ impl KeptTexts {
     /// As [`Self::lock`]. One of a process that has ended can be held for a moment still, by another
     /// that it was just making.
     fn lock_of_an_ended(&self, name: &str) -> Result<Option<Lock>> {
-        for _ in 0..5 {
+        for _look in 1..=5 {
             let lock = self.lock(name)?;
             let owner = fs::read_to_string(self.file(name, LOCK));
             let owner = owner.ok().and_then(|owner| owner.parse::<Owner>().ok());
             if lock.is_some() || owner.is_none_or(|owner| owner.lives()) {
                 return Ok(lock);
+            }
+            #[cfg(test)]
+            if let Some(after_look) = &mut *self.after_look.lock() {
+                after_look(_look);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1174,20 +1186,29 @@ mod tests {
             process,
             machine: machine(),
         };
-        let open_of = |process: u32| {
+        // What it finds as the lock goes after so many looks, and how many there were.
+        let open_of = |process: u32, goes_after: usize| {
             fs::write(&path, of(process).to_string()).unwrap();
             let held = File::open(&path).unwrap();
             held.try_lock().unwrap();
-            let gone = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(15));
-                drop(held);
-            });
+            let looks = Arc::new(Mutex::new(0));
+            let of_hook = looks.clone();
+            *kept.after_look.lock() = Some(Box::new(move |look| {
+                *of_hook.lock() = look;
+                if look == goes_after {
+                    // A program that is just being started can have the file open too.
+                    held.unlock().unwrap();
+                }
+            }));
             let all = open(&kept, WindowTabId::next(), "/a");
-            gone.join().unwrap();
-            all
+            *kept.after_look.lock() = None;
+            let looks = *looks.lock();
+            (all, looks)
         };
-        assert!(open_of(std::process::id()).is_empty(), "it has it");
-        assert_eq!(open_of(i32::MAX as u32), ["text of x"]);
+        assert_eq!(open_of(std::process::id(), 1), (vec![], 0), "it has it");
+        let ended = i32::MAX as u32;
+        assert_eq!(open_of(ended, usize::MAX), (vec![], 5));
+        assert_eq!(open_of(ended, 2), (vec!["text of x".to_string()], 2));
     }
 
     /// What is typed in a file that nobody else can read is not for others here either.
