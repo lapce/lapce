@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::{
     branches_panel::{
-        LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows, work_of_each_kind,
+        KEYS, LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows,
+        work_of_each_kind,
     },
     driver::{Fixture, Lapce, bounds, has_node, subtree},
     review_panel::{rows, set_panel_width, start},
@@ -361,9 +362,8 @@ pub fn a_branch_stands_on_the_base_of_its_pull_request() {
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     move_pointer(&lapce, 700.0, 600.0);
-    let by_logs = "review-keys, on review-panel, 1 added, 0 removed";
     lapce.wait_for("what git's logs say", |o| {
-        rows(o).iter().any(|row| row.contains(by_logs))
+        rows(o).iter().any(|row| row == KEYS)
     });
     std::fs::remove_file(folder.join("waits")).unwrap();
     let on_main = "1 commit not pushed, review-keys, 2 added, 0 removed";

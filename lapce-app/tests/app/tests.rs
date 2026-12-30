@@ -1377,6 +1377,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_hook_that_failed_is_told_of_where_one_asked_if_that_stays_in_front", crate::new_worktree::a_hook_that_failed_is_told_of_where_one_asked_if_that_stays_in_front),
     Test::headless_only("a_double_click_on_the_button_opens_the_worktree", crate::new_worktree::a_double_click_on_the_button_opens_the_worktree),
     Test::headless_only("no_question_comes_after_something_else_was_typed", crate::new_worktree::no_question_comes_after_something_else_was_typed),
+    Test::headless_only("a_changed_main_says_so_whole_in_a_panel_as_wide_as_at_first", branches_panel::a_changed_main_says_so_whole_in_a_panel_as_wide_as_at_first),
     Test::headless_only("a_repository_without_work_says_so", branches_panel::a_repository_without_work_says_so),
     Test::headless_only("a_folder_without_a_repository_says_so", branches_panel::a_folder_without_a_repository_says_so),
     Test::headless_only("the_rows_of_the_work_give_way_in_a_narrow_panel", branches_panel::the_rows_of_the_work_give_way_in_a_narrow_panel),
