@@ -405,15 +405,11 @@ fn right(
 ) -> impl View {
     let latest_version = Memo::new(move |_| {
         let latest_release = latest_release.get();
-        let latest_version =
-            latest_release.as_ref().as_ref().map(|r| r.version.clone());
-        if latest_version.is_some()
-            && latest_version.as_deref() != Some(meta::VERSION)
-        {
-            latest_version
-        } else {
-            None
-        }
+        latest_release
+            .as_ref()
+            .as_ref()
+            .filter(|release| release.is_update_for(meta::VERSION))
+            .map(|release| release.version.clone())
     });
 
     let has_update = move || latest_version.with(|v| v.is_some());

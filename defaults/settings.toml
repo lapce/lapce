@@ -5,6 +5,7 @@ modal = false
 color-theme = "Lapce Dark"
 icon-theme = "Lapce Codicons"
 custom-titlebar = true
+check-for-updates = true
 file-explorer-double-click = false
 auto-reload-plugin = false
 shortcuts-by-position = false
