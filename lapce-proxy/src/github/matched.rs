@@ -6,6 +6,7 @@ use git2::{Oid, Repository};
 use lapce_rpc::github::{FromGithub, OfBranch, PullRequest, PullRequestState};
 
 use super::remotes::{Branch, number_of};
+use crate::new_worktree::checked_out;
 
 type Found<'a> = (&'a FromGithub, &'a PullRequest);
 
@@ -35,8 +36,10 @@ pub(super) fn matched(
     }
     let mut all: Vec<_> = nearest.into_values().collect();
     all.sort_by_key(|((.., place), ..)| Reverse(*place));
+    let checked_out = checked_out(repo);
     let of = |(_, branch, found): (_, &Branch, Found)| OfBranch {
         branch: branch.name.clone(),
+        is_checked_out: checked_out.contains(&branch.name),
         repository: found.0.repository.clone(),
         number: found.1.number,
         not_pushed: not_pushed(repo, branch, told, found),
@@ -234,6 +237,47 @@ mod tests {
             .collect();
         found.sort();
         found
+    }
+
+    /// Also of a branch that a worktree elsewhere has, and not of one whose worktree has gone.
+    #[test]
+    fn a_branch_that_is_checked_out_says_so() {
+        let mut repo = Repo::new();
+        repo.git("remote add origin https://github.com/lapce/lapce");
+        for name in ["here", "there", "nowhere", "gone"] {
+            repo.git(&format!("branch {name} main"));
+        }
+        repo.git("checkout -q here");
+        let folder = tempfile::tempdir().unwrap();
+        let add = |repo: &mut Repo, name: &str| {
+            let place = folder.path().join(name);
+            repo.git(&format!("worktree add -q {} {name}", place.display()));
+            place
+        };
+        add(&mut repo, "there");
+        let gone = add(&mut repo, "gone");
+        std::fs::remove_dir_all(gone).unwrap();
+        let commit = repo.git("rev-parse main");
+        let names = ["here", "there", "nowhere", "gone"];
+        let all = names.iter().zip(1..);
+        let all = all.map(|(name, number)| of(number, name, commit.trim(), "lapce"));
+        let told = told(&[("origin", "lapce")], all.collect());
+        let git = Repository::open(&repo.root).unwrap();
+        let mut ssh = SshHosts::default();
+        let remotes = repositories(&git, &mut ssh).unwrap();
+        let branches = branches(&git, &remotes, &mut ssh).unwrap();
+        let mut checked_out: Vec<_> = matched(&git, &branches, &told)
+            .into_iter()
+            .map(|of| (of.number, of.is_checked_out))
+            .collect();
+        checked_out.sort();
+        assert_eq!(checked_out, [(1, true), (2, true), (3, false), (4, false)]);
+        // A bare repository has no worktree of its own, whatever its HEAD names.
+        repo.git("config core.bare true");
+        let git = Repository::open(git.path()).unwrap();
+        let of = matched(&git, &branches, &told);
+        let here = of.iter().find(|of| of.number == 1).unwrap();
+        assert!(!here.is_checked_out);
     }
 
     fn work(repo: &mut Repo, name: &str) -> String {

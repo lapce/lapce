@@ -109,6 +109,8 @@ pub struct PullRequest {
 pub struct OfBranch {
     /// By its full name, as "refs/heads/work".
     pub branch: String,
+    /// Whether a worktree has it checked out, or rebases it.
+    pub is_checked_out: bool,
     /// The one that it is made to.
     pub repository: GithubRepository,
     pub number: u64,

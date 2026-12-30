@@ -370,9 +370,21 @@ impl WorkMarks {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, thread, time::Instant};
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+        path::Path,
+        rc::Rc,
+        thread,
+        time::Instant,
+    };
 
-    use lapce_rpc::source_control::WorkName;
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::SignalUpdate,
+        views::Empty,
+    };
+    use lapce_rpc::source_control::{PieceOfWork, WorkName};
 
     use super::*;
     use crate::review::{
@@ -478,6 +490,73 @@ mod tests {
         assert!(back.is_some() && has_changed);
         let (_, back, has_changed) = change.on(Some(&marked), &text);
         assert!(back.is_none() && !has_changed);
+    }
+
+    /// The disk tells of the marks, with those of another Lapce, before it is worked out what comes of
+    /// the act.
+    #[test]
+    fn a_mark_that_the_disk_tells_of_first_is_still_taken_back() {
+        let mut harness = HeadlessHarness::new(TestRoot::new(), Empty::new());
+        let disk = tempfile::tempdir().unwrap();
+        let work = PieceOfWork {
+            repository: "/r/.git".into(),
+            root: "/r".into(),
+            name: branch("a"),
+            before: Vec::new(),
+        };
+        let all = AllMarks::new(disk.path().join("kept"));
+        let work = all.open("Local".into(), &work, 0);
+        let begun = Instant::now();
+        while work.all().with_untracked(Option::is_none) {
+            assert!(begun.elapsed().as_secs() < 20, "the marks are not read");
+            harness.settle().unwrap();
+        }
+        let texts = ["", &*numbered("a", 9)];
+        let text = |_: &str| Some(Rope::from(texts[1]));
+        let (ours, theirs) = (
+            mark("a.txt", texts, new_lines(2..5)),
+            mark("a.txt", texts, new_lines(6..7)),
+        );
+        let marked = |work: &WorkMarks| {
+            work.all().with_untracked(|all| {
+                let known = all.as_ref()?.first()?.texts();
+                let known = known.map(|id| (id.to_string(), text(id).unwrap()));
+                let judged = all.as_ref()?.first()?;
+                Some(judged.judge(&shown(texts).texts, &known.collect()))
+                    .map(|judged| judged.marked[NEW].len())
+            })
+        };
+        let way_back = Rc::new(RefCell::new(None));
+        work.act(vec![ours.clone()], {
+            let way_back = way_back.clone();
+            move |found| {
+                way_back.replace(Some(found));
+            }
+        });
+        let on_disk = ours.on(None, &text).0;
+        let on_disk = theirs.on(Some(&on_disk), &text).0;
+        work.all().set(Some(vec![on_disk]));
+        let begun = Instant::now();
+        while way_back.borrow().is_none() {
+            assert!(begun.elapsed().as_secs() < 20, "nothing comes of it");
+            harness.settle().unwrap();
+        }
+        assert_eq!(marked(&work), Some(4));
+        let found = way_back.take().unwrap();
+        assert_eq!(found.len(), 1, "there is no way back");
+        let changes = found
+            .into_iter()
+            .map(|(file, act)| MarkChange::new(file, None, act));
+        let is_done = Rc::new(Cell::new(false));
+        work.take_back(changes.collect(), {
+            let is_done = is_done.clone();
+            move |_| is_done.set(true)
+        });
+        while !is_done.get() {
+            assert!(begun.elapsed().as_secs() < 20, "it is not taken back");
+            harness.settle().unwrap();
+        }
+        assert_eq!(marked(&work), Some(1), "those of the other stay");
     }
 
     #[test]
