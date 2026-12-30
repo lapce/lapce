@@ -36,6 +36,7 @@ use crate::dispatch::{
 };
 use crate::{
     all_work::{Looker, Settled, commit_named, fork_point},
+    github::{Bases, LastBases},
     piece_of_work::{name_of, piece_of_work},
 };
 
@@ -92,6 +93,10 @@ struct Work {
     ids: Ids,
     partings: Partings,
     stands_on: Option<Found>,
+    last_bases: LastBases,
+    /// What GitHub had said as the review was opened, for which time the app had asked: what comes
+    /// while a person reads does not change what they read.
+    at_github: Option<(u64, Bases)>,
     /// Finds that.
     looker: Option<Looker>,
     seen: Seen,
@@ -111,6 +116,16 @@ const STAYS: Duration = Duration::from_secs(3);
 const PAUSE: Duration = Duration::from_millis(100);
 
 impl Reviews {
+    pub(crate) fn new(at_github: LastBases) -> Self {
+        Self {
+            work: Mutex::new(Work {
+                last_bases: at_github,
+                ..Work::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     pub fn want(&self, base: Option<ReviewBase>) {
         let mut wanted = self.wanted.lock();
         if base.is_some() {
@@ -162,6 +177,7 @@ impl Reviews {
             work.failing = None;
             return;
         };
+        work.know_bases(wanted.times, workspace);
         work.ids.begin();
         let review = review(workspace, &base, &mut work);
         let root = match &work.told_work {
@@ -198,10 +214,13 @@ impl Reviews {
         // It is told before, as this can take a while. Whoever waits comes first.
         let is_waited_for = || self.waiting.load(Ordering::SeqCst) > 0;
         loop {
-            match work.settle(&is_waited_for) {
-                Some(false) => return,
-                Some(true) => break,
-                None => {}
+            // Who waits can be not at the lock yet as it is let go of, and each step reads something.
+            if !is_waited_for() {
+                match work.settle(&is_waited_for) {
+                    Some(false) => return,
+                    Some(true) => break,
+                    None => {}
+                }
             }
             MutexGuard::unlock_fair(work);
             if self.looks.load(Ordering::SeqCst) != look {
@@ -223,6 +242,8 @@ impl Reviews {
     /// The name of what [`ReviewBase::Automatic`] comes to.
     pub(crate) fn automatic(&self, workspace: &Path) -> Result<String> {
         let mut work = self.lock_work();
+        let wanted = self.wanted.lock().times;
+        work.know_bases(wanted, workspace);
         let files = WorkspaceRepository::of(workspace)?;
         let on = work.automatic(workspace, &files.repo)?;
         Ok(on.map_or_else(|| "HEAD".to_string(), |on| on.short))
@@ -511,6 +532,17 @@ fn review(
 }
 
 impl Work {
+    fn know_bases(&mut self, times: u64, workspace: &Path) {
+        if self.at_github.as_ref().is_some_and(|(of, _)| *of == times) {
+            return;
+        }
+        let bases = self.last_bases.now_or_kept(workspace);
+        let before = self.at_github.replace((times, bases.clone()));
+        if before.unwrap_or_default().1 != bases {
+            self.stands_on = None;
+        }
+    }
+
     /// What the work stands on. While HEAD goes on from there this is as it was found last, and
     /// [`Self::settle`] tells of another: a look at all branches takes longer than all the rest where
     /// there are many.
@@ -529,7 +561,15 @@ impl Work {
             found.head = head;
             return Ok(Some(found.on.clone()));
         }
+        if let (Some(found), Some((_, bases))) =
+            (&self.stands_on, &mut self.at_github)
+            && found.name != name
+        {
+            *bases = self.last_bases.now_or_kept(workspace);
+        }
         let looker = self.looker.get_or_insert_with(|| Looker::new(workspace));
+        let bases = self.at_github.as_ref().map(|(_, bases)| bases.clone());
+        looker.at_github = bases.unwrap_or_default();
         let on = looker.stands_on()?;
         self.stands_on = on.clone().map(|on| Found {
             on,

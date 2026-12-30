@@ -1055,7 +1055,9 @@ impl Words {
         let title = title.clone().filter(|title| !title.trim().is_empty());
         let is_on_a_branch = matches!(
             &stands_on.base,
-            ReviewBase::Named(name) if name.starts_with("refs/heads/")
+            ReviewBase::Named(name)
+                if name.starts_with("refs/heads/")
+                    || name.starts_with("refs/remotes/")
         );
         Self {
             pr: None,
@@ -1783,6 +1785,12 @@ mod tests {
         });
         let told = "b, no branch, on panel, merged, This window, 2 days ago";
         assert_eq!(of_all, both("Title of b", told));
+        let at_a_remote = of(|w| {
+            w.stands_on.base = ReviewBase::Named("refs/remotes/origin/panel".into());
+            w.stands_on.short = "panel".into();
+        });
+        let told = format!("b, on panel, {lines}");
+        assert_eq!(at_a_remote, both("Title of b", &told));
         let on_a_commit = of(|w| {
             w.stands_on.base = ReviewBase::Named("0123456789".into());
             w.stands_on.short = "0123456".into();

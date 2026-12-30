@@ -21,7 +21,7 @@ use crate::{
     keypress::EventRef,
     listener::Listener,
     pointer::DoneClick,
-    review::{all_comments::AllComments, all_marks::AllMarks},
+    review::{all_comments::AllComments, all_marks::AllMarks, sending::Sending},
     typing::Typing,
     update::ReleaseInfo,
     window_tab::WindowTabData,
@@ -76,6 +76,8 @@ pub struct WindowCommonData {
     pub comments: AllComments,
     /// One for all windows.
     pub marks: AllMarks,
+    /// One for all windows.
+    pub sending: Sending,
 }
 
 impl WindowCommonData {
@@ -143,6 +145,7 @@ impl WindowData {
         app_command: Listener<AppCommand>,
         comments: AllComments,
         marks: AllMarks,
+        sending: Sending,
     ) -> Self {
         let cx = Scope::new();
         let config =
@@ -188,6 +191,7 @@ impl WindowData {
             extra_plugin_paths,
             comments,
             marks,
+            sending,
         });
 
         let mut names = info.tabs.unsaved.into_iter();

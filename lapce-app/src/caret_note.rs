@@ -19,7 +19,7 @@ use crate::{
     command::LapceWorkbenchCommand,
     config::color::LapceColor,
     editor::diff::OnlyView,
-    review::{Step, commented::NoComment},
+    review::{Step, commented::NoComment, send_to::NotSent},
     window_tab::WindowTabData,
 };
 
@@ -72,7 +72,14 @@ pub enum Why {
     Copied(usize),
     /// The work has no comment, or none in another place.
     NoComments,
-    NotSavedYet,
+    NotSavedYet {
+        sends: bool,
+    },
+    /// They are on the clipboard, as no terminal gets them.
+    NotSent(NotSent),
+    /// The comments were copied, and whether the terminal has them too is not known.
+    NoAnswer,
+    NoTerminal,
     MarksInReview,
     /// No change is left. Those of `left` cannot be opened, and are not reviewed.
     AllReviewed {
@@ -148,9 +155,19 @@ impl Why {
                 None => "Nothing has changed in this function.",
             },
             Why::NothingToUndo => "Nothing to undo.",
-            Why::NotSavedYet => {
+            Why::NotSavedYet { sends: false } => {
                 "Not copied: the comments could not be saved, and have no numbers yet."
             }
+            Why::NotSavedYet { sends: true } => {
+                "Not sent: the comments could not be saved, and have no numbers yet."
+            }
+            Why::NotSent(why) => {
+                return Cow::Owned(format!("Copied, not sent: {}.", why.words()));
+            }
+            Why::NoAnswer => {
+                "No answer from the terminal. Copied, but look there before you paste."
+            }
+            Why::NoTerminal => "No terminal is open.",
         })
     }
 }
@@ -209,21 +226,23 @@ impl CaretNoteView {
     }
 }
 
-/// What can be done where a mark cannot be made, or once all are.
+/// What can be done where a mark cannot be made, once all are, or where nothing can be sent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OfMarks {
     MarkChange,
     NextChange,
     MarkLeft,
     CopyComments,
+    Copy,
 }
 
 impl OfMarks {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::MarkChange,
         Self::NextChange,
         Self::MarkLeft,
         Self::CopyComments,
+        Self::Copy,
     ];
 
     fn is_for(self, why: &Why) -> bool {
@@ -241,6 +260,7 @@ impl OfMarks {
                 OfMarks::CopyComments => *has_comments,
                 _ => false,
             },
+            Why::NoTerminal => self == OfMarks::Copy,
             _ => false,
         }
     }
@@ -257,6 +277,10 @@ impl OfMarks {
             OfMarks::MarkLeft => ("Mark as Reviewed", ActionKey::None),
             OfMarks::CopyComments => (
                 "Copy Comments",
+                ActionKey::Of(LapceWorkbenchCommand::CopyComments.into()),
+            ),
+            OfMarks::Copy => (
+                "Copy",
                 ActionKey::Of(LapceWorkbenchCommand::CopyComments.into()),
             ),
         };
@@ -279,7 +303,9 @@ impl OfMarks {
                 tab.review.mark_files(&left);
             }
             (OfMarks::MarkLeft, _) => {}
-            (OfMarks::CopyComments, _) => tab.review.copy_comments(false),
+            (OfMarks::CopyComments | OfMarks::Copy, _) => {
+                tab.review.copy_comments(false)
+            }
         }
     }
 }

@@ -420,7 +420,9 @@ impl ProxyHandler for Dispatcher {
             },
             AskGithub {} => {
                 if let Some(workspace) = &self.workspace {
-                    self.github.ask(workspace, &self.core_rpc);
+                    let all_work = self.all_work.clone();
+                    let on_bases = move || all_work.has_news();
+                    self.github.ask(workspace, &self.core_rpc, on_bases);
                 }
             }
             LookSeldom { is_seldom } => self.all_work.look_seldom(is_seldom),
@@ -1478,6 +1480,7 @@ impl Dispatcher {
             PluginCatalogRpcHandler::new(core_rpc.clone(), proxy_rpc.clone());
 
         let file_watcher = FileWatcher::new();
+        let github = Arc::new(AsksGithub::default());
 
         Self {
             workspace: None,
@@ -1490,9 +1493,9 @@ impl Dispatcher {
             terminals: HashMap::new(),
             file_watcher,
             last_diff: Default::default(),
-            reviews: Default::default(),
-            all_work: Default::default(),
-            github: Default::default(),
+            reviews: Arc::new(Reviews::new(github.bases().clone())),
+            all_work: Arc::new(TellsAllWork::new(github.bases().clone())),
+            github,
             window_id: 1,
             tab_id: 1,
         }
