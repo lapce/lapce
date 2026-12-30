@@ -2828,7 +2828,7 @@ mod tests {
         let of_theirs = repo.git("rev-parse HEAD");
         repo.git("checkout -q -b high");
         repo.add("high", 2);
-        let mut on = |repo: &mut Repo, commit: &str| {
+        let on = |repo: &mut Repo, commit: &str| {
             let base = Base {
                 name: "main".to_string(),
                 remotes: Vec::new(),
