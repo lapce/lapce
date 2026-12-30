@@ -267,6 +267,9 @@ pub(crate) struct Looker {
     failing_since: Option<Instant>,
     #[cfg(test)]
     counted: usize,
+    /// How often it was found out which commits a branch has beside the default one.
+    #[cfg(test)]
+    walked: usize,
     /// How long after a wait without news it is looked for once more.
     #[cfg(test)]
     late: Duration,
@@ -714,6 +717,8 @@ impl Looker {
             failing_since: None,
             #[cfg(test)]
             counted: 0,
+            #[cfg(test)]
+            walked: 0,
             #[cfg(test)]
             late: Duration::ZERO,
             #[cfg(test)]
@@ -1754,6 +1759,10 @@ impl Looker {
         tip: Oid,
         is_to_stop: &dyn Fn() -> bool,
     ) -> Result<Option<bool>> {
+        #[cfg(test)]
+        {
+            self.walked += 1;
+        }
         let mut own = Vec::new();
         for commit in walk(repo, head, tip)?.take(LOOKED_THROUGH + 1) {
             own.push(commit?);
@@ -3803,9 +3812,13 @@ mod tests {
         let mut looker = Looker::new(&repo.root);
         let read = Arc::new(AtomicUsize::new(0));
         let count = read.clone();
+        let has_seen = Arc::new(AtomicBool::new(false));
+        let is_quick = has_seen.clone();
         looker.reads = Some(Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
-            thread::sleep(Duration::from_millis(50));
+            if !is_quick.load(Ordering::SeqCst) {
+                thread::sleep(super::READS_FOR);
+            }
         }));
         let (sender, news) = unbounded();
         let tells = core_rpc.clone();
@@ -3830,10 +3843,45 @@ mod tests {
         fs::write(folder.join("new"), "1\n").unwrap();
         let at = wait("the file", "work", &has_lines);
         assert!(at < to_read, "only after all was read");
+        has_seen.store(true, Ordering::SeqCst);
         wait("that it is merged", "picked", &|work| work.is_merged);
         // The commit that was made meanwhile is one more.
         let at = read.load(Ordering::SeqCst);
         assert!(at <= to_read + 1, "{at}: none is read twice");
+    }
+
+    #[test]
+    fn each_step_gets_on_however_short_it_is() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b own");
+        repo.add("own", 1);
+        repo.git("checkout -q -b picked main");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        for name in ["a", "b", "c"] {
+            repo.add(name, 1);
+            repo.git("checkout -q picked");
+            repo.git("merge -q --no-edit main");
+            repo.git("checkout -q main");
+        }
+        repo.git(&format!("cherry-pick {picked}"));
+
+        let mut looker = Looker::new(&repo.root);
+        looker.has_news = true;
+        looker.look_at_branches().unwrap();
+        for step in 0.. {
+            if looker.go_on(&|| true) == Done::All {
+                break;
+            }
+            assert!(step < 100, "it does not get on");
+        }
+        let list = looker.list();
+        let merged = list.iter().filter(|work| work.is_merged);
+        assert_eq!(
+            merged.map(|work| &work.short).collect::<Vec<_>>(),
+            ["picked"]
+        );
+        assert_eq!(looker.walked, 2, "once for each branch");
     }
 
     #[test]
