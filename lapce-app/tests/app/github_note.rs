@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use floem::reactive::{SignalGet, SignalWith};
+use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use serde_json::{Value, json};
 
 use crate::{
@@ -11,7 +11,9 @@ use crate::{
     github::{ANSWERS, OF_ALL, of_each_state, pull_request},
     review_panel::{rows, set_panel_width, start},
     terminal,
-    tests::{self, move_pointer, read_first_tab, restart},
+    tests::{
+        self, move_pointer, pass_time, read_first_tab, restart, with_first_tab,
+    },
 };
 
 const SIGN_IN: &str = "Button \"Sign In to GitHub\"";
@@ -91,12 +93,48 @@ pub fn a_sign_in_that_fails_keeps_its_words() {
     }
 }
 
+pub fn a_sign_in_that_does_not_start_is_begun_again() {
+    let (fixture, folder) = of_each_state();
+    put(&folder, "signed-out", "");
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the line", |o| has_node(o, SIGN_IN));
+    let before = terminals(&lapce);
+    let gh = read_first_tab(&lapce, |tab| tab.all_work.gh.get_untracked());
+    with_first_tab(&mut lapce, |tab| {
+        tab.all_work.gh.set("no-such-gh".to_string())
+    });
+    lapce.click_node(SIGN_IN);
+    lapce.wait_until_app("that it does not start", |lapce| {
+        read_first_tab(lapce, |tab| {
+            let tab = tab.terminal.active_tab(false);
+            let terminal = tab.and_then(|tab| tab.active_terminal(false));
+            terminal.is_some_and(|it| it.launch_error.get_untracked().is_some())
+        })
+    });
+    assert_eq!(terminals(&lapce), before + 1);
+    with_first_tab(&mut lapce, |tab| tab.all_work.gh.set(gh));
+    put(&folder, "login-waits", "");
+    lapce.click_node(SIGN_IN);
+    lapce.wait_until("gh", || folder.join("login").exists());
+    lapce.settle();
+    assert_eq!(terminals(&lapce), before + 1, "in the place of the other");
+    std::fs::remove_file(folder.join("login-waits")).unwrap();
+    wait_for_rows(&mut lapce, "all", &OF_ALL);
+    lapce.wait_until_app("that both close", |lapce| terminals(lapce) == before);
+}
+
 pub fn the_cross_closes_the_line_for_good() {
     let (fixture, folder) = of_each_state();
     put(&folder, "signed-out", "");
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     lapce.wait_for("the line", |o| has_node(o, SIGN_IN));
+    let (x, y, taken, height) = lapce.node_bounds(CROSS);
+    move_pointer(&lapce, x + taken / 2.0, y + height / 2.0);
+    pass_time(&mut lapce, 1_000);
+    let tip = "Label value=\"Close for This Repository\"";
+    lapce.wait_for("what the cross does", |o| has_node(o, tip));
     // By the keys: from the list back to the cross.
     give_keys_to_the_panel(&mut lapce);
     lapce.press_key("Tab", &["shift"]);
@@ -246,6 +284,34 @@ pub fn others_are_asked_for_as_one_scrolls() {
     std::fs::remove_file(folder.join("asked-a")).unwrap();
     lapce.press_key("ArrowRight", &[]);
     lapce.wait_until("the first page", || asked("a"));
+}
+
+pub fn others_are_asked_for_anew_as_the_panel_comes_back() {
+    let (fixture, folder) = of_each_state();
+    let all = json!({ "first": page(100, 3, None) });
+    put(&folder, "pages", &all.to_string());
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let head = lapce.wait_for("how many", |o| o.contains("pull requests by others"));
+    move_pointer(&lapce, 700.0, 600.0);
+    let head = head
+        .lines()
+        .find(|line| line.contains("by others"))
+        .unwrap();
+    let name = head.trim().split('"').nth(1).unwrap().to_string();
+    lapce.click_node(&format!("ListBoxOption \"{name}\""));
+    lapce.wait_for("three", |o| by_ann(o) == 4);
+    move_pointer(&lapce, 700.0, 600.0);
+
+    // Two are merged meanwhile.
+    let one = json!({ "first": page(102, 1, None) });
+    put(&folder, "pages", &one.to_string());
+    lapce.click_panel_switcher("Source Control");
+    lapce.settle();
+    open_panel(&mut lapce);
+    move_pointer(&lapce, 700.0, 600.0);
+    let o = lapce.wait_for("the one that is left", |o| by_ann(o) == 2);
+    assert!(o.contains("Pull request 102,"), "{o}");
 }
 
 pub fn a_folder_of_a_repository_without_github_has_no_line() {

@@ -146,6 +146,8 @@ struct OpenOnes {
     of: GithubRepository,
     pull_requests: Vec<PullRequest>,
     next: Next,
+    /// Those that take the place of them once they are as many, or all there are.
+    anew: Option<Vec<PullRequest>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,36 +310,58 @@ impl Told {
     }
 
     /// Takes what came for `after`, unless another answer is waited for by now.
+    /// Whether the next ones are to be asked for at once.
     fn take_open_ones(
         &mut self,
         of: GithubRepository,
         after: Option<String>,
         answer: Result<OpenPullRequests, GithubError>,
-    ) {
+    ) -> bool {
         self.is_asking = false;
         let answer = match answer {
             Ok(answer) => answer,
-            Err(err) => return self.failed = Some(err),
+            Err(err) => {
+                self.failed = Some(err);
+                let known = self.open.iter_mut().find(|open| open.of == of);
+                if let Some(known) = known
+                    && known.anew.take().is_some()
+                {
+                    known.next = Next::First;
+                }
+                return false;
+            }
         };
         // A server that names the same page again would be asked without end.
         let next = answer.next.filter(|next| after.as_ref() != Some(next));
         let next = next.map_or(Next::None, Next::After);
-        let known = self.open.iter_mut().find(|open| open.of == of);
-        match (known, after) {
-            (Some(known), Some(_)) => {
-                known.pull_requests.extend(answer.pull_requests);
-                known.next = next;
-            }
-            (Some(known), None) => {
-                known.pull_requests = answer.pull_requests;
-                known.next = next;
-            }
-            (None, _) => self.open.push(OpenOnes {
+        let mut all = self.open.iter_mut();
+        let Some(known) = all.find(|open| open.of == of) else {
+            self.open.push(OpenOnes {
                 of,
                 pull_requests: answer.pull_requests,
                 next,
-            }),
+                anew: None,
+            });
+            return false;
+        };
+        known.next = next;
+        let mut anew = match (known.anew.take(), after) {
+            (_, None) => Vec::new(),
+            (Some(anew), _) => anew,
+            (None, _) => {
+                known.pull_requests.extend(answer.pull_requests);
+                return false;
+            }
+        };
+        anew.extend(answer.pull_requests);
+        // Else the rows after the first page would go, the one with the keys among them.
+        let goes_on =
+            known.next != Next::None && anew.len() < known.pull_requests.len();
+        match goes_on {
+            true => known.anew = Some(anew),
+            false => known.pull_requests = anew,
         }
+        goes_on
     }
 }
 
@@ -353,6 +377,8 @@ pub struct AllWorkData {
     /// The repositories at GitHub, without their pull requests, some of which are in the rows.
     pub github: RwSignal<Vec<FromGithub>>,
     pub others: RwSignal<Others>,
+    /// Whether they are listed. As long as they are, they are asked for with the rest.
+    pub shows_others: RwSignal<bool>,
     /// What starts GitHub's own command on the machine of the repository.
     pub gh: RwSignal<String>,
     told: Rc<RefCell<Told>>,
@@ -374,6 +400,7 @@ impl AllWorkData {
             now: cx.create_rw_signal(0),
             github: cx.create_rw_signal(Vec::new()),
             others: cx.create_rw_signal(Others::default()),
+            shows_others: cx.create_rw_signal(false),
             gh: cx.create_rw_signal("gh".to_string()),
             told: Rc::default(),
             tick: Rc::default(),
@@ -467,10 +494,13 @@ impl AllWorkData {
             };
             rows.with(|rows| rows.iter().any(runs))
         });
-        let proxy = self.proxy.clone();
+        let data = self.clone();
         cx.create_effect(move |_| {
             if is_seen.get() {
-                proxy.ask_github();
+                data.proxy.ask_github();
+                if data.shows_others.get_untracked() {
+                    data.ask_for_others_anew();
+                }
             }
         });
         let data = self.clone();
@@ -548,10 +578,22 @@ impl AllWorkData {
                         Err(err) => Err(GithubError::Other(err.message)),
                     };
                     let (of, after) = asked.clone();
-                    data.told.borrow_mut().take_open_ones(of, after, answer);
-                    data.show();
+                    data.receive_others(of, after, answer);
                 });
         self.proxy.open_pull_requests(of, after, send);
+    }
+
+    fn receive_others(
+        &self,
+        of: GithubRepository,
+        after: Option<String>,
+        answer: Result<OpenPullRequests, GithubError>,
+    ) {
+        let goes_on = self.told.borrow_mut().take_open_ones(of, after, answer);
+        match goes_on {
+            true => self.ask_for_others(),
+            false => self.show(),
+        }
     }
 
     pub(crate) fn receive_from_github(
@@ -876,8 +918,7 @@ mod tests {
             });
             let after = after.map(str::to_string);
             let of = own.repository.clone();
-            data.told.borrow_mut().take_open_ones(of, after, answer);
-            data.show();
+            data.receive_others(of, after, answer);
         };
         let others_of_rows = || {
             let rows = data.rows.get_untracked().into_iter();
@@ -917,15 +958,32 @@ mod tests {
         assert_eq!(asked(), lapce(None));
         assert_eq!(others_of_rows(), [80, 79, 78]);
         comes(None, Ok((&[81, 80], Some("b"))));
-        assert_eq!(others_of_rows(), [80, 81], "each where it was");
+        assert_eq!(others_of_rows(), [80, 79, 78], "till as many are there");
+        assert_eq!(asked(), lapce(Some("b")));
         // A page that has none of them is not the last one.
-        data.ask_for_others();
         comes(Some("b"), Ok((&[2], Some("c"))));
-        assert_eq!(others(), (78, Some(More::ToAsk)));
+        assert_eq!(asked(), lapce(Some("c")));
+        assert_eq!(others(), (78, Some(More::Asked)));
         // One that names itself as the next would be asked for without end.
-        data.ask_for_others();
         comes(Some("c"), Ok((&[], Some("c"))));
         assert_eq!(others(), (2, None));
+        assert_eq!(others_of_rows(), [80, 81], "each where it was");
+
+        // If one page fails, those that were known stay.
+        data.ask_for_others_anew();
+        assert_eq!(asked(), lapce(None));
+        comes(None, Ok((&[82], Some("a"))));
+        assert_eq!(asked(), lapce(Some("a")));
+        comes(Some("a"), Err(GithubError::NotReached));
+        assert_eq!(others_of_rows(), [80, 81]);
+        data.ask_for_others();
+        assert_eq!(asked(), lapce(None), "from the first");
+        comes(None, Ok((&[82], Some("a"))));
+        assert_eq!(asked(), lapce(Some("a")));
+        comes(Some("a"), Ok((&[81, 77], Some("b"))));
+        assert!(asked().is_empty(), "the others as they are scrolled to");
+        assert_eq!(others_of_rows(), [81, 82, 77], "80 is merged");
+        assert_eq!(others(), (78, Some(More::ToAsk)));
         data.receive_from_github(&[], &[], "gh");
         assert_eq!(others(), (0, None));
         assert!(others_of_rows().is_empty());

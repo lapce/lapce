@@ -230,7 +230,7 @@ impl Order {
         }
         if shown.has_others && shown.others {
             items.extend(self.others.iter().map(work));
-            items.extend(shown.has_more.then(|| Item::More(self.others.len())));
+            items.extend(shown.has_more.then_some(Item::More(self.others.len())));
         }
         if !self.done.is_empty() {
             items.push(Item::Done);
@@ -303,8 +303,6 @@ fn at(
 struct WorkList {
     tab: Rc<WindowTabData>,
     panel_width: RwSignal<f64>,
-    /// Whether the pull requests of others are listed.
-    shows_others: RwSignal<bool>,
     /// Whether what is merged or closed is.
     shows_done: RwSignal<bool>,
     wanted: RwSignal<Option<Item>>,
@@ -321,7 +319,6 @@ impl WorkList {
         Self {
             tab,
             panel_width: RwSignal::new(f64::INFINITY),
-            shows_others: RwSignal::new(false),
             shows_done: RwSignal::new(false),
             wanted: RwSignal::new(None),
             has_keys: RwSignal::new(false),
@@ -396,7 +393,7 @@ impl WorkList {
     /// Whether the row `item` is open, if it is one that opens.
     fn is_open(&self, item: &Item) -> Option<RwSignal<bool>> {
         match item {
-            Item::Others => Some(self.shows_others),
+            Item::Others => Some(self.tab.all_work.shows_others),
             Item::Done => Some(self.shows_done),
             Item::Work(_) | Item::More(_) => None,
         }
@@ -493,7 +490,8 @@ impl IntoView for WorkList {
             }
         });
         let others = self.tab.all_work.others;
-        let (shows_others, is_open) = (self.shows_others, self.shows_done);
+        let (shows_others, is_open) =
+            (self.tab.all_work.shows_others, self.shows_done);
         let of_others = Memo::new(move |_| {
             others.with(|others| (others.count > 0, others.more.is_some()))
         });

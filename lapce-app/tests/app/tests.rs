@@ -1389,6 +1389,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("without_a_login_the_list_is_as_before", crate::github::without_a_login_the_list_is_as_before),
     Test::headless_only("a_sign_in_that_ends_well_closes_its_terminal", crate::github_note::a_sign_in_that_ends_well_closes_its_terminal),
     Test::headless_only("a_sign_in_that_fails_keeps_its_words", crate::github_note::a_sign_in_that_fails_keeps_its_words),
+    Test::headless_only("a_sign_in_that_does_not_start_is_begun_again", crate::github_note::a_sign_in_that_does_not_start_is_begun_again),
+    Test::headless_only("others_are_asked_for_anew_as_the_panel_comes_back", crate::github_note::others_are_asked_for_anew_as_the_panel_comes_back),
     Test::headless_only("the_cross_closes_the_line_for_good", crate::github_note::the_cross_closes_the_line_for_good),
     Test::headless_only("the_line_gives_way_in_a_narrow_panel", crate::github_note::the_line_gives_way_in_a_narrow_panel),
     Test::headless_only("github_that_is_not_reached_is_told_of", crate::github_note::github_that_is_not_reached_is_told_of),

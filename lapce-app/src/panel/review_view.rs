@@ -45,6 +45,8 @@ type Config = ReadSignal<Arc<LapceConfig>>;
 pub const PADDING: f64 = 10.0;
 /// A label is this much wider than its text, at its end.
 const LABEL_SLACK: f64 = 1.0;
+
+const CLOSES: &str = "Close for This Repository";
 /// After a label, before the folder and before each count of lines: 6 from text to text.
 pub(super) const GAP: f64 = 6.0 - LABEL_SLACK;
 
@@ -485,11 +487,11 @@ impl IntoView for Message {
         )
         .semantics(|node| {
             node.set_role(Role::Button);
-            node.set_label("Close for This Repository");
+            node.set_label(CLOSES);
         })
-        .style(move |s| {
-            navigable(s, &config.get())
-                .flex_shrink(0.0f32)
+        .style(move |s| navigable(s, &config.get()));
+        let cross = tooltip_label(config, cross, || CLOSES).style(move |s| {
+            s.flex_shrink(0.0f32)
                 .margin_left(4.0)
                 .apply_if(!can_be_closed(), |s| s.hide())
         });

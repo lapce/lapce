@@ -991,6 +991,9 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let gone = whole(&about(&[("/data/repository", Value::Null)]));
         assert_eq!(said(&gone, "", "1"), GithubError::NotReached);
         assert_eq!(said("", "unknown flag\n", "1"), other("unknown flag"));
+        // It has a token and takes it for none.
+        let words = "To get started with GitHub CLI, please run:  gh auth login";
+        assert_eq!(said("", words, "4"), GithubError::NotSignedIn);
     }
 
     #[test]

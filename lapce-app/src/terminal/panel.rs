@@ -409,7 +409,17 @@ impl TerminalPanelData {
     pub fn launch_failed(&self, term_id: &TermId, error: &str) {
         if let Some(terminal) = self.get_terminal(term_id) {
             terminal.launch_error.set(Some(error.to_string()));
+            self.sign_in_failed(&terminal);
         }
+    }
+
+    /// Its words are kept, and the next sign-in is one of its own.
+    fn sign_in_failed(&self, terminal: &TerminalData) {
+        terminal.sign_in.update(|sign_in| {
+            if let Some(sign_in) = sign_in {
+                sign_in.has_failed = true;
+            }
+        });
     }
 
     pub fn terminal_stopped(&self, term_id: &TermId, exit_code: Option<i32>) {
@@ -452,14 +462,11 @@ impl TerminalPanelData {
                     }
                 }
             } else {
-                if let Some(sign_in) = terminal.sign_in.get_untracked() {
+                if terminal.sign_in.with_untracked(Option::is_some) {
                     // A login can be there also where a later step failed.
                     self.common.proxy.ask_github();
                     if exit_code != Some(0) {
-                        terminal.sign_in.set(Some(SignIn {
-                            has_failed: true,
-                            ..sign_in
-                        }));
+                        self.sign_in_failed(&terminal);
                         return;
                     }
                 }

@@ -272,6 +272,9 @@ fn version_of(words: &str) -> Option<(u32, u32)> {
     Some((next()?, next()?))
 }
 
+/// With what `gh` ends if it takes nobody for signed in, also where it has a token.
+const NEEDS_A_LOGIN: i32 = 4;
+
 fn answer_of(ended: &Ended) -> Result<Answer, GithubError> {
     let output = String::from_utf8_lossy(&ended.output);
     let Some((status, body)) = status_and_body(&output) else {
@@ -280,6 +283,9 @@ fn answer_of(ended: &Ended) -> Result<Answer, GithubError> {
             || words.starts_with("Post \"")
             || ended.status.success();
         return Err(match words {
+            _ if ended.status.code() == Some(NEEDS_A_LOGIN) => {
+                GithubError::NotSignedIn
+            }
             _ if is_not_reached => GithubError::NotReached,
             "" => GithubError::Other(format!("gh ended with {}.", ended.status)),
             words => GithubError::Other(clean(words)),
