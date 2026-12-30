@@ -26,7 +26,11 @@ use lapce_app::{
     workspace::LapceWorkspace,
 };
 use lapce_core::mode::Mode;
-use lapce_rpc::{buffer::BufferId, terminal::TermId};
+use lapce_rpc::{
+    buffer::BufferId,
+    proxy::ProxyResponse,
+    terminal::{InFront, ProgramKind, TermId},
+};
 
 use crate::{
     comment_box::{in_review, is_open, press, put, wait_for_the_work},
@@ -139,19 +143,58 @@ fn start(
     let line = format!("{} {AGENT} {}\r", agent.display(), out.display());
     type_into(lapce, tab, id, &line);
     let reads = format!("it reads {name}.");
-    lapce.wait_until_app("the agent reads", move |lapce| {
-        let reads = reads.clone();
-        in_tab(lapce, tab, move |tab| {
-            let terminal = tab.terminal.get_terminal(&id).unwrap();
-            let raw = terminal.raw.get_untracked();
-            let raw = raw.read();
-            let cells = raw.term.renderable_content().display_iter;
-            let text: String = cells.map(|cell| cell.cell.c).collect();
-            text.contains(&reads)
-        })
-    });
+    let is_there = move |lapce: &Lapce| text(lapce, tab, id).contains(&reads);
+    let tell = move |lapce: &Lapce| how_it_stands(lapce, tab, id);
+    lapce.wait_until_app_or_tell(&format!("{program} reads {name}"), is_there, tell);
     lapce.settle();
     out
+}
+
+fn text(lapce: &Lapce, tab: usize, id: TermId) -> String {
+    in_tab(lapce, tab, move |tab| {
+        let terminal = tab.terminal.get_terminal(&id).unwrap();
+        let raw = terminal.raw.get_untracked();
+        let raw = raw.read();
+        let cells = raw.term.renderable_content().display_iter;
+        cells.map(|cell| cell.cell.c).collect()
+    })
+}
+
+/// None if the proxy does not answer.
+fn in_front(lapce: &Lapce, tab: usize, id: TermId) -> Option<InFront> {
+    let (send, answer) = std::sync::mpsc::channel();
+    in_tab(lapce, tab, move |tab| {
+        tab.common.proxy.terminal_in_front(id, move |answer| {
+            let _ = send.send(answer);
+        });
+    });
+    match answer.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(ProxyResponse::TerminalInFront { in_front })) => Some(in_front),
+        _ => None,
+    }
+}
+
+fn how_it_stands(lapce: &Lapce, tab: usize, id: TermId) -> String {
+    let in_front = in_front(lapce, tab, id);
+    let text = text(lapce, tab, id);
+    format!(
+        "; in front: {in_front:?}; on the screen: {:?}",
+        text.trim_end()
+    )
+}
+
+/// Ends the agent, and waits for the shell. The Enter of a line that comes while the terminal is
+/// still as the agent had it does not end the line for dash on Linux.
+fn end_agent(lapce: &mut Lapce, tab: usize, id: TermId) {
+    type_into(lapce, tab, id, "\x04");
+    let is_shell = move |lapce: &Lapce| {
+        matches!(
+            in_front(lapce, tab, id),
+            Some(InFront::Program(of)) if of.kind == ProgramKind::RunsLines
+        )
+    };
+    let tell = move |lapce: &Lapce| how_it_stands(lapce, tab, id);
+    lapce.wait_until_app_or_tell("the shell is back", is_shell, tell);
 }
 
 fn got(out: &Path) -> String {
@@ -351,11 +394,7 @@ pub fn a_shell_gets_none_of_the_comments() {
     });
     back(&mut lapce);
     let before = got(&out);
-    type_into(&lapce, 0, id, "\x04");
-    // A shell that waits for a line carries one out.
-    let marker = lapce.fixture.profile().join("marker");
-    type_into(&lapce, 0, id, &format!(": > {}\r", marker.display()));
-    lapce.wait_until("the shell is back", move || marker.exists());
+    end_agent(&mut lapce, 0, id);
     shift_p(&mut lapce);
     assert_copied(&mut lapce, "the agent has ended");
     assert_eq!(got(&out), before);
@@ -367,7 +406,7 @@ pub fn a_shell_gets_none_of_the_comments() {
     lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
     assert_eq!(got(&out), "");
     press(&mut lapce, "Escape");
-    type_into(&lapce, 0, id, "\x04");
+    end_agent(&mut lapce, 0, id);
 
     // Nobody can tell what is in front inside this one.
     let out = start(&mut lapce, 0, id, "tmux", "inside");
@@ -1089,7 +1128,7 @@ pub fn another_agent_in_the_chosen_terminal_is_asked_for() {
     set_clipboard(&lapce, "as it was");
     shift_p(&mut lapce);
     choices(&mut lapce);
-    type_into(&lapce, 0, id, "\x04");
+    end_agent(&mut lapce, 0, id);
     let second = start_agent(&mut lapce, 0, id, "second");
     press(&mut lapce, "Enter");
     lapce.wait_until_app("it asks again", |lapce| focus(lapce, 0) == Focus::Palette);
@@ -1163,10 +1202,7 @@ pub fn a_shell_where_the_agent_was_has_another_agent_asked_for() {
     split(&mut lapce, 0, first);
     let second = terminals(&lapce, 0)[1];
     start_agent(&mut lapce, 0, second, "second");
-    type_into(&lapce, 0, first, "\x04");
-    let marker = lapce.fixture.profile().join("marker");
-    type_into(&lapce, 0, first, &format!(": > {}\r", marker.display()));
-    lapce.wait_until("the shell is back", move || marker.exists());
+    end_agent(&mut lapce, 0, first);
     set_clipboard(&lapce, "as it was");
     lapce.focus_editor();
     shift_p(&mut lapce);
@@ -1362,7 +1398,7 @@ pub fn what_ends_on_the_clipboard_leaves_the_comments_new() {
     ] {
         start(&mut lapce, 0, id, program, out);
         assert_copied(&mut lapce, why);
-        type_into(&lapce, 0, id, "\x04");
+        end_agent(&mut lapce, 0, id);
     }
 
     let out = start_agent(&mut lapce, 0, id, "got");
