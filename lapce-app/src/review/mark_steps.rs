@@ -14,7 +14,7 @@ use super::{
     done::Done,
     mark::{Lines, Reviewed},
     mark_boxes::turned,
-    reviewed::{AllReviewed, Whole},
+    reviewed::{AllReviewed, OnAll, Whole},
 };
 use crate::{
     caret_note::{MarkedFunction, Why},
@@ -496,6 +496,11 @@ impl ReviewData {
         self.main_split.common.marking.files.get()?.all()
     }
 
+    /// What is being done to all files for longer than a second, tracked.
+    pub fn on_all(&self) -> Option<OnAll> {
+        self.main_split.common.marking.files.get()?.on_all()
+    }
+
     fn act_on(&self, names: &[String], what: Whole) {
         let remember = self.commented.to_remember();
         if let Some(files) = self.main_split.common.marking.files.get_untracked() {
@@ -515,12 +520,12 @@ impl ReviewData {
     /// Marks all files of the list, or takes their marks off.
     pub fn act_on_all(&self, what: Whole) {
         if let Some(files) = self.main_split.common.marking.files.get_untracked() {
-            let names = files.names();
             // Without the panel there is no list till review is on.
-            if names.is_empty() && !self.can_mark() {
+            if files.names().is_empty() && !self.can_mark() {
                 return;
             }
-            self.act_on(&names, what);
+            let remember = self.commented.to_remember();
+            files.act_on_all(what, move |came| remember(came.way_back));
         }
     }
 

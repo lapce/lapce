@@ -1,10 +1,18 @@
 //! How far each file of the Review panel is reviewed, and marking files there.
 
+use std::{
+    pin::Pin,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+
+use floem::accesskit::Live;
+use floem::automation::AutomationHandle;
 use floem::menu::items::MenuItemKind;
 use floem::reactive::SignalGet;
 use lapce_app::{
     command::LapceWorkbenchCommand, palette::PaletteStatus, panel::kind::PanelKind,
-    window_tab::WindowTabData,
+    test_support::HeadlessLapce, window_tab::WindowTabData,
 };
 
 use winit::{
@@ -263,6 +271,80 @@ pub fn all_cannot_be_marked_without_a_list() {
     });
     let words = "Changes are marked while Review is on.";
     assert_eq!(note.as_deref(), Some(words));
+}
+
+/// The words over the list while the app does not get to anything else, and whether a screen
+/// reader is told as they change.
+fn words_now(lapce: &mut HeadlessLapce) -> Vec<(String, bool)> {
+    let window = lapce.app.windows()[0];
+    let handle = AutomationHandle::new();
+    let poll = |tree: &mut Pin<Box<dyn Future<Output = _> + Send>>| {
+        tree.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+    };
+    // It is not to be asked on this thread, which answers.
+    let ask = std::thread::spawn(move || {
+        let mut tree: Pin<Box<dyn Future<Output = _> + Send>> =
+            Box::pin(async move { handle.tree(window).await });
+        assert!(poll(&mut tree).is_pending());
+        tree
+    });
+    let mut tree = ask.join().unwrap();
+    lapce.app.advance_clock(Duration::from_nanos(1));
+    let Poll::Ready(tree) = poll(&mut tree) else {
+        panic!("the tree is there at once");
+    };
+    let nodes = tree.unwrap().nodes.into_iter();
+    nodes
+        .filter_map(|(_, node)| {
+            let words = node.value()?.to_string();
+            let is_told = node.live() == Some(Live::Polite);
+            (words.contains("120 ") || words.contains("arking"))
+                .then_some((words, is_told))
+        })
+        .collect()
+}
+
+pub fn marking_many_files_is_told_of_after_a_second() {
+    let many = (0..120).fold(Fixture::new().file("kept", ""), |fixture, n| {
+        fixture.file(&format!("f{n:03}.txt"), "one\n")
+    });
+    let fixture = many.git("main", &[]);
+    for n in 0..120 {
+        let path = fixture.workspace().join(format!("f{n:03}.txt"));
+        std::fs::write(path, format!("two {n}\n")).unwrap();
+    }
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let none = "CheckBox \"All files, not reviewed\"";
+    lapce.wait_for("the files", |o| has_words(o, "120 files"));
+    let told = |words: &str, is_told: bool| vec![(words.to_string(), is_told)];
+    // The app takes no more than a few of the answers before the closure ends.
+    let turn = |lapce: &mut Lapce| {
+        lapce.with_headless(|lapce| {
+            let tab = lapce.app_data.active_window_tab().unwrap();
+            tab.review.turn_all();
+            lapce.app.advance_clock(Duration::from_millis(999));
+            let before = words_now(lapce);
+            lapce.app.advance_clock(Duration::from_millis(1));
+            let after = words_now(lapce);
+            tab.review.turn_all();
+            [before, after]
+        })
+    };
+    let marking = [told("120 files", false), told("Marking 120 files", true)];
+    assert_eq!(turn(&mut lapce), marking);
+    lapce.wait_for("all, by one act", |o| {
+        all_are(o) && has_words(o, "120 files")
+    });
+    let taking = [told("120 files", false), told("Unmarking 120 files", true)];
+    assert_eq!(turn(&mut lapce), taking);
+    lapce.wait_for("none", |o| has_node(o, none) && has_words(o, "120 files"));
+    lapce.click_node("ListBoxOption \"f000.txt\"");
+    lapce.settle();
+    press(&mut lapce, "u");
+    lapce.wait_for("all again", all_are);
+    press(&mut lapce, "u");
+    lapce.wait_for("none again", |o| has_node(o, none));
 }
 
 /// The number of files is whole at each width, whatever the lines come to.

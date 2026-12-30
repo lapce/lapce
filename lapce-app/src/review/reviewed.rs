@@ -6,10 +6,15 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
+    time::Duration,
 };
 
-use floem::reactive::{
-    Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+use floem::{
+    Timer,
+    reactive::{
+        Memo, RcRwSignal, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
+    },
 };
 use floem_rope::Rope;
 use lapce_core::buffer::{Buffer, rope_text::RopeText};
@@ -32,6 +37,8 @@ use crate::main_split::MainSplitData;
 
 /// How many files are read at once.
 const AT_ONCE: usize = 4;
+/// What is done to all files is told of if it takes longer.
+const TOLD_AFTER: Duration = Duration::from_secs(1);
 
 /// A file of the review's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +281,13 @@ impl AllReviewed {
     }
 }
 
+/// What is being done to all files of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnAll {
+    pub what: Whole,
+    pub files: usize,
+}
+
 /// The list, and those of its files that have marks, by their names.
 type Marked = (Rc<List>, Rc<BTreeMap<String, (Listed, FileMarks)>>);
 
@@ -294,6 +308,8 @@ pub struct ReviewedFiles {
     at_once: Rc<Cell<usize>>,
     /// The old texts of files that are open, by the files' names.
     old: Rc<RefCell<HashMap<String, OldText>>>,
+    is_on_all: Rc<Cell<bool>>,
+    on_all: RcRwSignal<Option<OnAll>>,
 }
 
 impl ReviewedFiles {
@@ -328,6 +344,8 @@ impl ReviewedFiles {
             waiting: Rc::default(),
             at_once: Rc::default(),
             old: Rc::default(),
+            is_on_all: Rc::default(),
+            on_all: RcRwSignal::new(None),
         };
         let docs = it.review.main_split.docs;
         let this = it.clone();
@@ -540,6 +558,31 @@ impl ReviewedFiles {
             done: Cell::new(Some(Box::new(done))),
         });
         act.go_on();
+    }
+
+    /// As [`Self::act_on_files`], for the whole list. It does nothing while that is still at work.
+    pub fn act_on_all(&self, what: Whole, done: impl FnOnce(FilesMarked) + 'static) {
+        if self.is_on_all.replace(true) {
+            return;
+        }
+        let names = self.names();
+        let files = names.len();
+        let on_all = self.on_all.clone();
+        let tell = Timer::after(TOLD_AFTER, move || {
+            on_all.set(Some(OnAll { what, files }))
+        });
+        let (is_on_all, on_all) = (self.is_on_all.clone(), self.on_all.clone());
+        self.act_on_files(&names, what, move |came| {
+            tell.cancel();
+            is_on_all.set(false);
+            on_all.set(None);
+            done(came);
+        });
+    }
+
+    /// What is being done to all files for longer than a second, tracked.
+    pub fn on_all(&self) -> Option<OnAll> {
+        self.on_all.get()
     }
 
     /// Marks lines of a file, by its name, in the texts that they were shown in, or takes their

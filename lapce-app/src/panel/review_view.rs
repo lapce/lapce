@@ -8,7 +8,7 @@ use std::{
 
 use floem::{
     IntoView, ParentView, View, ViewId,
-    accesskit::Role,
+    accesskit::{Live, Role},
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
     menu::Menu,
     reactive::{
@@ -38,7 +38,7 @@ use crate::{
         comment_list::{CommentList, bar_of_keys},
         mark::Reviewed,
         mark_boxes::{RowMark, WholeMark, turned, words as words_of},
-        reviewed::Whole,
+        reviewed::{OnAll, Whole},
         short_name,
     },
     window_tab::{CommonData, Focus, WindowTabData},
@@ -587,12 +587,27 @@ impl IntoView for ReviewHead {
                 has_files.then(|| Summary::of(&review))
             })
         };
+        let on_all = {
+            let review = review.clone();
+            Memo::new(move |_| review.on_all())
+        };
         let progress = {
             let review = review.clone();
             Memo::new(move |_| {
+                if let Some(OnAll { what, files }) = on_all.get() {
+                    let doing = match what {
+                        Whole::Mark => "Marking",
+                        Whole::TakeOff => "Unmarking",
+                    };
+                    let whole = format!("{doing} {}", files_of(files));
+                    return Some([whole, doing.to_string()]);
+                }
                 let all = review.all_reviewed()?;
                 let is_begun = all.reviewed > 0 && all.reviewed < all.files;
-                is_begun.then(|| format!("{} of {}", all.reviewed, all.files))
+                is_begun.then(|| {
+                    let short = format!("{} of {}", all.reviewed, all.files);
+                    [format!("{short} reviewed"), short]
+                })
             })
         };
         let mark = WholeMark::new(review.clone(), config);
@@ -655,6 +670,11 @@ impl IntoView for ReviewHead {
                 Label::new(move || {
                     let files = shown.with(|of| Some(of.as_ref()?.files.clone()));
                     files.unwrap_or_default()
+                })
+                .semantics(move |node| {
+                    if on_all.get().is_some() {
+                        node.set_live(Live::Polite);
+                    }
                 })
                 .style(|s| s.flex_shrink(0.0f32)),
                 part(|found| found.since).style(move |s| {
@@ -745,10 +765,7 @@ impl Summary {
     fn of(review: &Review) -> Self {
         let commit = review.commit.as_deref();
         Self {
-            files: match review.files.len() {
-                1 => "1 file".to_string(),
-                files => format!("{files} files"),
-            },
+            files: files_of(review.files.len()),
             since: commit.map(|commit| {
                 format!("since {}", commit.get(..7).unwrap_or(commit))
             }),
@@ -769,8 +786,15 @@ impl Summary {
     }
 }
 
-/// What the line under the base shows. The commit gives way first, then the lines, and then the
-/// word behind the number of files that are reviewed, which is never cut.
+fn files_of(count: usize) -> String {
+    match count {
+        1 => "1 file".to_string(),
+        count => format!("{count} files"),
+    }
+}
+
+/// What the line under the base shows. The commit gives way first, then the lines, and then what
+/// is told of the marks has its shorter words, which are never cut.
 #[derive(Clone, Debug, PartialEq)]
 struct HeadParts {
     files: String,
@@ -779,15 +803,16 @@ struct HeadParts {
 }
 
 impl HeadParts {
-    /// `progress` is how many of them are reviewed, if only some are.
+    /// `progress` is what is told of the marks in the place of the number of files, whole and
+    /// shorter.
     fn that_fit(
         found: &Summary,
-        progress: Option<String>,
+        progress: Option<[String; 2]>,
         room: f64,
         width: impl Fn(&str) -> f64,
     ) -> Self {
         let files = match &progress {
-            Some(progress) => format!("{progress} reviewed"),
+            Some([whole, _]) => whole.clone(),
             None => found.files.clone(),
         };
         let counts = counts_width(&found.lines, &width);
@@ -797,7 +822,10 @@ impl HeadParts {
             since.is_some_and(|since| taken + width(since) + 4.0 + counts <= room);
         let lines = (taken + counts <= room).then_some(found.lines);
         Self {
-            files: progress.filter(|_| taken > room).unwrap_or(files),
+            files: match progress {
+                Some([_, short]) if taken > room => short,
+                _ => files,
+            },
             since,
             lines,
         }
