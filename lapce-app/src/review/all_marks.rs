@@ -27,6 +27,8 @@ pub enum Act {
     Mark(Shown, [Lines; 2]),
     TakeOff(Shown, [Lines; 2]),
     TakeBack(Given),
+    /// Lines that have lost their marks get them again.
+    PutBack(Shown, [Lines; 2]),
 }
 
 /// Something that a person did to the marks of a file. That is what is written, and not what came
@@ -51,7 +53,9 @@ impl MarkChange {
 
     fn texts(&self) -> impl Iterator<Item = &ShownText> {
         let shown = match &self.act {
-            Act::Mark(shown, _) | Act::TakeOff(shown, _) => Some(&shown.texts),
+            Act::Mark(shown, _)
+            | Act::TakeOff(shown, _)
+            | Act::PutBack(shown, _) => Some(&shown.texts),
             Act::TakeBack(_) => None,
         };
         shown.into_iter().flatten().flatten()
@@ -63,12 +67,13 @@ impl MarkChange {
         was.filter(|was| has(was)).unwrap_or(&self.file)
     }
 
-    /// The marks after it, what it has marked, and whether it has changed any.
+    /// The marks after it, what takes it back if it has marked anything or taken marks off, and
+    /// whether it has changed any.
     fn on(
         &self,
         before: Option<&FileMarks>,
         text: &dyn Fn(&str) -> Option<Rope>,
-    ) -> (FileMarks, Given, bool) {
+    ) -> (FileMarks, Option<Act>, bool) {
         let new = || FileMarks::new(self.file.clone());
         let mut marks = before.cloned().unwrap_or_else(new);
         marks.path.clone_from(&self.file);
@@ -76,18 +81,29 @@ impl MarkChange {
             .texts()
             .filter_map(|id| Some((id.to_string(), text(id)?)))
             .collect();
-        let mut given = Given::default();
-        let has_changed = match &self.act {
+        let way_back = match &self.act {
             Act::Mark(shown, lines) => {
-                given = marks.mark(shown, lines, self.at, &texts);
-                !given.is_empty()
+                let given = marks.mark(shown, lines, self.at, &texts);
+                (!given.is_empty()).then_some(Act::TakeBack(given))
             }
             Act::TakeOff(shown, lines) => {
-                marks.take_off(&shown.texts, lines, self.at, &texts)
+                let taken = marks.take_off(&shown.texts, lines, self.at, &texts);
+                (!taken.is_empty())
+                    .then(|| Act::PutBack(shown.clone(), taken.into_lines()))
             }
-            Act::TakeBack(given) => marks.take_back(given, self.at, &texts),
+            Act::TakeBack(given) => {
+                let has_changed = marks.take_back(given, self.at, &texts);
+                return (marks, None, has_changed);
+            }
+            Act::PutBack(shown, lines) => {
+                let was = marks.clone();
+                marks.put_back(shown.clone(), lines.clone(), self.at, &texts);
+                let has_changed = marks != was;
+                return (marks, None, has_changed);
+            }
         };
-        (marks, given, has_changed)
+        let has_changed = way_back.is_some();
+        (marks, way_back, has_changed)
     }
 }
 
@@ -232,21 +248,21 @@ impl Kept for FileMarks {
     }
 }
 
-/// What came of an act: the lines that got a mark, by the names of the files.
-pub type AllGiven = Vec<(String, Given)>;
+/// What takes back an act, by the names of the files in which it has changed a mark.
+pub type WayBack = Vec<(String, Act)>;
 
-/// A change with what it marks, the name that the marks go by, and those before and after. None after
-/// it if it changes none.
+/// A change with what takes it back, the name that the marks go by, and those before and after. None
+/// after it if it changes none.
 type Found = (
     MarkChange,
-    Given,
+    Option<Act>,
     String,
     Option<FileMarks>,
     Option<FileMarks>,
 );
 
-/// Hears what got a mark, and whether any mark is another now.
-type Done = Box<dyn FnOnce(AllGiven, bool)>;
+/// Hears what takes it back, and whether any mark is another now.
+type Done = Box<dyn FnOnce(WayBack, bool)>;
 
 impl WorkMarks {
     /// Does all of `changes` for all windows, and on the disk within a second. `done` hears of it
@@ -254,9 +270,9 @@ impl WorkMarks {
     pub fn act(
         &self,
         changes: Vec<MarkChange>,
-        done: impl FnOnce(AllGiven) + 'static,
+        done: impl FnOnce(WayBack) + 'static,
     ) {
-        self.act_and_tell(changes, Box::new(|given, _| done(given)));
+        self.act_and_tell(changes, Box::new(|way_back, _| done(way_back)));
     }
 
     /// As [`Self::act`]. `done` hears whether there was anything to take back.
@@ -281,24 +297,24 @@ impl WorkMarks {
             beside.unwritten.extend(changes.iter().cloned());
         }
         self.has_changed();
-        let changes = changes.into_iter().map(|of| (of, Given::default()));
+        let changes = changes.into_iter().map(|of| (of, None));
         self.show(changes.collect(), (Vec::new(), false), done);
     }
 
-    /// Works out what comes of `changes`, each with what it was found to mark before.
+    /// Works out what comes of `changes`, each with what was found to take it back before.
     fn show(
         &self,
-        changes: Vec<(MarkChange, Given)>,
-        (mut shown, mut has_changed): (AllGiven, bool),
+        changes: Vec<(MarkChange, Option<Act>)>,
+        (mut shown, mut has_changed): (WayBack, bool),
         done: Done,
     ) {
         let all = self.all().with_untracked(|all| {
             by_path(all.as_ref().map_or_else(Vec::new, Clone::clone))
         });
-        let with_before = changes.into_iter().map(|(change, given)| {
+        let with_before = changes.into_iter().map(|(change, way_back)| {
             let key = change.key(|key| has_any(&all, key)).to_string();
             let before = all.get(&key).cloned();
-            (change, given, key, before)
+            (change, way_back, key, before)
         });
         let with_before: Vec<_> = with_before.collect();
         let text = self.text();
@@ -308,18 +324,18 @@ impl WorkMarks {
                 by_path(all.as_ref().map_or_else(Vec::new, Clone::clone))
             });
             let mut again = Vec::new();
-            for (change, given, key, before, after) in found {
+            for (change, way_back, key, before, after) in found {
                 // The disk can be the one that has it by the second time.
                 has_changed |= after.is_some();
                 let is_there = after.as_ref() == all.get(&change.file);
                 if !is_there && before.as_ref() != all.get(&key) {
-                    again.push((change, given));
+                    again.push((change, way_back));
                     continue;
                 }
                 if let Some(after) = after.filter(|_| !is_there) {
                     put(&mut all, &key, after);
                 }
-                shown.push((change.file, given));
+                shown.extend(way_back.map(|act| (change.file, act)));
             }
             work.all().patch(Some(all.into_values().collect()));
             match again.is_empty() {
@@ -329,11 +345,11 @@ impl WorkMarks {
         });
         rayon::spawn(move || {
             let found = with_before.into_par_iter();
-            let found = found.map(|(change, given, key, before)| {
+            let found = found.map(|(change, way_back, key, before)| {
                 let (after, now, has_changed) = change.on(before.as_ref(), &text);
-                // The disk can have told of it already, and then it marks nothing any more.
-                let given = if now.is_empty() { given } else { now };
-                (change, given, key, before, has_changed.then_some(after))
+                // The disk can have told of it already, and then it changes nothing any more.
+                let way_back = now.or(way_back);
+                (change, way_back, key, before, has_changed.then_some(after))
             });
             send(found.collect());
         });
@@ -411,6 +427,21 @@ mod tests {
         let known = marks.texts().map(|id| Some((id.to_string(), text(id)?)));
         let known = known.flatten().collect();
         marks.judge(&shown(texts).texts, &known).marked[NEW].len()
+    }
+
+    #[test]
+    fn marks_that_are_put_back_leave_those_of_a_newer_text() {
+        let disk = tempfile::tempdir().unwrap();
+        let folder = folder_in(disk.path());
+        let work = branch("work");
+        let texts = ["", &*numbered("a", 40)];
+        let newer = numbered("a", 40).replace("a 5\n", "b 5\n");
+        let newer = ["", &*newer];
+        let join = |change| folder.join(&work, &vec![change]).unwrap();
+        join(mark("a.txt", newer, new_lines(5..6)));
+        let act = Act::PutBack(shown(texts), new_lines(0..10));
+        join(MarkChange::new("a.txt".into(), None, act));
+        assert_eq!(marked(&folder, &work, "a.txt", newer), 10);
     }
 
     #[test]

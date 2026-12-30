@@ -6,10 +6,15 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
+    time::Duration,
 };
 
-use floem::reactive::{
-    Memo, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
+use floem::{
+    Timer,
+    reactive::{
+        Memo, RcRwSignal, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
+    },
 };
 use floem_rope::Rope;
 use lapce_core::buffer::{Buffer, rope_text::RopeText};
@@ -21,7 +26,7 @@ use lapce_rpc::{
 
 use super::{
     ReviewData,
-    all_marks::{Act, AllGiven, MarkChange, WorkMarks},
+    all_marks::{Act, MarkChange, WayBack, WorkMarks},
     mark::{
         FileMarks, Judged, Lines, MarkedTexts, OLD, Reviewed, Shown, ShownText,
         ShownTexts, ids,
@@ -32,6 +37,8 @@ use crate::main_split::MainSplitData;
 
 /// How many files are read at once.
 const AT_ONCE: usize = 4;
+/// What is done to all files is told of if it takes longer.
+const TOLD_AFTER: Duration = Duration::from_secs(1);
 
 /// A file of the review's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,10 +251,41 @@ pub enum Whole {
 /// What came of marking whole files.
 #[derive(Debug, Default)]
 pub struct FilesMarked {
-    pub given: AllGiven,
+    pub way_back: WayBack,
     /// Those that were left as they are, since a file or its old text is another by now than the
     /// list was told, or cannot be read.
     pub others: Vec<String>,
+}
+
+/// How many files of the list are reviewed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllReviewed {
+    pub files: usize,
+    pub reviewed: usize,
+    pub in_part: usize,
+}
+
+impl AllReviewed {
+    pub fn state(&self) -> Reviewed {
+        match self {
+            Self {
+                files, reviewed, ..
+            } if reviewed == files && *files > 0 => Reviewed::All,
+            Self {
+                reviewed: 0,
+                in_part: 0,
+                ..
+            } => Reviewed::None,
+            _ => Reviewed::Part,
+        }
+    }
+}
+
+/// What is being done to all files of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnAll {
+    pub what: Whole,
+    pub files: usize,
 }
 
 /// The list, and those of its files that have marks, by their names.
@@ -270,6 +308,8 @@ pub struct ReviewedFiles {
     at_once: Rc<Cell<usize>>,
     /// The old texts of files that are open, by the files' names.
     old: Rc<RefCell<HashMap<String, OldText>>>,
+    is_on_all: Rc<Cell<bool>>,
+    on_all: RcRwSignal<Option<OnAll>>,
 }
 
 impl ReviewedFiles {
@@ -304,6 +344,8 @@ impl ReviewedFiles {
             waiting: Rc::default(),
             at_once: Rc::default(),
             old: Rc::default(),
+            is_on_all: Rc::default(),
+            on_all: RcRwSignal::new(None),
         };
         let docs = it.review.main_split.docs;
         let this = it.clone();
@@ -383,6 +425,31 @@ impl ReviewedFiles {
     pub fn reviewed(&self, file: &str) -> Option<Reviewed> {
         let known = self.states.with(|states| states.get(file).copied());
         known.unwrap_or(Some(Reviewed::None))
+    }
+
+    /// How far all of them are reviewed, tracked. None while there is no list.
+    pub fn all(&self) -> Option<AllReviewed> {
+        let list = self.list.get()?;
+        self.states.with(|states| {
+            let marked = |of: Reviewed| {
+                let is_it =
+                    |file: &&Listed| states.get(&file.name) == Some(&Some(of));
+                list.files.iter().filter(is_it).count()
+            };
+            Some(AllReviewed {
+                files: list.files.len(),
+                reviewed: marked(Reviewed::All),
+                in_part: marked(Reviewed::Part),
+            })
+        })
+    }
+
+    /// The names of all files of the list, untracked.
+    pub fn names(&self) -> Vec<String> {
+        self.list.with_untracked(|list| {
+            let files = list.iter().flat_map(|list| &list.files);
+            files.map(|file| file.name.clone()).collect()
+        })
     }
 
     /// Whether `of` is what the file is still to be known by.
@@ -493,6 +560,31 @@ impl ReviewedFiles {
         act.go_on();
     }
 
+    /// As [`Self::act_on_files`], for the whole list. It does nothing while that is still at work.
+    pub fn act_on_all(&self, what: Whole, done: impl FnOnce(FilesMarked) + 'static) {
+        if self.is_on_all.replace(true) {
+            return;
+        }
+        let names = self.names();
+        let files = names.len();
+        let on_all = self.on_all.clone();
+        let tell = Timer::after(TOLD_AFTER, move || {
+            on_all.set(Some(OnAll { what, files }))
+        });
+        let (is_on_all, on_all) = (self.is_on_all.clone(), self.on_all.clone());
+        self.act_on_files(&names, what, move |came| {
+            tell.cancel();
+            is_on_all.set(false);
+            on_all.set(None);
+            done(came);
+        });
+    }
+
+    /// What is being done to all files for longer than a second, tracked.
+    pub fn on_all(&self) -> Option<OnAll> {
+        self.on_all.get()
+    }
+
     /// Marks lines of a file, by its name, in the texts that they were shown in, or takes their
     /// marks off.
     pub fn act_on_lines(
@@ -501,7 +593,7 @@ impl ReviewedFiles {
         texts: [Option<Rope>; 2],
         lines: [Lines; 2],
         what: Whole,
-        done: impl FnOnce(AllGiven) + 'static,
+        done: impl FnOnce(WayBack) + 'static,
     ) {
         let list = self.list.get_untracked();
         let (Some(list), Some(marks)) = (list, self.review.marks_untracked()) else {
@@ -517,9 +609,9 @@ impl ReviewedFiles {
         marks.act(vec![change], done);
     }
 
-    /// Takes back what one act has marked, where that still is. `done` hears whether it was
-    /// anywhere.
-    pub fn take_back(&self, given: AllGiven, done: impl FnOnce(bool) + 'static) {
+    /// Takes back one act: what it has marked where that still is, and the marks that it has taken
+    /// off where their lines still are. `done` hears whether that was anywhere.
+    pub fn take_back(&self, way_back: WayBack, done: impl FnOnce(bool) + 'static) {
         let Some(marks) = self.review.marks_untracked() else {
             return;
         };
@@ -527,7 +619,7 @@ impl ReviewedFiles {
         let names = list.as_ref().map(|list| names_of_marks(list, &marks));
         let names = names.unwrap_or_default();
         let files = list.as_ref().map_or(&[][..], |list| &list.files);
-        let changes = given.into_iter().map(|(name, given)| {
+        let changes = way_back.into_iter().map(|(name, act)| {
             // It can have another name since, which its marks may not go by yet.
             let has_its_marks = |of: &&Listed| names.get(&of.name) == Some(&name);
             let was_it = |of: &&Listed| of.base_name.as_ref() == Some(&name);
@@ -538,7 +630,7 @@ impl ReviewedFiles {
                 .or_else(|| files.iter().find(was_it).filter(|_| !is_listed));
             let now = now.map_or(&name, |of| &of.name).clone();
             let was = names.get(&now).cloned();
-            MarkChange::new(now, was, Act::TakeBack(given))
+            MarkChange::new(now, was, act)
         });
         marks.take_back(changes.collect(), done);
     }
@@ -622,8 +714,8 @@ impl ActOnFiles {
             && let Some(done) = self.done.take()
         {
             let others = self.others.take();
-            self.marks.act(self.changes.take(), move |given| {
-                done(FilesMarked { given, others })
+            self.marks.act(self.changes.take(), move |way_back| {
+                done(FilesMarked { way_back, others })
             });
         }
     }

@@ -177,7 +177,7 @@ pub struct Judged {
     pub reviewed: Reviewed,
 }
 
-/// What one act has marked in a file that had no mark before.
+/// What one act has marked in a file that had no mark before, or has taken the marks off.
 #[derive(Clone, Debug, Default)]
 pub struct Given {
     pub(super) lines: [Option<(ShownText, Lines)>; 2],
@@ -196,6 +196,12 @@ impl ShownText {
 impl Given {
     pub fn is_empty(&self) -> bool {
         self.whole.is_none() && self.lines.iter().all(Option::is_none)
+    }
+
+    /// The lines of each side. A file without any is known by its texts alone.
+    pub fn into_lines(self) -> [Lines; 2] {
+        let lines = |of: Option<(ShownText, Lines)>| of.map(|(_, lines)| lines);
+        self.lines.map(|of| lines(of).unwrap_or_default())
     }
 }
 
@@ -407,22 +413,56 @@ impl FileMarks {
         given
     }
 
-    /// Takes their marks from `lines`, in each old text that they hold for. Whether any had one.
+    /// Marks lines again that have lost their marks, as [`Self::mark`] does. If a newer text was
+    /// marked since they get them there, as a line that only that one has would lose its own else.
+    pub fn put_back(
+        &mut self,
+        mut shown: Shown,
+        mut lines: [Lines; 2],
+        at: i64,
+        texts: &MarkedTexts,
+    ) {
+        let marked = self.new.as_ref().map(|new| new.text.clone());
+        let was = shown.texts[NEW].as_ref();
+        if let (Some(marked), Some(was)) = (marked, was)
+            && marked != was.id
+            && let (Some(before), Some(now)) = (&was.text, texts.get(&marked))
+        {
+            let new = lines_of([&places_now([before, now], &lines[NEW])]);
+            let now = now.clone();
+            // The text that was marked can still have a line that is removed in this one.
+            lines[NEW] = Lines::default();
+            self.mark(&shown, &lines, at, texts);
+            if new.is_empty() {
+                return;
+            }
+            lines = [Lines::default(), new];
+            shown.texts[NEW] = Some(ShownText {
+                id: marked,
+                text: Some(now),
+            });
+        }
+        self.mark(&shown, &lines, at, texts);
+    }
+
+    /// Takes their marks from `lines`, in each old text that they hold for.
     pub fn take_off(
         &mut self,
         now: &ShownTexts,
         lines: &[Lines; 2],
         at: i64,
         texts: &MarkedTexts,
-    ) -> bool {
+    ) -> Given {
         let holds = self.holds(now, texts);
+        let mut taken = Given::default();
         if !holds.has_lines {
-            return self.take_off_whole(&ids(now), at);
+            taken.whole = Some(ids(now)).filter(|ids| self.take_off_whole(ids, at));
+            return taken;
         }
         let marked = &holds.judged.marked;
         let off = [OLD, NEW].map(|side| lines[side].and(&marked[side]));
         if off.iter().all(Lines::is_empty) {
-            return false;
+            return taken;
         }
         let left = |lines: &Lines, held: &Held, off: &Lines| {
             let is_off = held.iter().filter(|(_, now)| off.contains(**now));
@@ -437,7 +477,11 @@ impl FileMarks {
         self.new.take_if(|new| new.lines.is_empty());
         self.changes(at);
         self.see(now, texts);
-        true
+        for (side, lines) in off.into_iter().enumerate() {
+            let text = now[side].clone().filter(|_| !lines.is_empty());
+            taken.lines[side] = text.map(|text| (text, lines));
+        }
+        taken
     }
 
     fn take_off_whole(&mut self, texts: &TextIds, at: i64) -> bool {
@@ -686,6 +730,45 @@ mod tests {
         }
     }
 
+    /// Another tab has marked a newer text in between, which has lines that this one never saw.
+    #[test]
+    fn marks_are_put_back_into_the_text_that_was_marked_since() {
+        let old = "a\nb\n";
+        let was = "a\nnew\nkept\nb\n";
+        let newer = "a\nof the agent\nkept\nb\n";
+        let mut file = File::default();
+        file.mark_all("main", [old, was]);
+        let shown = file.shown("main", [Some(old), Some(was)]);
+        let kept = file.kept();
+        let taken = file.marks.take_off(&shown.texts, &all(), 9, &kept);
+        file.mark("main", [old, newer], [Lines::default(), Lines::from(1..2)]);
+        let texts = [old, newer];
+        assert!(file.is_marked(texts, "of the agent"));
+        let kept = file.kept();
+        file.marks.put_back(shown, taken.into_lines(), 10, &kept);
+        assert!(file.is_marked(texts, "of the agent"));
+        assert!(file.is_marked(texts, "kept"));
+        assert_eq!(file.judge(texts).reviewed, Reviewed::All);
+    }
+
+    #[test]
+    fn a_removed_line_gets_its_mark_back_where_it_was_removed() {
+        let old = "a\nb\nc\nd\ne\n";
+        let first = "a\nadded\nb\nc\nd\ne\n";
+        let second = "a\nadded\nb\nc\ne\n";
+        let mut file = File::default();
+        file.mark_all("main", [old, first]);
+        let removed = [Lines::from(3..4), Lines::default()];
+        file.mark("main", [old, second], removed.clone());
+        assert_eq!(file.judge([old, second]).reviewed, Reviewed::All);
+        let shown = file.shown("main", [Some(old), Some(second)]);
+        let kept = file.kept();
+        let taken = file.marks.take_off(&shown.texts, &removed, 9, &kept);
+        assert_eq!(file.judge([old, second]).reviewed, Reviewed::Part);
+        file.marks.put_back(shown, taken.into_lines(), 10, &kept);
+        assert_eq!(file.judge([old, second]).reviewed, Reviewed::All);
+    }
+
     #[test]
     fn lines_are_joined_by_their_runs() {
         let mut random = Random(1);
@@ -750,7 +833,8 @@ mod tests {
         fn take_off(&mut self, texts: [&str; 2], lines: [Lines; 2]) -> bool {
             let shown = self.shown("", texts.map(Some)).texts;
             let texts = self.kept();
-            self.marks.take_off(&shown, &lines, self.at, &texts)
+            let taken = self.marks.take_off(&shown, &lines, self.at, &texts);
+            !taken.is_empty()
         }
 
         fn judge(&self, texts: [&str; 2]) -> Judged {
@@ -1177,7 +1261,8 @@ mod tests {
             assert_eq!(judge(&file, &other), Reviewed::None);
             assert_eq!(file.marks.seen(&ids(&texts)), Some(Reviewed::All));
             assert_eq!(file.marks.seen(&ids(&other)), None);
-            assert!(file.marks.take_off(&texts, &all(), 9, &MarkedTexts::new()));
+            let taken = file.marks.take_off(&texts, &all(), 9, &MarkedTexts::new());
+            assert!(!taken.is_empty());
             assert!(!file.marks.has_any());
             assert!(!mark(&mut file).is_empty());
             let texts = MarkedTexts::new();

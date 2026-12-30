@@ -33,6 +33,7 @@ mod language_server;
 mod line_comment;
 mod line_errors;
 mod marks;
+mod marks_in_the_list;
 mod new_worktree;
 mod no_folder;
 mod quit;

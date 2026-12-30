@@ -1,6 +1,6 @@
 //! Going through a review: a change is marked, and the next one shown that is not reviewed.
 
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 
 use floem::reactive::{
     Effect, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith,
@@ -14,7 +14,7 @@ use super::{
     done::Done,
     mark::{Lines, Reviewed},
     mark_boxes::turned,
-    reviewed::Whole,
+    reviewed::{AllReviewed, OnAll, Whole},
 };
 use crate::{
     caret_note::{MarkedFunction, Why},
@@ -360,10 +360,10 @@ impl ReviewData {
     }
 
     fn mark_and_go_on(&self, here: &Here, lines: [Lines; 2], next: usize) {
-        let (review, commented) = (self.clone(), self.commented);
+        let (review, remember) = (self.clone(), self.commented.to_remember());
         let (diff, marks) = (here.diff.clone(), here.marks.clone());
-        here.marks.act(lines, Whole::Mark, move |given| {
-            commented.has_marked(given);
+        here.marks.act(lines, Whole::Mark, move |way_back| {
+            remember(way_back);
             if review.is_active(&diff, Some(marks.name())) {
                 review.go_on(&diff, &marks, next);
             }
@@ -486,6 +486,55 @@ impl ReviewData {
         });
     }
 
+    /// How far a file of the list is reviewed, tracked. None while that is not known.
+    pub fn reviewed(&self, path: &Path) -> Option<Reviewed> {
+        let files = self.main_split.common.marking.files.get()?;
+        files.reviewed(&self.name_of(path)?)
+    }
+
+    pub fn all_reviewed(&self) -> Option<AllReviewed> {
+        self.main_split.common.marking.files.get()?.all()
+    }
+
+    /// What is being done to all files for longer than a second, tracked.
+    pub fn on_all(&self) -> Option<OnAll> {
+        self.main_split.common.marking.files.get()?.on_all()
+    }
+
+    fn act_on(&self, names: &[String], what: Whole) {
+        let remember = self.commented.to_remember();
+        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
+            files.act_on_files(names, what, move |came| remember(came.way_back));
+        }
+    }
+
+    /// Marks a file of the list, or takes its marks off if all of it has them.
+    pub fn turn_file(&self, path: &Path) {
+        let (name, reviewed) =
+            Effect::untrack(|| (self.name_of(path), self.reviewed(path)));
+        if let (Some(name), Some(reviewed)) = (name, reviewed) {
+            self.act_on(&[name], turned(reviewed));
+        }
+    }
+
+    /// Marks all files of the list, or takes their marks off.
+    pub fn act_on_all(&self, what: Whole) {
+        if let Some(files) = self.main_split.common.marking.files.get_untracked() {
+            // Without the panel there is no list till review is on.
+            if files.names().is_empty() && !self.can_mark() {
+                return;
+            }
+            let remember = self.commented.to_remember();
+            files.act_on_all(what, move |came| remember(came.way_back));
+        }
+    }
+
+    pub fn turn_all(&self) {
+        if let Some(all) = Effect::untrack(|| self.all_reviewed()) {
+            self.act_on_all(turned(all.state()));
+        }
+    }
+
     /// Marks the files of these names, which cannot be opened.
     pub fn mark_files(&self, names: &[String]) {
         let Some(files) = self.main_split.common.marking.files.get_untracked()
@@ -494,9 +543,10 @@ impl ReviewData {
         };
         self.passed.take();
         let review = self.clone();
+        let remember = self.commented.to_remember();
         let mut marked = names.to_vec();
         files.act_on_files(names, Whole::Mark, move |came| {
-            review.commented.has_marked(came.given);
+            remember(came.way_back);
             marked.retain(|name| !came.others.contains(name));
             review.go_to_an_open_file(marked);
         });
@@ -506,13 +556,13 @@ impl ReviewData {
     pub fn undo(&self) {
         while let Some(done) = self.commented.take_last_done() {
             match done {
-                Done::Marked(given) => {
+                Done::Marked(way_back) => {
                     let files = &self.main_split.common.marking.files;
                     let Some(files) = files.get_untracked() else {
                         return;
                     };
                     let review = self.clone();
-                    return files.take_back(given, move |was_there| {
+                    return files.take_back(way_back, move |was_there| {
                         if !was_there {
                             review.undo();
                         }

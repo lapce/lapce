@@ -67,7 +67,7 @@ mode = "i"
 [[keymaps]]
 key = "ctrl+z"
 command = "undo_review"
-when = "review_on"
+when = "review_focus || review_on"
 
 [[keymaps]]
 key = "ctrl+shift+z"
