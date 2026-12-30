@@ -94,6 +94,9 @@ pub enum Step {
 pub struct Reviewing {
     /// The panel in whose place Review came, or none if none was shown there.
     pub panel_before: Option<PanelKind>,
+    /// Whether that one had the keys, which it gets back.
+    #[serde(default)]
+    pub had_keys: bool,
 }
 
 #[derive(Clone)]

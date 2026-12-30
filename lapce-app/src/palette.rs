@@ -1505,18 +1505,18 @@ impl PaletteData {
                 }
                 PaletteItemContent::Line { line, .. } => {
                     let editor = self.main_split.active_editor.get_untracked();
-                    let doc = match editor {
-                        Some(editor) => editor.file_doc(),
-                        None => {
-                            return;
-                        }
+                    let Some(editor) = editor else {
+                        return;
                     };
-                    let path = doc
+                    let path = editor
+                        .file_doc()
                         .content
                         .with_untracked(|content| content.path().cloned());
-                    let path = match path {
-                        Some(path) => path,
-                        None => return,
+                    // The old side of a difference has none.
+                    let Some(path) = path else {
+                        let position = EditorPosition::Line(*line);
+                        editor.go_to_position(position, None, None);
+                        return;
                     };
                     self.common.internal_command.send(
                         InternalCommand::JumpToLocation {

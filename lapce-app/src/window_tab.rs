@@ -999,7 +999,12 @@ impl WindowTabData {
     ) {
         use LapceWorkbenchCommand::*;
         if cmd.on_text() == OnText::Edits && self.common.is_reviewing_untracked() {
-            self.refuse_edit();
+            // Of the others none is about the text.
+            let is_of_the_text = matches!(cmd, ChangeFileLineEnding | ReplaceNext);
+            let editor = self.main_split.active_editor.get_untracked();
+            let why = editor.filter(|_| is_of_the_text);
+            let why = why.and_then(|editor| editor.read_only());
+            self.refuse_edit(why.unwrap_or(ReadOnly::InReview));
             return;
         }
         match cmd {
@@ -2148,7 +2153,7 @@ impl WindowTabData {
             InternalCommand::RunCodeAction { plugin_id, action } => {
                 self.main_split.run_code_action(plugin_id, action);
             }
-            InternalCommand::RefuseEdit => self.refuse_edit(),
+            InternalCommand::RefuseEdit => self.refuse_edit(ReadOnly::InReview),
             InternalCommand::ChooseTerminal => {
                 self.palette.run(PaletteKind::SendTo);
             }
@@ -3326,7 +3331,11 @@ impl WindowTabData {
             editor.cancel_completion();
             editor.cancel_inline_completion();
         }
-        self.common.reviewing.set(Some(Reviewing { panel_before }));
+        let had_keys = panel_before.is_some_and(|kind| self.is_panel_focused(kind));
+        self.common.reviewing.set(Some(Reviewing {
+            panel_before,
+            had_keys,
+        }));
         self.panel.show_panel(&review);
         if let Focus::Panel(kind) = self.common.focus.get_untracked()
             && !self.panel.is_panel_visible(&kind)
@@ -3373,47 +3382,47 @@ impl WindowTabData {
     /// `restores_panel`: the panel that Review took the place of is back, if Review is still in
     /// front.
     pub fn turn_review_off(&self, restores_panel: bool) {
-        let Some(Reviewing { panel_before }) = self.common.reviewing.get_untracked()
-        else {
+        let Some(before) = self.common.reviewing.get_untracked() else {
             return;
         };
         self.common.reviewing.set(None);
         self.common.caret_note.set(None);
         if restores_panel {
-            self.restore_panel(panel_before);
+            self.restore_panel(before);
         }
         let list_is_in_front = self.panel.is_panel_visible(&PanelKind::Review);
         self.main_split.turn_back(list_is_in_front);
     }
 
-    fn restore_panel(&self, panel_before: Option<PanelKind>) {
+    fn restore_panel(&self, before: Reviewing) {
         let review = PanelKind::Review;
         if !self.panel.is_panel_visible(&review) {
             return;
         }
         let had_focus = self.is_panel_focused(review);
-        match panel_before {
+        match before.panel_before {
             Some(kind) => self.panel.show_panel(&kind),
             None => self.panel.hide_panel(&review),
         }
         if had_focus && !self.panel.is_panel_visible(&review) {
-            self.common.focus.set(Focus::Workbench);
+            let back = before.panel_before.filter(|_| before.had_keys);
+            let focus = back.map_or(Focus::Workbench, Focus::Panel);
+            self.common.focus.set(focus);
         }
     }
 
     /// Says that nothing is edited: under the caret, or in a message if no editor has the focus.
-    fn refuse_edit(&self) {
+    fn refuse_edit(&self, why: ReadOnly) {
         let editor = self.main_split.active_editor.get_untracked();
         let editor =
             editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
         if let Some(editor) = editor {
-            let why = editor.read_only().unwrap_or(ReadOnly::InReview);
             editor.show_note(Why::ReadOnly(why));
             return;
         }
         let message = ShowMessageParams {
             typ: lsp_types::MessageType::INFO,
-            message: ReadOnly::InReview.words().to_string(),
+            message: why.words().to_string(),
         };
         let is_told = self.messages.with_untracked(|all| {
             all.iter().any(|of| of.message.message == message.message)
