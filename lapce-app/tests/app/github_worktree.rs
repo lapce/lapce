@@ -9,11 +9,12 @@ use crate::{
     driver::{Fixture, Lapce, has_node},
     github::{OF_ALL, of_each_state, pull_request, push},
     new_worktree::settle_but_for_git,
+    review_on::send,
     review_panel::{rows, start},
     tests::{git_in, move_pointer, read_first_tab, with_first_tab},
 };
 use floem::reactive::{SignalGet, SignalWith};
-use lapce_app::all_work::WorkRow;
+use lapce_app::{all_work::WorkRow, command::LapceWorkbenchCommand};
 use serde_json::json;
 
 fn path(path: &Path) -> String {
@@ -140,6 +141,9 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     assert_eq!(follows.trim(), "refs/pull/22/head");
 
     // Enter at a row of before goes there.
+    send(&mut lapce, LapceWorkbenchCommand::PreviousWindowTab);
+    lapce.settle();
+    assert_eq!(folders(&lapce)[0][1..], ["theirs"]);
     with_first_tab(&mut lapce, move |tab| tab.ask_for_pull_request(row));
     lapce.settle();
     assert!(!has_node(&lapce.snapshot(), asked));

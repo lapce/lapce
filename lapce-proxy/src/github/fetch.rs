@@ -845,6 +845,16 @@ mod tests {
             new.folder.canonicalize().unwrap()
         );
         assert_eq!(setup.repo.git("rev-parse patch-1"), setup.head);
+
+        // Another branch of that repository, and one of another by the same name.
+        for (key, other) in [("merge", "refs/pull/8/head"), ("remote", "mossy")] {
+            let key = format!("branch.patch-1.{key}");
+            let before = setup.repo.git(&format!("config {key}"));
+            setup.repo.git(&format!("config {key} {other}"));
+            assert!(matches!(place(), PlaceOfWorktree::New(_)), "{key}");
+            setup.repo.git(&format!("config {key} {}", before.trim()));
+        }
+        assert!(matches!(place(), PlaceOfWorktree::There(_)));
     }
 
     #[test]
