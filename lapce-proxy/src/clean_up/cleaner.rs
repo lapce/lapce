@@ -238,7 +238,7 @@ impl<'a> Cleaner<'a> {
             let tree = worktree.as_ref().and_then(|place| {
                 let known = known(place)?;
                 let above = place.parent().unwrap_or(place);
-                let beside = above.join(beside_of(number));
+                let beside = above.join(format!(".lapce-{number}"));
                 let n = n + 1;
                 Some(Tree {
                     place: place.clone(),
@@ -286,6 +286,7 @@ impl<'a> Cleaner<'a> {
             changes: 0,
             pieces: noted.collect::<Result<_>>()?,
         };
+        self.notes.write_folders(&note)?;
         self.notes.write(&note)?;
         self.outside.at(At::Noted);
         if let Err(err) = self.keep(&note) {
@@ -1108,17 +1109,10 @@ impl Cleaner<'_> {
 
     /// Where all is that the note would have told of.
     fn about_unread(&self, number: u64, words: &str) -> String {
-        let folders = Known::all(&self.common).into_iter().map(|of| of.folder);
-        let folders = folders.chain([self.common.clone()]).flat_map(|folder| {
-            let above = folder.ancestors().skip(1).take(2);
-            above.map(real).collect::<Vec<_>>()
-        });
-        let beside = folders.map(|above| above.join(beside_of(number)));
-        let mut beside: Vec<_> = beside.filter(|of| is_there(of)).collect();
-        beside.sort();
-        beside.dedup();
+        let folders = self.notes.folders(number).into_iter();
+        let moved = folders.filter(|folder| is_there(folder));
         let mut words = words.to_string();
-        for folder in beside {
+        for folder in moved {
             words += &format!("\nWhat was moved is in {}", folder.display());
         }
         words + &format!("\nThe commits are kept by {UNDO}{number}")
@@ -1244,11 +1238,6 @@ fn ids_in(file: &Path) -> Vec<Oid> {
     let ids = words.filter(|word| word.len() == 40);
     ids.filter_map(|word| Oid::from_str(str::from_utf8(word).ok()?).ok())
         .collect()
-}
-
-/// The folder that Lapce makes beside a worktree.
-fn beside_of(number: u64) -> String {
-    format!(".lapce-{number}")
 }
 
 fn mark(own: &Path, name: &str, tree: &Tree) -> Result<()> {
@@ -3412,11 +3401,15 @@ mod tests {
     #[test]
     fn a_note_that_cannot_be_read_is_told_of_until_it_is_closed() {
         let mut test = two();
+        // No other worktree leads to the folder that it was in.
+        let disk = test.setup.beside("disk");
+        fs::create_dir(&disk).unwrap();
+        test.git("worktree move ../in ../disk/in");
         let line = test.delete(&["in"]);
         let folder = fs::read_dir(test.rig.data().join("clean-up")).unwrap();
         let folder = folder.map(|entry| entry.unwrap().path()).next().unwrap();
         fs::write(folder.join(format!("{}.json", line.number)), "{").unwrap();
-        let beside = test.rig.moved().unwrap();
+        let beside = disk.join(format!(".lapce-{}", line.number));
         *test.rig.now.borrow_mut() += DAY * 31;
         for _ in 0..2 {
             let told = test.start();

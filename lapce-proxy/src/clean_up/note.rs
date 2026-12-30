@@ -160,6 +160,7 @@ fn is_taken(file: &Path) -> bool {
 
 /// How the name of a note ends that could not be read, once a person knows.
 const UNREAD: &str = "unread";
+const FOLDERS: &str = "folders";
 
 fn read(file: &Path) -> Result<Note> {
     Ok(serde_json::from_slice(&fs::read(file)?)?)
@@ -260,6 +261,25 @@ impl Notes {
         self.folder.join(format!("{number}.json"))
     }
 
+    /// Where the folders are that Lapce makes for it, for when the note cannot be read any more.
+    pub(super) fn write_folders(&self, note: &Note) -> Result<()> {
+        let trees = note.pieces.iter().filter_map(|of| of.tree.as_ref());
+        let mut folders: Vec<_> = trees.map(|tree| tree.beside()).collect();
+        folders.sort();
+        folders.dedup();
+        fs::create_dir_all(&self.folder)?;
+        let file = self.file(note.number).with_extension(FOLDERS);
+        Ok(fs::write(file, serde_json::to_vec(&folders)?)?)
+    }
+
+    pub(super) fn folders(&self, number: u64) -> Vec<PathBuf> {
+        let text = fs::read(self.file(number).with_extension(FOLDERS));
+        let folders = text
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok());
+        folders.unwrap_or_default()
+    }
+
     /// Either whole or not at all.
     pub(super) fn write(&self, note: &Note) -> Result<()> {
         fs::create_dir_all(&self.folder)?;
@@ -273,6 +293,7 @@ impl Notes {
     pub(super) fn remove(&self, number: u64) -> Result<()> {
         let file = self.file(number);
         let put_away = file.with_extension(UNREAD);
+        let _ = fs::remove_file(file.with_extension(FOLDERS));
         let file = if put_away.exists() { put_away } else { file };
         Ok(fs::remove_file(file)?)
     }
