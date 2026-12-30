@@ -32,6 +32,10 @@ const TICK: Duration = Duration::from_secs(30);
 /// How often GitHub is asked while checks run.
 const WHILE_CHECKS_RUN: Duration = Duration::from_secs(60);
 
+/// How long the others are not asked for anew only as the panel comes back. Each time asks for all
+/// pages that are known, out of the questions an hour that a person has for all programs.
+const OTHERS_STAY: Duration = Duration::from_secs(5 * 60);
+
 /// How often it is seen to whether a window behind another app shows.
 const LOOK_OUT: Duration = Duration::from_secs(5);
 
@@ -309,8 +313,8 @@ impl Told {
         Rows { rows, others, next }
     }
 
-    /// Takes what came for `after`, unless another answer is waited for by now.
-    /// Whether the next ones are to be asked for at once.
+    /// Takes what came for `after`. Whether the next ones are to be asked for at once, as fewer have
+    /// come anew than were known.
     fn take_open_ones(
         &mut self,
         of: GithubRepository,
@@ -384,6 +388,8 @@ pub struct AllWorkData {
     told: Rc<RefCell<Told>>,
     tick: Rc<Cell<Option<Timer>>>,
     asks_again: Rc<Cell<Option<Timer>>>,
+    /// Runs from when the first of the others were asked for, unless that failed.
+    others_stay: Rc<Cell<Option<Timer>>>,
     /// Whether the window was covered, hidden or out on a side when that was last seen to.
     is_covered: RwSignal<bool>,
     /// The two timers that see to it: one for the next frame, and one for its absence.
@@ -405,6 +411,7 @@ impl AllWorkData {
             told: Rc::default(),
             tick: Rc::default(),
             asks_again: Rc::default(),
+            others_stay: Rc::default(),
             is_covered: cx.create_rw_signal(false),
             look_out: Rc::default(),
             cx,
@@ -498,7 +505,7 @@ impl AllWorkData {
         cx.create_effect(move |_| {
             if is_seen.get() {
                 data.proxy.ask_github();
-                if data.shows_others.get_untracked() {
+                if data.shows_others.get_untracked() && !data.others_are_new() {
                     data.ask_for_others_anew();
                 }
             }
@@ -537,8 +544,24 @@ impl AllWorkData {
         }
     }
 
-    /// Asks for the first of the others, and for the rest once they are to be seen. Those that are
-    /// known stay till then.
+    fn others_are_new(&self) -> bool {
+        let timer = self.others_stay.take();
+        self.others_stay.set(timer);
+        timer.is_some()
+    }
+
+    fn others_stay_for(&self, how_long: Option<Duration>) {
+        let timer = how_long.map(|how_long| {
+            let others_stay = self.others_stay.clone();
+            Timer::after(how_long, move || others_stay.set(None))
+        });
+        if let Some(before) = self.others_stay.replace(timer) {
+            before.cancel();
+        }
+    }
+
+    /// Asks for as many of the others as are known, from the first one. Those that are known stay
+    /// till all of these have come.
     pub fn ask_for_others_anew(&self) {
         {
             let mut told = self.told.borrow_mut();
@@ -548,6 +571,16 @@ impl AllWorkData {
             for open in &mut told.open {
                 open.next = Next::First;
             }
+        }
+        self.ask_for_others();
+    }
+
+    /// As a person says so. If GitHub did not answer, the rest can be of before too.
+    pub fn try_for_others(&self) {
+        let has_failed =
+            |others: &Others| matches!(others.more, Some(More::Failed(_)));
+        if self.others.with_untracked(has_failed) {
+            self.proxy.ask_github();
         }
         self.ask_for_others();
     }
@@ -566,6 +599,9 @@ impl AllWorkData {
             told.failed = None;
             next
         };
+        if after.is_none() {
+            self.others_stay_for(Some(OTHERS_STAY));
+        }
         self.show();
         let data = self.clone();
         let asked = (of.clone(), after.clone());
@@ -589,6 +625,9 @@ impl AllWorkData {
         after: Option<String>,
         answer: Result<OpenPullRequests, GithubError>,
     ) {
+        if answer.is_err() {
+            self.others_stay_for(None);
+        }
         let goes_on = self.told.borrow_mut().take_open_ones(of, after, answer);
         match goes_on {
             true => self.ask_for_others(),
@@ -934,6 +973,7 @@ mod tests {
         assert_eq!(asked(), lapce(None), "one question at a time");
         assert_eq!(others(), (78, Some(More::Asked)));
         comes(None, Ok((&[80, 2, 79], Some("a"))));
+        assert!(data.others_are_new());
         assert_eq!(others_of_rows(), [80, 79], "2 is in the list");
         assert_eq!(others(), (78, Some(More::ToAsk)));
 
@@ -942,6 +982,10 @@ mod tests {
         comes(Some("a"), Err(GithubError::NotReached));
         let failed = Some(More::Failed(GithubError::NotReached));
         assert_eq!(others(), (78, failed));
+        assert!(
+            !data.others_are_new(),
+            "it is tried again as one comes back"
+        );
         assert_eq!(others_of_rows(), [80, 79]);
         data.ask_for_others();
         assert_eq!(asked(), lapce(Some("a")));

@@ -453,7 +453,7 @@ impl WorkList {
                 go(at);
                 match &item {
                     Item::Work(id) => self.open(id, false),
-                    Item::More(_) => self.tab.all_work.ask_for_others(),
+                    Item::More(_) => self.tab.all_work.try_for_others(),
                     Item::Others | Item::Done => self.toggle(&item),
                 }
             }
@@ -830,7 +830,7 @@ impl IntoView for MoreRow {
             ))
             .on_event_stop(listener::Click, move |_, _| {
                 on_press();
-                all_work.ask_for_others();
+                all_work.try_for_others();
             })
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);

@@ -363,9 +363,11 @@ pub fn trying_again_asks_for_the_rest_too() {
         lapce.wait_for("why", |o| has_node(o, again));
         std::fs::remove_file(folder.join("unreached")).unwrap();
         if by_key {
+            // Under it is the row over those that are merged, which is open.
             give_keys_to_the_panel(&mut lapce);
-            lapce.press_key("End", &[]);
-            lapce.press_key("Enter", &[]);
+            for key in ["End", "ArrowLeft", "ArrowUp", "Enter"] {
+                lapce.press_key(key, &[]);
+            }
         } else {
             lapce.click_node(again);
         }
