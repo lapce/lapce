@@ -308,6 +308,22 @@ pub fn a_worktree_does_not_open_over_a_click_elsewhere() {
     });
 }
 
+/// Its second press is counted nowhere, so it takes nothing off what was done elsewhere.
+pub fn a_worktree_does_not_open_after_a_double_click_under_the_list() {
+    stays_in_the_back(|lapce| {
+        lapce.click_at(600.0, 300.0);
+        settle_but_for_git(lapce);
+        let outline = lapce.snapshot();
+        let all = nodes(&outline).filter(|node| node.starts_with("ListBoxOption"));
+        let rows = all.filter_map(bounds);
+        let end = rows.map(|(_, y, _, h)| y + h).fold(0.0, f64::max);
+        for _ in 0..2 {
+            lapce.click_at(60.0, end + 40.0);
+        }
+        settle_but_for_git(lapce);
+    });
+}
+
 pub fn a_worktree_is_made_to_its_end_without_its_tab() {
     let fixture = fixture();
     hold_git(&fixture);

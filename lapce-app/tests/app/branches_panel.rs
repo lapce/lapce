@@ -23,6 +23,7 @@ use lapce_app::{
 };
 use lapce_core::process::Start as _;
 use lapce_rpc::source_control::{ListedWork, ReviewBase, WorkId};
+use winit::event::WindowEvent;
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes, subtree},
@@ -814,10 +815,9 @@ pub fn the_work_is_looked_for_only_while_it_is_seen() {
     let mut lapce = start(work_of_each_kind());
     open_panel(&mut lapce);
     wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
-    let window_has_keys = |lapce: &mut Lapce, has: bool| {
+    let send = |lapce: &mut Lapce, event: WindowEvent| {
         lapce.with_headless(move |lapce| {
             let window = lapce.app.windows()[0];
-            let event = winit::event::WindowEvent::Focused(has);
             lapce.app.send_window_event(window, event);
         });
         lapce.settle();
@@ -849,10 +849,29 @@ pub fn the_work_is_looked_for_only_while_it_is_seen() {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    window_has_keys(&mut lapce, false);
-    unseen(&mut lapce, "behind");
-    window_has_keys(&mut lapce, true);
-    lapce.wait_until_app("in front again", |lapce| has(lapce, "behind"));
+    // Behind another app it can still be seen.
+    send(&mut lapce, WindowEvent::Focused(false));
+    for _ in 0..4 {
+        pass_time(&mut lapce, 5_000);
+    }
+    on_review_keys("behind");
+    lapce.wait_until_app("behind another app", |lapce| has(lapce, "behind"));
+    send(&mut lapce, WindowEvent::Occluded(true));
+    for _ in 0..2 {
+        pass_time(&mut lapce, 5_000);
+    }
+    unseen(&mut lapce, "covered");
+    send(&mut lapce, WindowEvent::Occluded(false));
+    pass_time(&mut lapce, 100);
+    lapce.wait_until_app("no more covered", |lapce| has(lapce, "covered"));
+    send(&mut lapce, WindowEvent::Occluded(true));
+    for _ in 0..2 {
+        pass_time(&mut lapce, 5_000);
+    }
+    unseen(&mut lapce, "covered-again");
+    send(&mut lapce, WindowEvent::Focused(true));
+    lapce.wait_until_app("in front", |lapce| has(lapce, "covered-again"));
+    send(&mut lapce, WindowEvent::Occluded(false));
     lapce.click_panel_switcher("File Explorer");
     lapce.settle();
     unseen(&mut lapce, "hidden");
@@ -917,6 +936,59 @@ pub fn the_work_has_the_base_of_review_and_its_times_go_on() {
     lapce.settle();
     pass_time(&mut lapce, 90_000);
     assert_eq!(now(&lapce), first + 120, "nobody sees it");
+}
+
+/// Each window counts its clicks by itself.
+pub fn a_double_click_that_brings_another_window_opens_nothing_in_it() {
+    let fixture = work_of_each_kind();
+    let loose = beside(&fixture, "loose");
+    let mut lapce = start(fixture);
+    let first = lapce.windows()[0];
+    open_panel(&mut lapce);
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            window.common.size.set((800.0, 600.0).into());
+        }
+        let folder = Some(loose);
+        app.run_app_command(AppCommand::NewWindow { folder });
+    });
+    lapce.wait_until_app("the window", |lapce| folders(lapce).len() == 2);
+    lapce.settle();
+    let mut both = lapce.windows().into_iter();
+    let other = both.find(|window| *window != first).unwrap();
+
+    let is_open = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let windows = app.windows.get_untracked();
+            let tabs = windows.values().filter_map(|of| of.active_window_tab());
+            let mut others = tabs.filter(|tab| {
+                tab.workspace
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.ends_with("loose"))
+            });
+            let tab = others.next().unwrap();
+            tab.main_split.active_editor_tab.get_untracked().is_some()
+        })
+    };
+    lapce.switch_to_window(first);
+    lapce.click_node("ListBoxOption \"loose\"");
+    lapce.settle();
+    lapce.switch_to_window(other);
+    let o = lapce.wait_for("the files", |o| o.contains("\"in.txt\""));
+    let file = nodes(&o).find(|node| node.contains("\"in.txt\"")).unwrap();
+    // The row is wider than the panel.
+    let (x, y, _, h) = bounds(file).unwrap();
+    let click_file = |lapce: &mut Lapce| lapce.click_at(x + 80.0, y + h / 2.0);
+    for _ in 0..2 {
+        click_file(&mut lapce);
+        lapce.settle();
+        assert!(!is_open(&lapce));
+    }
+    // A click of its own there opens it.
+    pass_time(&mut lapce, 1000);
+    click_file(&mut lapce);
+    lapce.wait_until_app("the file", is_open);
 }
 
 pub fn a_worktree_comes_to_the_front_in_a_tab_on_a_folder_within() {

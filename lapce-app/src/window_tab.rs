@@ -59,7 +59,7 @@ use tracing::{Level, debug, error, event};
 use crate::{
     about::AboutData,
     alert::{AlertBoxData, AlertButton},
-    all_work::AllWorkData,
+    all_work::{AllWorkData, Sight},
     caret_note::{CaretNote, ReadOnly, Why},
     code_action::{CodeActionData, CodeActionStatus},
     command::{
@@ -830,17 +830,19 @@ impl WindowTabData {
             let is_tab_in_front = window_tab_data.is_in_front;
             let is_window_in_front =
                 window_tab_data.common.window_common.is_in_front;
-            let is_seen = cx.create_memo(move |_| {
-                panel.is_panel_shown(&PanelKind::Branches, true)
-                    && is_tab_in_front.get()
-                    && is_window_in_front.get()
+            let sight = cx.create_memo(move |_| {
+                let is_shown = panel.is_panel_shown(&PanelKind::Branches, true)
+                    && is_tab_in_front.get();
+                match (is_shown, is_window_in_front.get()) {
+                    (false, _) => Sight::No,
+                    (true, true) => Sight::Front,
+                    (true, false) => Sight::Behind,
+                }
             });
-            window_tab_data
-                .all_work
-                .ask_while(cx, move || is_seen.get().then(|| review.chosen_bases()));
-            window_tab_data
-                .all_work
-                .ask_github_while(cx, move || is_seen.get());
+            let all_work = &window_tab_data.all_work;
+            let bases = move || review.chosen_bases();
+            all_work.ask_while(cx, move || sight.get(), bases);
+            all_work.ask_github_while(cx, move || sight.get() == Sight::Front);
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();

@@ -26,6 +26,18 @@ const TICK: Duration = Duration::from_secs(30);
 /// How often GitHub is asked while checks run.
 const WHILE_CHECKS_RUN: Duration = Duration::from_secs(60);
 
+/// How often it is seen to whether a window behind another app shows.
+const LOOK_OUT: Duration = Duration::from_secs(5);
+
+/// How the list is seen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sight {
+    Front,
+    /// Perhaps, as the window is behind another app.
+    Behind,
+    No,
+}
+
 /// A piece of work, with what is known of it from each side.
 #[derive(Clone, Debug, PartialEq, Store)]
 pub struct WorkRow {
@@ -71,6 +83,10 @@ pub struct AllWorkData {
     pub github: RwSignal<Vec<FromGithub>>,
     tick: Rc<Cell<Option<Timer>>>,
     asks_again: Rc<Cell<Option<Timer>>>,
+    /// Whether the window was covered, hidden or out on a side when that was last seen to.
+    is_covered: RwSignal<bool>,
+    /// The two timers that see to it: one for the next frame, and one for its absence.
+    look_out: Rc<Cell<Option<[Timer; 2]>>>,
     proxy: ProxyRpcHandler,
 }
 
@@ -84,17 +100,29 @@ impl AllWorkData {
             github: cx.create_rw_signal(Vec::new()),
             tick: Rc::default(),
             asks_again: Rc::default(),
+            is_covered: cx.create_rw_signal(false),
+            look_out: Rc::default(),
             proxy,
         }
     }
 
-    /// Asks with the bases that `wanted` gives, and no more while it gives none.
+    /// Asks with `bases` while the list is in sight, and no more while it is not.
     pub fn ask_while(
         &self,
         cx: Scope,
-        wanted: impl Fn() -> Option<Vec<(WorkId, ReviewBase)>> + 'static,
+        sight: impl Fn() -> Sight + 'static,
+        bases: impl Fn() -> Vec<(WorkId, ReviewBase)> + 'static,
     ) {
-        let wanted = cx.create_memo(move |_| wanted());
+        let sight = cx.create_memo(move |_| sight());
+        let is_covered = self.is_covered;
+        let wanted = cx.create_memo(move |_| {
+            let is_seen = match sight.get() {
+                Sight::Front => true,
+                Sight::Behind => !is_covered.get(),
+                Sight::No => false,
+            };
+            is_seen.then(&bases)
+        });
         let data = self.clone();
         cx.create_effect(move |was_asked: Option<bool>| {
             let bases = wanted.get();
@@ -106,6 +134,46 @@ impl AllWorkData {
             }
             is_asked
         });
+        // After the first question, which makes what is told of it.
+        let data = self.clone();
+        cx.create_effect(move |before: Option<Sight>| {
+            let sight = sight.get();
+            data.look_out_no_more();
+            is_covered.set(false);
+            if sight == Sight::Behind {
+                data.proxy.look_seldom(true);
+                data.look_out();
+            } else if before == Some(Sight::Behind) {
+                data.proxy.look_seldom(false);
+            }
+            sight
+        });
+    }
+
+    /// Sees to it whether the window shows: one that does not has no frames.
+    fn look_out(&self) {
+        let has_frame = Rc::new(Cell::new(false));
+        let (data, has_it) = (self.clone(), has_frame.clone());
+        let frame = Timer::next_frame(move || {
+            has_it.set(true);
+            if data.is_covered.get_untracked() {
+                data.is_covered.set(false);
+                data.look_out();
+            }
+        });
+        let data = self.clone();
+        let rest = Timer::after(LOOK_OUT, move || match has_frame.get() {
+            true => data.look_out(),
+            // The frame that is still to come says that it shows again.
+            false => data.is_covered.set(true),
+        });
+        self.look_out.set(Some([frame, rest]));
+    }
+
+    fn look_out_no_more(&self) {
+        for timer in self.look_out.take().into_iter().flatten() {
+            timer.cancel();
+        }
     }
 
     /// Asks GitHub as `is_seen` begins to say so, and then once a minute while checks run.
@@ -265,16 +333,20 @@ impl AllWorkData {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use floem::reactive::{Effect, Scope, SignalGet};
+    use floem::{
+        headless::{HeadlessHarness, TestRoot},
+        reactive::{Effect, Scope, SignalGet, SignalUpdate},
+        views::Empty,
+    };
     use lapce_rpc::{
-        proxy::ProxyRpcHandler,
+        proxy::{ProxyNotification, ProxyRpc, ProxyRpcHandler},
         source_control::{
             AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn,
             WorkId, WorkName,
         },
     };
 
-    use super::AllWorkData;
+    use super::{AllWorkData, Sight};
 
     fn work(n: i64) -> ListedWork {
         let name = format!("refs/heads/b{n}");
@@ -301,6 +373,31 @@ mod tests {
             repository: "/repo/.git".into(),
             list,
         })
+    }
+
+    #[test]
+    fn the_proxy_looks_seldom_only_while_the_window_is_behind_another_app() {
+        let _harness = HeadlessHarness::new(TestRoot::new(), Empty::new());
+        let cx = Scope::new();
+        let proxy = ProxyRpcHandler::new();
+        let data = AllWorkData::new(cx, proxy.clone());
+        let sight = cx.create_rw_signal(Sight::Front);
+        let told = || {
+            let sent = proxy.rx().try_iter().filter_map(|sent| match sent {
+                ProxyRpc::Notification(ProxyNotification::LookSeldom {
+                    is_seldom,
+                }) => Some(is_seldom),
+                _ => None,
+            });
+            sent.collect::<Vec<_>>()
+        };
+        data.ask_while(cx, move || sight.get(), Vec::new);
+        assert!(told().is_empty());
+        sight.set(Sight::Behind);
+        assert_eq!(told(), [true]);
+        sight.set(Sight::Front);
+        assert_eq!(told(), [false]);
+        cx.dispose();
     }
 
     #[test]

@@ -462,7 +462,9 @@ impl IntoView for WorkList {
                         .on_open(move || {
                             it.wanted.set(Some(Item::Work(of_open.clone())));
                             // It can go to a tab that has something else here.
-                            it.tab.common.window_common.done_click.is_done();
+                            let window = &it.tab.common.window_common;
+                            let view = window.app_view_id.get_untracked();
+                            window.done_click.is_done(view);
                             it.open(&of_open, false);
                         })
                         .on_menu(move || {
@@ -489,7 +491,12 @@ impl IntoView for WorkList {
         let typing = self.tab.common.window_common.typing.clone();
         let of_press = typing.clone();
         focused_by_a_press(Scroll::new(list))
-            .on_event_cont(listener::PointerDown, move |_, _| of_press.leave_out())
+            .on_event_cont(listener::PointerDown, move |_, press| {
+                // The second one of a double click is not counted.
+                if press.state.count < 2 {
+                    of_press.leave_out();
+                }
+            })
             .on_event(listener::KeyDown, move |_, key| {
                 typing.leave_out();
                 has_used_keys.set(true);
