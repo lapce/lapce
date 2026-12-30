@@ -8,6 +8,7 @@ use std::{
     rc::Rc,
     thread,
     time::{Duration, Instant, SystemTime},
+    vec,
 };
 
 use anyhow::Result;
@@ -46,6 +47,9 @@ const PAUSE_BY_LOOK: u32 = 10;
 
 /// How long lines that were counted wait for others, to be told together.
 const TOGETHER: Duration = Duration::from_millis(100);
+
+/// How long the default branch is read at once, before what else is to be told and looked at.
+const READS_FOR: Duration = Duration::from_millis(250);
 
 /// How long the looks fail before it is told: git can be at work, and the next one finds all.
 const FAILS_FOR: Duration = Duration::from_secs(3);
@@ -127,6 +131,7 @@ fn run(
 ) {
     let mut is_asked = false;
     let mut is_left = false;
+    let mut is_reading = false;
     let mut rest = PAUSE;
     let mut next_look = Instant::now();
     let mut told_at = Instant::now();
@@ -186,9 +191,11 @@ fn run(
             told_at = Instant::now();
         }
         let begun = Instant::now();
-        let has_looked = if is_left {
-            let done = looker.go_on();
+        let has_looked = if is_left && !(is_reading && begun >= next_look) {
+            let is_to_stop = || !news.is_empty() || begun.elapsed() >= READS_FOR;
+            let done = looker.go_on(&is_to_stop);
             is_left = done != Done::All;
+            is_reading = done == Done::Reading;
             done == Done::Worktree
         } else if begun >= next_look {
             if let Err(err) = looker.look_at_branches() {
@@ -196,6 +203,7 @@ fn run(
             }
             looker.look_at_next();
             is_left = true;
+            is_reading = false;
             true
         } else {
             false
@@ -215,6 +223,8 @@ fn run(
 enum Done {
     Worktree,
     Some,
+    /// It stopped, and goes on from there the next time.
+    Reading,
     /// Nothing is left.
     All,
 }
@@ -246,8 +256,9 @@ pub(crate) struct Looker {
     contents: HashMap<Oid, Option<Content>>,
     /// Of merges, whether they have work of their own.
     own_merges: HashMap<Oid, bool>,
-    /// The commits of the default branch with this last one, by what they change.
-    changed_by: Option<(Oid, HashMap<Content, Vec<Oid>>)>,
+    changed_by: Option<ChangedBy>,
+    /// The branch that is compared with it now.
+    compared: Option<Compared>,
     /// By the two commits.
     counts: HashMap<(Option<Oid>, Oid), Option<ChangedLines>>,
     /// Which the app has. None till it was answered.
@@ -258,6 +269,9 @@ pub(crate) struct Looker {
     failing_since: Option<Instant>,
     #[cfg(test)]
     counted: usize,
+    /// How often it was found out which commits a branch has beside the default one.
+    #[cfg(test)]
+    walked: usize,
     /// How long after a wait without news it is looked for once more.
     #[cfg(test)]
     late: Duration,
@@ -350,6 +364,22 @@ struct Content {
     patch: Oid,
     /// libgit2 tells neither the bytes of binary files apart nor the modes.
     others: Vec<(PathBuf, Oid, Oid, u32, u32)>,
+}
+
+/// The commits of a default branch by what they change, as far as it is read.
+struct ChangedBy {
+    tip: Oid,
+    left: vec::IntoIter<Oid>,
+    by_content: HashMap<Content, Vec<Oid>>,
+}
+
+/// How far the commits of a branch are looked for in a default one.
+struct Compared {
+    /// Its head, and the tip of the default one.
+    is_of: (Oid, Oid),
+    left: vec::IntoIter<Oid>,
+    has_any: bool,
+    without_content: Vec<Oid>,
 }
 
 /// The commits that a default branch lacks, with their parents.
@@ -699,12 +729,15 @@ impl Looker {
             contents: HashMap::new(),
             own_merges: HashMap::new(),
             changed_by: None,
+            compared: None,
             counts: HashMap::new(),
             told: None,
             told_error: None,
             failing_since: None,
             #[cfg(test)]
             counted: 0,
+            #[cfg(test)]
+            walked: 0,
             #[cfg(test)]
             late: Duration::ZERO,
             #[cfg(test)]
@@ -1546,7 +1579,7 @@ impl Looker {
     }
 
     /// Does the next thing that is still to be found out.
-    fn go_on(&mut self) -> Done {
+    fn go_on(&mut self, is_to_stop: &dyn Fn() -> bool) -> Done {
         // One that is opened anew has read nothing of git's packs yet.
         let known = self.files.take();
         let Some(files) =
@@ -1554,12 +1587,16 @@ impl Looker {
         else {
             return Done::All;
         };
-        let done = self.find_next(&files);
+        let done = self.find_next(&files, is_to_stop);
         self.files = (done != Done::All).then_some(files);
         done
     }
 
-    fn find_next(&mut self, files: &WorkspaceRepository) -> Done {
+    fn find_next(
+        &mut self,
+        files: &WorkspaceRepository,
+        is_to_stop: &dyn Fn() -> bool,
+    ) -> Done {
         let due = self.rows.iter().position(|row| {
             let Some(folder) = &row.worktree else {
                 return false;
@@ -1609,8 +1646,10 @@ impl Looker {
         if let Some(row) = self.rows.iter().find(is_new)
             && let (Merged::ByContentOf(tip), Some(head)) = (row.merged, row.head)
         {
-            self.find_in_default(&files.repo, head, tip, &|| false);
-            return Done::Some;
+            return match self.find_in_default(&files.repo, head, tip, is_to_stop) {
+                true => Done::Some,
+                false => Done::Reading,
+            };
         }
         if self.is_to_arrange {
             self.arrange_again(&files.repo);
@@ -1731,7 +1770,7 @@ impl Looker {
     }
 
     /// Whether each commit that `head` has and `tip` lacks is in `tip` by what it changes. None if it
-    /// stopped, with what it has read kept.
+    /// stopped. It has got on by then, and what it has found is kept.
     fn is_in_by_content(
         &mut self,
         repo: &Repository,
@@ -1739,58 +1778,94 @@ impl Looker {
         tip: Oid,
         is_to_stop: &dyn Fn() -> bool,
     ) -> Result<Option<bool>> {
-        let mut own = Vec::new();
-        for commit in walk(repo, head, tip)?.take(LOOKED_THROUGH + 1) {
-            own.push(commit?);
-        }
-        if own.len() > LOOKED_THROUGH {
-            return Ok(Some(false));
-        }
-        if self.changed_by.as_ref().is_none_or(|(of, _)| *of != tip) {
-            let mut changed_by: HashMap<_, Vec<_>> = HashMap::new();
-            let mut walk = repo.revwalk()?;
-            walk.push(tip)?;
-            for commit in walk.take(LOOKED_THROUGH) {
-                if is_to_stop() {
-                    return Ok(None);
+        let begun = self.compared.take().filter(|of| of.is_of == (head, tip));
+        let mut compared = match begun {
+            Some(begun) => begun,
+            None => {
+                #[cfg(test)]
+                {
+                    self.walked += 1;
                 }
-                let commit = commit?;
-                if let Some(content) = self.content_of(repo, commit)? {
-                    changed_by.entry(content).or_default().push(commit);
+                let own = walk(repo, head, tip)?.take(LOOKED_THROUGH + 1);
+                let own = own.collect::<Result<Vec<_>, _>>()?;
+                if own.len() > LOOKED_THROUGH {
+                    return Ok(Some(false));
+                }
+                Compared {
+                    is_of: (head, tip),
+                    left: own.into_iter(),
+                    has_any: false,
+                    without_content: Vec::new(),
                 }
             }
-            self.changed_by = Some((tip, changed_by));
+        };
+        let read = self.changed_by.take().filter(|read| read.tip == tip);
+        let mut read = match read {
+            Some(read) => read,
+            None => {
+                let mut walk = repo.revwalk()?;
+                walk.push(tip)?;
+                let all = walk.take(LOOKED_THROUGH);
+                ChangedBy {
+                    tip,
+                    left: all.collect::<Result<Vec<_>, _>>()?.into_iter(),
+                    by_content: HashMap::new(),
+                }
+            }
+        };
+        let is_in = self.compare(repo, &mut compared, &mut read, is_to_stop)?;
+        self.changed_by = Some(read);
+        if is_in.is_none() {
+            self.compared = Some(compared);
         }
-        let mut has_any = false;
-        let mut without_content = Vec::new();
-        for commit in own {
+        Ok(is_in)
+    }
+
+    /// Goes on with it. It asks whether to stop only once it has got on: what was before this can
+    /// have taken all of the time, and would again.
+    fn compare(
+        &mut self,
+        repo: &Repository,
+        compared: &mut Compared,
+        read: &mut ChangedBy,
+        is_to_stop: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>> {
+        let (head, tip) = compared.is_of;
+        for commit in read.left.by_ref() {
+            if let Some(content) = self.content_of(repo, commit)? {
+                read.by_content.entry(content).or_default().push(commit);
+            }
             if is_to_stop() {
                 return Ok(None);
             }
-            let Some(content) = self.content_of(repo, commit)? else {
-                without_content.push(commit);
-                continue;
-            };
-            has_any = true;
-            let changed_by = self.changed_by.as_ref().map(|(_, all)| all);
-            let changed_by = changed_by.and_then(|all| all.get(&content));
-            // What both have can have been taken back in the default branch since.
-            let is_there = changed_by.into_iter().flatten().any(|commit| {
-                !repo.graph_descendant_of(head, *commit).unwrap_or(true)
-            });
-            if !is_there {
-                return Ok(Some(false));
+        }
+        for commit in compared.left.by_ref() {
+            if let Some(content) = self.content_of(repo, commit)? {
+                compared.has_any = true;
+                let changed_by = read.by_content.get(&content);
+                // What both have can have been taken back in the default branch since.
+                let is_there = changed_by.into_iter().flatten().any(|commit| {
+                    !repo.graph_descendant_of(head, *commit).unwrap_or(true)
+                });
+                if !is_there {
+                    return Ok(Some(false));
+                }
+            } else {
+                compared.without_content.push(commit);
             }
-        }
-        if !has_any {
-            return Ok(Some(false));
-        }
-        for commit in without_content {
             if is_to_stop() {
                 return Ok(None);
             }
+        }
+        if !compared.has_any {
+            return Ok(Some(false));
+        }
+        while let Some(commit) = compared.without_content.pop() {
             if self.has_work_of_its_own(repo, commit)? {
                 return changes_nothing(repo, head, tip).map(Some);
+            }
+            if is_to_stop() {
+                return Ok(None);
             }
         }
         Ok(Some(true))
@@ -2085,7 +2160,7 @@ mod tests {
         path::{Path, PathBuf},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         thread,
         time::{Duration, Instant},
@@ -2115,7 +2190,7 @@ mod tests {
         fn see_all(&mut self) {
             self.has_news = true;
             self.look_at_branches().unwrap();
-            while self.go_on() != Done::All {}
+            while self.go_on(&|| false) != Done::All {}
         }
     }
 
@@ -3767,6 +3842,129 @@ mod tests {
     }
 
     #[test]
+    fn the_list_goes_on_while_the_default_branch_is_read() {
+        let mut repo = Repo::new();
+        repo.git("worktree add -q ../work -b work main");
+        let folder = repo.root.with_file_name("work");
+        repo.git("checkout -q -b picked");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        repo.git(&format!("cherry-pick {picked}"));
+        for n in 0..98 {
+            repo.git(&format!("commit -q --allow-empty -m c{n}"));
+        }
+        repo.git("checkout -q -b own");
+        repo.add("own", 1);
+        repo.git("checkout -q main");
+        // With the first one and the picked one twice.
+        let to_read = 100 + 2;
+
+        let core_rpc = CoreRpcHandler::new();
+        let mut looker = Looker::new(&repo.root);
+        let read = Arc::new(AtomicUsize::new(0));
+        let count = read.clone();
+        let has_seen = Arc::new(AtomicBool::new(false));
+        let is_quick = has_seen.clone();
+        looker.reads = Some(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            if !is_quick.load(Ordering::SeqCst) {
+                thread::sleep(super::READS_FOR);
+            }
+        }));
+        let (sender, news) = unbounded();
+        let tells = core_rpc.clone();
+        thread::spawn(move || run(looker, news, &LastBases::default(), &tells));
+        sender.send(News::Want(Some(Vec::new()))).unwrap();
+        let wait = |what: &str, name: &str, is_it: &dyn Fn(&ListedWork) -> bool| {
+            wait_for(&core_rpc, what, |heard| {
+                changes(heard, name).is_some_and(|work| is_it(&work))
+            });
+            read.load(Ordering::SeqCst)
+        };
+        let has_lines = |work: &ListedWork| work.lines.is_some();
+        let at = wait("the lines", "own", &has_lines);
+        assert!(at < to_read, "only after all was read");
+        repo.git("checkout -q own");
+        repo.add("more", 1);
+        sender.send(News::Git).unwrap();
+        let is_more = |work: &ListedWork| work.title.as_deref() == Some("more");
+        let at = wait("the commit", "own", &is_more);
+        assert!(at < to_read, "only after all was read");
+        // Of a file in another worktree there is no news but by a look.
+        fs::write(folder.join("new"), "1\n").unwrap();
+        let at = wait("the file", "work", &has_lines);
+        assert!(at < to_read, "only after all was read");
+        has_seen.store(true, Ordering::SeqCst);
+        wait("that it is merged", "picked", &|work| work.is_merged);
+        // The commit that was made meanwhile is one more.
+        let at = read.load(Ordering::SeqCst);
+        assert!(at <= to_read + 1, "{at}: none is read twice");
+    }
+
+    #[test]
+    fn each_step_gets_on_however_short_it_is() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b own");
+        repo.add("own", 1);
+        repo.git("checkout -q -b picked main");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        for name in ["a", "b", "c"] {
+            repo.add(name, 1);
+            repo.git("checkout -q picked");
+            repo.git("merge -q --no-edit main");
+            repo.git("checkout -q main");
+        }
+        repo.git(&format!("cherry-pick {picked}"));
+
+        let mut looker = Looker::new(&repo.root);
+        looker.has_news = true;
+        looker.look_at_branches().unwrap();
+        for step in 0.. {
+            if looker.go_on(&|| true) == Done::All {
+                break;
+            }
+            assert!(step < 100, "it does not get on");
+        }
+        let list = looker.list();
+        let merged = list.iter().filter(|work| work.is_merged);
+        assert_eq!(
+            merged.map(|work| &work.short).collect::<Vec<_>>(),
+            ["picked"]
+        );
+        assert_eq!(looker.walked, 2, "once for each branch");
+    }
+
+    #[test]
+    fn what_was_begun_for_a_branch_is_not_taken_for_another() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b own");
+        repo.add("own", 1);
+        repo.git("checkout -q -b picked main");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        repo.git(&format!("cherry-pick {picked}"));
+        let opened = Repository::open(&repo.root).unwrap();
+        let [own, picked, tip] = ["own", "picked", "main"]
+            .map(|name| opened.revparse_single(name).unwrap().id());
+        for steps in 0..6 {
+            let mut looker = Looker::new(&repo.root);
+            let mut find = |head: git2::Oid, stops: bool| {
+                looker
+                    .is_in_by_content(&opened, head, tip, &|| stops)
+                    .unwrap()
+            };
+            for _ in 0..steps {
+                if find(picked, true).is_some() {
+                    break;
+                }
+            }
+            assert_eq!(find(own, false), Some(false), "after {steps} steps");
+            assert_eq!(find(picked, false), Some(true), "after {steps} steps");
+        }
+    }
+
+    #[test]
     fn a_folder_without_a_repository_is_told_as_that() {
         let repo = Repo::with_stack();
         let core_rpc = CoreRpcHandler::new();
@@ -4106,17 +4304,17 @@ mod tests {
         let names = looker.list().len();
         println!("{names} names: {:?}", begun.elapsed());
         let begun = Instant::now();
-        while looker.go_on() == Done::Worktree {}
+        while looker.go_on(&|| false) == Done::Worktree {}
         println!("15 worktrees: {:?}", begun.elapsed());
         while looker.counted < 30 {
-            looker.go_on();
+            looker.go_on(&|| false);
         }
         println!("the lines of 30: {:?}", begun.elapsed());
         while looker.is_in_by_content.is_empty() {
-            looker.go_on();
+            looker.go_on(&|| false);
         }
         println!("the lines of all: {:?}", begun.elapsed());
-        while looker.go_on() != Done::All {}
+        while looker.go_on(&|| false) != Done::All {}
         println!("what is merged: {:?}", begun.elapsed());
         let begun = Instant::now();
         looker.see_all();
