@@ -12,7 +12,7 @@ use floem::menu::items::MenuItemKind;
 use floem::reactive::SignalGet;
 use lapce_app::{
     command::LapceWorkbenchCommand, palette::PaletteStatus, panel::kind::PanelKind,
-    test_support::HeadlessLapce, window_tab::WindowTabData,
+    review::reviewed::Whole, test_support::HeadlessLapce, window_tab::WindowTabData,
 };
 
 use winit::{
@@ -28,7 +28,7 @@ use crate::{
     review_marks::open,
     review_on::{has_words, send, start},
     review_panel::{open_panel, rows, set_panel_width},
-    tests::{git_in, open_confirmed, read_first_tab},
+    tests::{git_in, open_confirmed, pass_time, read_first_tab},
 };
 
 const A: &str = "a.txt: modified, 2 added, 2 removed";
@@ -319,28 +319,35 @@ pub fn marking_many_files_is_told_of_after_a_second() {
     lapce.wait_for("the files", |o| has_words(o, "120 files"));
     let told = |words: &str, is_told: bool| vec![(words.to_string(), is_told)];
     // The app takes no more than a few of the answers before the closure ends.
-    let turn = |lapce: &mut Lapce| {
-        lapce.with_headless(|lapce| {
+    let act = |lapce: &mut Lapce, what: Whole, other: Whole| {
+        lapce.with_headless(move |lapce| {
             let tab = lapce.app_data.active_window_tab().unwrap();
-            tab.review.turn_all();
+            tab.review.act_on_all(what);
             lapce.app.advance_clock(Duration::from_millis(999));
             let before = words_now(lapce);
             lapce.app.advance_clock(Duration::from_millis(1));
             let after = words_now(lapce);
-            tab.review.turn_all();
+            tab.review.act_on_all(other);
             [before, after]
         })
     };
     let marking = [told("120 files", false), told("Marking 120 files", true)];
-    assert_eq!(turn(&mut lapce), marking);
+    assert_eq!(act(&mut lapce, Whole::Mark, Whole::TakeOff), marking);
     lapce.wait_for("all, by one act", |o| {
         all_are(o) && has_words(o, "120 files")
     });
     let taking = [told("120 files", false), told("Unmarking 120 files", true)];
-    assert_eq!(turn(&mut lapce), taking);
+    assert_eq!(act(&mut lapce, Whole::TakeOff, Whole::Mark), taking);
     lapce.wait_for("none", |o| has_node(o, none) && has_words(o, "120 files"));
+    // Nothing is told of one that was done within the second.
+    send(&mut lapce, LapceWorkbenchCommand::MarkAll);
+    lapce.wait_for("all at once", all_are);
+    pass_time(&mut lapce, 1500);
+    assert!(has_words(&lapce.snapshot(), "120 files"));
     lapce.click_node("ListBoxOption \"f000.txt\"");
     lapce.settle();
+    press(&mut lapce, "u");
+    lapce.wait_for("none of them", |o| has_node(o, none));
     press(&mut lapce, "u");
     lapce.wait_for("all again", all_are);
     press(&mut lapce, "u");
