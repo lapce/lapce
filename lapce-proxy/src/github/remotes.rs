@@ -243,9 +243,7 @@ fn heads(
     let (remote, merge) = (of_branch("remote"), of_branch("merge"));
     let mut heads: Vec<Head> = Vec::new();
     let is_number = number_of(&merge).is_some();
-    // By "." it follows another branch of this repository.
     if (is_number || merge.starts_with("refs/heads/"))
-        && remote != "."
         && let Some(of) = of_remote(repo, &remote, ssh)
     {
         heads.push(Head {
@@ -290,11 +288,12 @@ mod tests {
     /// Without asking ssh.
     fn ssh(names: &[(&str, &str)]) -> SshHosts {
         let names = names.iter();
-        let mut hosts = SshHosts::default();
-        hosts.known = names
-            .map(|(of, is)| (of.to_string(), is.to_string()))
-            .collect();
-        hosts
+        SshHosts {
+            known: names
+                .map(|(of, is)| (of.to_string(), is.to_string()))
+                .collect(),
+            ..SshHosts::default()
+        }
     }
 
     #[test]
@@ -429,6 +428,18 @@ mod tests {
         let at_lab: Vec<_> = all.iter().flat_map(|of| of.heads_at(&lab)).collect();
         assert_eq!(at_lab, ["refs/heads/of-lab"]);
         let origin = &found[0].repository;
+        // A number is that of a pull request of one repository alone.
+        let fork = GithubRepository {
+            owner: "me".to_string(),
+            ..origin.clone()
+        };
+        let at_fork = all.iter().flat_map(|of| of.heads_at(&fork));
+        let at_fork: Vec<_> = at_fork.collect();
+        let names = ["on-top", "from-main", "theirs"];
+        assert_eq!(
+            at_fork,
+            names.map(|name| format!("refs/heads/{name}")).each_ref()
+        );
         let all = all.iter().filter_map(|of| {
             let heads: Vec<_> = of.heads_at(origin).map(String::as_str).collect();
             let of_one = of.of.as_ref().map(|of| of.key());
