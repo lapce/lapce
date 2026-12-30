@@ -300,7 +300,8 @@ pub fn others_are_asked_for_anew_as_the_panel_comes_back() {
         .find(|line| line.contains("by others"))
         .unwrap();
     let name = head.trim().split('"').nth(1).unwrap().to_string();
-    lapce.click_node(&format!("ListBoxOption \"{name}\""));
+    let head = format!("ListBoxOption \"{name}\"");
+    lapce.click_node(&head);
     lapce.wait_for("three", |o| by_ann(o) == 4);
     move_pointer(&lapce, 700.0, 600.0);
 
@@ -313,6 +314,17 @@ pub fn others_are_asked_for_anew_as_the_panel_comes_back() {
     move_pointer(&lapce, 700.0, 600.0);
     let o = lapce.wait_for("the one that is left", |o| by_ann(o) == 2);
     assert!(o.contains("Pull request 102,"), "{o}");
+
+    // Not while the row is closed.
+    lapce.click_node("ListBoxOption \"1 pull request by others\"");
+    lapce.wait_for("no others", |o| by_ann(o) == 1);
+    std::fs::remove_file(folder.join("asked-last")).unwrap();
+    lapce.click_panel_switcher("Source Control");
+    lapce.settle();
+    open_panel(&mut lapce);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    lapce.settle();
+    assert!(!folder.join("asked-last").exists());
 }
 
 pub fn a_folder_of_a_repository_without_github_has_no_line() {
