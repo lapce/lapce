@@ -226,6 +226,7 @@ pub fn others_are_asked_for_as_one_scrolls() {
         "a": page(130, 30, Some("b")),
         "b": page(160, 10, None),
     });
+    put(&folder, "pages", &pages.to_string());
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     wait_for_rows(&mut lapce, "all", &OF_ALL);
@@ -233,10 +234,10 @@ pub fn others_are_asked_for_as_one_scrolls() {
     let head = "ListBoxOption \"70 pull requests by others\"";
     let asked = |name: &str| folder.join(format!("asked-{name}")).exists();
     lapce.wait_for("how many", |o| has_node(o, head));
+    lapce.settle();
     assert!(!asked("a"), "nobody wants them yet");
 
     // GitHub is not reached, and then it is.
-    put(&folder, "pages", &pages.to_string());
     put(&folder, "unreached", "");
     lapce.click_node(head);
     let again = "ListBoxOption \"GitHub can't be reached. Try again.\"";
