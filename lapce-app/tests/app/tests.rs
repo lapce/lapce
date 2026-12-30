@@ -1437,6 +1437,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_folders_of_a_folder_come_before_its_files", review_panel::the_folders_of_a_folder_come_before_its_files),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    Test::headless_only("open_files_are_read_again_as_others_open", crate::told_of_changes::open_files_are_read_again_as_others_open),
     #[cfg(unix)]
     Test::headless_only("comments_go_to_an_agent_and_ctrl_backtick_leads_back", crate::send_comments::comments_go_to_an_agent_and_ctrl_backtick_leads_back),
     #[cfg(unix)]

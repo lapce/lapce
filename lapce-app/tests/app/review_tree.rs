@@ -558,8 +558,6 @@ pub fn keys_that_are_held_are_not_brought_back() {
         assert_eq!(at, Some(n));
     }
     lapce.settle();
-    // On macOS what is written as another file begins to be watched can go untold.
-    std::fs::write(path_of(&lapce, "new15"), "new\nnewer\n").unwrap();
     lapce.wait_until_app("the new files", |lapce| shown(lapce).len() == 21);
     let rows = shown(&lapce);
     assert_eq!(rows[17], "  f11.txt*<", "{rows:?}");
