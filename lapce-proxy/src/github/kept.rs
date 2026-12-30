@@ -221,6 +221,29 @@ impl Kept {
         told
     }
 
+    pub(super) fn hosts(&self) -> HashMap<String, String> {
+        let text = fs::read(self.folder.join(HOSTS)).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    pub(super) fn put_hosts(&self, new: &HashMap<String, String>) -> Result<()> {
+        let mut all = self.hosts();
+        let before = all.clone();
+        all.extend(new.clone());
+        if all == before {
+            return Ok(());
+        }
+        make_folder(&self.folder)?;
+        // Of two windows that write at once one is missing till it asks again.
+        let path = self.folder.join(format!("{HOSTS}.{}", std::process::id()));
+        let mut file = own_file(&path)?;
+        file.set_len(0)?;
+        file.write_all(&serde_json::to_vec(&all)?)?;
+        drop(file);
+        fs::rename(path, self.folder.join(HOSTS))?;
+        Ok(())
+    }
+
     fn path(&self, of: &GithubRepository, ending: &str) -> PathBuf {
         let name = text_id(of.key().as_bytes());
         self.folder.join(format!("{name}{ending}"))
@@ -264,6 +287,9 @@ impl Kept {
 }
 
 const FILE: &str = "-1.json";
+
+/// What ssh's own names for hosts stand for, as it said last.
+const HOSTS: &str = "ssh-hosts.json";
 
 fn make_folder(folder: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();

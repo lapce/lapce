@@ -562,7 +562,7 @@ impl Work {
             (&self.stands_on, &mut self.at_github)
             && found.name != name
         {
-            *bases = self.last_bases.now();
+            *bases = self.last_bases.now_or_kept(workspace);
         }
         let looker = self.looker.get_or_insert_with(|| Looker::new(workspace));
         let bases = self.at_github.as_ref().map(|(_, bases)| bases.clone());

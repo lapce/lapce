@@ -24,15 +24,33 @@ pub(super) struct Found {
 #[derive(Default)]
 pub(super) struct SshHosts {
     known: HashMap<String, String>,
+    /// Whether ssh is not asked for more.
+    is_of_before: bool,
     #[cfg(test)]
     pub(super) config: Option<std::path::PathBuf>,
 }
 
 impl SshHosts {
+    /// A name that is not `known` stands for itself.
+    pub(super) fn of_before(known: HashMap<String, String>) -> Self {
+        Self {
+            known,
+            is_of_before: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn known(&self) -> &HashMap<String, String> {
+        &self.known
+    }
+
     /// The name itself if ssh cannot tell another.
     fn host(&mut self, name: &str) -> String {
         if let Some(known) = self.known.get(name) {
             return known.clone();
+        }
+        if self.is_of_before {
+            return name.to_string();
         }
         let host = self.ask(name).unwrap_or_else(|| name.to_string());
         self.known.insert(name.to_string(), host.clone());

@@ -175,6 +175,9 @@ fn ask(
         return Ok(());
     }
     let branches = branches(repo, &found, &mut ssh)?;
+    if let Err(err) = kept.put_hosts(ssh.known()) {
+        tracing::error!("{err:#}");
+    }
     let mut tell = |all: &[FromGithub]| tell(all, matched(repo, &branches, all));
     let mut all = before;
     if all.is_empty() {
@@ -257,7 +260,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Base, LastBases, Told, ask, bases, gh::Gh, kept::Kept, remotes::SshHosts,
+        Base, Bases, LastBases, Told, ask, bases, gh::Gh, kept::Kept,
+        remotes::SshHosts,
     };
     use crate::piece_of_work::tests::Repo;
 
@@ -443,6 +447,12 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         setup.repo.git("checkout -q -b make-a-worktree main");
         setup.repo.commit();
         setup.pushed("make-a-worktree");
+        // A second account, by a name of the user's own for the host.
+        let config = setup.folder.path().join("ssh-config");
+        fs::write(&config, "Host work\n  HostName github.com\n").unwrap();
+        setup
+            .repo
+            .git("remote set-url origin git@work:lapce/lapce.git");
         // Its last commit is not here, so the time tells that it is its.
         setup
             .repo
@@ -470,7 +480,8 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             all = of.to_vec();
             told.tell(of.to_vec(), branches);
         };
-        let ssh = SshHosts::default();
+        let mut ssh = SshHosts::default();
+        ssh.config = Some(config);
         let root = &setup.repo.root;
         ask(&setup.gh(), &setup.kept(), root, ssh, Vec::new(), &mut tell).unwrap();
         let base = Base {
@@ -488,6 +499,25 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         told.tell(all, Vec::new());
         assert_eq!(on_bases.load(Ordering::SeqCst), 2);
         assert!(last.now().is_empty());
+    }
+
+    #[test]
+    fn what_a_review_reads_from_the_disk_is_not_told() {
+        let base = Base {
+            name: "master".to_string(),
+            remotes: Vec::new(),
+            commit: String::new(),
+        };
+        let kept: Bases = Arc::new([("refs/heads/a".to_string(), base)].into());
+        let last = LastBases::default();
+        assert_eq!(last.now_or(|| kept.clone()), kept);
+        // Else the list, which has looked before that, would not hear of them.
+        assert!(last.now().is_empty());
+        last.put(Bases::default());
+        assert!(
+            last.now_or(|| kept.clone()).is_empty(),
+            "GitHub's thread has told"
+        );
     }
 
     #[test]

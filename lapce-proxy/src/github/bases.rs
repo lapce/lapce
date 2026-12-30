@@ -66,18 +66,23 @@ impl LastBases {
 
     /// Those that were kept of another time, if nothing is told yet.
     pub(crate) fn now_or_kept(&self, workspace: &Path) -> Bases {
-        if let Some(told) = &*self.0.lock() {
-            return told.clone();
-        }
+        self.now_or(|| Self::kept(workspace))
+    }
+
+    pub(super) fn now_or(&self, kept: impl FnOnce() -> Bases) -> Bases {
+        let told = self.0.lock().clone();
+        told.unwrap_or_else(kept)
+    }
+
+    fn kept(workspace: &Path) -> Bases {
         let folder = Directory::cache_directory().map(|of| of.join("github"));
         let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
             return Bases::default();
         };
-        let bases = kept(&Kept::new(folder), workspace).unwrap_or_else(|err| {
+        kept(&Kept::new(folder), workspace).unwrap_or_else(|err| {
             tracing::debug!("{err:?}");
             Bases::default()
-        });
-        self.0.lock().get_or_insert(bases).clone()
+        })
     }
 
     #[cfg(test)]
@@ -110,10 +115,10 @@ fn bases_of(told: &[FromGithub], branches: &[OfBranch]) -> HashMap<String, Base>
     branches.iter().filter_map(of).collect()
 }
 
-/// Without a question to anybody.
+/// Without a question to anybody, `ssh` neither.
 pub(super) fn kept(kept: &Kept, workspace: &Path) -> Result<Bases> {
     let files = WorkspaceRepository::of(workspace)?;
-    let mut ssh = SshHosts::default();
+    let mut ssh = SshHosts::of_before(kept.hosts());
     let found = repositories(&files.repo, &mut ssh)?;
     let branches = branches(&files.repo, &found, &mut ssh)?;
     let told = with_parents(&found, &|found| kept.told(found, &branches));

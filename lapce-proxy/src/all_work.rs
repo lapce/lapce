@@ -1223,10 +1223,14 @@ impl Looker {
             // It parts from a default branch already. A state of that which is not among them can be
             // nearer: one here whose name is no usual one, or that of a repository that is no remote.
             let here = format!("refs/heads/{}", base.name);
-            let is_among = lacking.iter().any(|from| from.name == here);
+            let is_among = || lacking.iter().any(|from| from.name == here);
+            let is_here = || {
+                let of = |(name, _): &(String, Oid)| name.cmp(&here);
+                refs.branches.binary_search_by(of).is_ok()
+            };
             if row.is_by_github
-                && (is_among || *name == here)
                 && !base.remotes.is_empty()
+                && (*name == here || !is_here() || is_among())
             {
                 continue;
             }
@@ -1238,7 +1242,9 @@ impl Looker {
                 parted_from_base(repo, name, head, base)?
                 && nearer < ahead
             {
-                row.base = by;
+                if !row.is_by_github {
+                    row.base = by;
+                }
                 row.base_short = base.name.clone();
                 row.commit = Some(commit);
                 row.is_by_github = true;
@@ -1429,6 +1435,38 @@ impl Looker {
                 }
             }
             stands.push(best.map(|(.., lower)| lower));
+        }
+        // What a pull request says is certain. So where that has made a circle the first one gives way
+        // that stands by its log.
+        let by_github = |n: usize| {
+            let (name, _) = refs.branches.get(n)?;
+            let base = refs.at_github.get(name).filter(|_| rows[n].is_by_github)?;
+            let here = format!("refs/heads/{}", base.name);
+            refs.branches
+                .binary_search_by(|(name, _)| name.cmp(&here))
+                .ok()
+        };
+        for n in 0..all_logs.len() {
+            let Some(mut at) = by_github(n) else {
+                continue;
+            };
+            let mut first_by_log = None;
+            let mut seen = HashSet::new();
+            while at != n && seen.insert(at) {
+                let next = by_github(at);
+                if next.is_none() {
+                    first_by_log = first_by_log.or(Some(at));
+                }
+                let Some(next) = next.or(stands[at]) else {
+                    break;
+                };
+                at = next;
+            }
+            if at == n
+                && let Some(first) = first_by_log
+            {
+                stands[first] = None;
+            }
         }
         // Two that were each set to the other at times can have commits of each other. The oldest of
         // such a circle stands on none of them.
@@ -2819,6 +2857,39 @@ mod tests {
     }
 
     #[test]
+    fn no_branch_stands_on_one_that_stands_on_it_by_its_pull_request() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b high");
+        for name in ["one", "two", "three", "four"] {
+            repo.add(name, 1);
+        }
+        repo.git("branch low high~2");
+        let told = |repo: &Repo| {
+            let mut looker = Looker::new(&repo.root);
+            looker.at_github = at_github(&[("high", "low", UNKNOWN)]);
+            looker.see_all();
+            let on = |work: ListedWork| {
+                let added = work.lines.unwrap().added;
+                format!("{} on {} +{added}", work.short, work.stands_on.short)
+            };
+            let mut told: Vec<_> = looker.list().into_iter().map(on).collect();
+            told.sort();
+            told
+        };
+        assert_eq!(told(&repo), ["high on low +2", "low on main +2"]);
+        // Over another one, which stays where its log has it.
+        let mut repo = Repo::new();
+        for name in ["high", "middle", "low"] {
+            repo.git(&format!("checkout -q -b {name}"));
+            repo.add(name, 1);
+        }
+        repo.git("checkout -q high");
+        repo.add("more", 1);
+        let all = ["high on low +1", "low on main +3", "middle on high +1"];
+        assert_eq!(told(&repo), all);
+    }
+
+    #[test]
     fn a_clone_of_the_fork_alone_goes_by_the_commit_too() {
         let mut repo = Repo::new();
         repo.git("remote add origin https://github.com/me/lapce");
@@ -2836,6 +2907,7 @@ mod tests {
             };
             let of_high = ("refs/heads/high".to_string(), base);
             let on = high_on(repo, Arc::new([of_high].into()));
+            assert_eq!(on.0, ReviewBase::Automatic);
             (on.1, on.2)
         };
         assert_eq!(on(&mut repo, UNKNOWN), ("origin/main".to_string(), 6));
@@ -2870,8 +2942,8 @@ mod tests {
         repo.add("more", 4);
         repo.git("rebase -q develop high");
         let on = high_on(&mut repo, to_develop);
-        let named = ReviewBase::Named("refs/heads/develop".into());
-        assert_eq!((on.0, &*on.1, on.2), (named, "develop", 2));
+        // As a row on the default branch it does not say so.
+        assert_eq!((on.0, &*on.1, on.2), (ReviewBase::Automatic, "develop", 2));
     }
 
     #[test]
