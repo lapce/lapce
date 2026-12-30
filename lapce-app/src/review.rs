@@ -12,6 +12,7 @@ pub mod copied_text;
 pub mod diff_marks;
 pub mod done;
 pub mod file_order;
+pub mod file_tree;
 pub mod folds;
 pub mod kept_folder;
 pub mod listed;

@@ -16,6 +16,19 @@ struct Item<K> {
     rows_below: usize,
 }
 
+impl<K: Clone> Item<K> {
+    fn as_row(&self, at: usize) -> TreeRow<K> {
+        let has_any = self.end > at + 1;
+        TreeRow {
+            key: self.key.clone(),
+            level: self.level,
+            is_open: has_any.then_some(!self.is_closed),
+            place: self.place,
+            siblings: self.siblings,
+        }
+    }
+}
+
 impl<K> Item<K> {
     /// With its own.
     fn rows(&self) -> usize {
@@ -136,23 +149,23 @@ impl<K: Clone + Eq + Hash> Tree<K> {
         let mut at = self.item_of_row(range.start);
         range.map_while(move |_| {
             let item = self.items.get(at)?;
-            let has_any = item.end > at + 1;
+            let row = item.as_row(at);
             at = match item.is_closed {
                 true => item.end,
                 false => at + 1,
             };
-            Some(TreeRow {
-                key: item.key.clone(),
-                level: item.level,
-                is_open: has_any.then_some(!item.is_closed),
-                place: item.place,
-                siblings: item.siblings,
-            })
+            Some(row)
         })
     }
 
     pub fn row(&self, row: usize) -> Option<TreeRow<K>> {
         self.rows(row..row + 1).next()
+    }
+
+    /// The row that the item has where no item above it is closed.
+    pub fn item(&self, key: &K) -> Option<TreeRow<K>> {
+        let at = *self.at.get(key)?;
+        Some(self.items[at].as_row(at))
     }
 
     /// The end of the items if there is no such row.
@@ -303,6 +316,8 @@ mod tests {
             }
             let row = wanted.iter().position(|row| row.key == seen);
             assert_eq!(tree.row_of(key), row);
+            let own = wanted.iter().find(|row| row.key == *key);
+            assert!(own.is_none_or(|own| tree.item(key).as_ref() == Some(own)));
             assert_eq!(tree.above(key).copied().collect::<Vec<_>>(), above);
         }
         assert_eq!(tree.row_of(&1000), None);
