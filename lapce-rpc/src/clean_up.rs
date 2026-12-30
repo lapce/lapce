@@ -89,8 +89,19 @@ pub struct CleanedUp {
     /// How often it was other than before: news can come after what is newer.
     pub changes: u64,
     pub pieces: Vec<Piece>,
-    /// Why nothing is known of its pieces, and where all of them is.
-    pub unread: Option<String>,
+    /// What there is to say where nothing is known of its pieces.
+    pub unread: Option<Unread>,
+}
+
+/// What was written down of a Clean Up, if it cannot be read, and where all is that it told of.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Unread {
+    pub why: String,
+    pub record: PathBuf,
+    /// The name in git that leads to the commits.
+    pub commits: String,
+    /// Those that are still there of the folders that things were moved to.
+    pub folders: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

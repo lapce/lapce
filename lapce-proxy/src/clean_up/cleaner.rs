@@ -15,8 +15,8 @@ use git2::{Oid, Repository, Signature};
 use lapce_core::process::Start;
 use lapce_rpc::{
     clean_up::{
-        AppHas, CanGo, CleanedUp, How, Piece, Reason, Tick, ToGo, Walked, WhatCanGo,
-        Why,
+        AppHas, CanGo, CleanedUp, How, Piece, Reason, Tick, ToGo, Unread, Walked,
+        WhatCanGo, Why,
     },
     source_control::WorkId,
 };
@@ -424,7 +424,7 @@ impl<'a> Cleaner<'a> {
             Err(err) => git_message(&err),
         };
         How::CannotComeBack(match why {
-            Why::Failed(first) if first != words => format!("{first}\n{words}"),
+            Why::Failed(first) if !words.contains(&first) => format!("{words}\n{first}"),
             _ => words,
         })
     }
@@ -723,7 +723,7 @@ impl<'a> Cleaner<'a> {
             Ok(()) if self.is_back(noted) => How::Stays(Why::Failed(words)),
             Ok(()) => How::CannotComeBack(words),
             Err(err) => {
-                How::CannotComeBack(format!("{words}\n{}", git_message(&err)))
+                How::CannotComeBack(format!("{}\n{words}", git_message(&err)))
             }
         }
     }
@@ -804,10 +804,20 @@ impl<'a> Cleaner<'a> {
     }
 
     fn is_free(&self, tree: &Tree) -> Result<()> {
-        if is_there(&tree.place) {
-            bail!("Something else is at {} now", tree.place.display());
+        if !is_there(&tree.place) {
+            return Ok(());
         }
-        Ok(())
+        let mut words = format!("{} is there again", tree.place.display());
+        let waits = [
+            ("Its worktree waits", &tree.aside),
+            ("What git left out of it is", &tree.left_out),
+        ];
+        for (what, folder) in waits {
+            if is_there(folder) {
+                words += &format!("\n{what} in {}", folder.display());
+            }
+        }
+        bail!(words)
     }
 
     /// git has forgotten the worktree that was moved. It gets a new entry, and no file is touched.
@@ -1032,8 +1042,8 @@ impl Cleaner<'_> {
     fn note(&self, number: u64) -> Result<Note> {
         let all = self.notes.all();
         let note = all.into_iter().find(|note| note.number == number);
-        if let Some(words) = self.notes.unread(number) {
-            bail!(words);
+        if let Some(why) = self.notes.unread(number) {
+            bail!("Its record can't be read: {why}");
         }
         note.ok_or_else(|| anyhow!("Nothing is known of it any more"))
     }
@@ -1068,13 +1078,17 @@ impl Cleaner<'_> {
                 open.push(line);
             }
         }
-        open.extend(self.notes.all_unread().into_iter().map(|(number, words)| {
-            CleanedUp {
-                number,
-                changes: 0,
-                pieces: Vec::new(),
-                unread: Some(self.about_unread(number, &words)),
-            }
+        let unread = self.notes.all_unread().into_iter();
+        open.extend(unread.map(|(number, record, why)| CleanedUp {
+            number,
+            changes: 0,
+            pieces: Vec::new(),
+            unread: Some(Unread {
+                why,
+                record,
+                commits: format!("{UNDO}{number}"),
+                folders: self.folders_of(number),
+            }),
         }));
         for number in self.notes.put_away_ones() {
             if self.is_old(number)
@@ -1107,15 +1121,9 @@ impl Cleaner<'_> {
         age.is_ok_and(|age| age > KEPT_FOR)
     }
 
-    /// Where all is that the note would have told of.
-    fn about_unread(&self, number: u64, words: &str) -> String {
+    fn folders_of(&self, number: u64) -> Vec<PathBuf> {
         let folders = self.notes.folders(number).into_iter();
-        let moved = folders.filter(|folder| is_there(folder));
-        let mut words = words.to_string();
-        for folder in moved {
-            words += &format!("\nWhat was moved is in {}", folder.display());
-        }
-        words + &format!("\nThe commits are kept by {UNDO}{number}")
+        folders.filter(|folder| is_there(folder)).collect()
     }
 
     /// Goes by what is there, and not by how far the note says it came.
@@ -1324,7 +1332,7 @@ fn put_back(from: &Path, to: &Path) -> Result<()> {
                 fs::remove_file(&own).map_err(anyhow::Error::from)
             }
             true => Err(anyhow!(
-                "Something else is at {} now, and what was there is at {}",
+                "{} is there again\nWhat was there is at {}",
                 place.display(),
                 own.display()
             )),
@@ -2405,11 +2413,12 @@ mod tests {
         else {
             panic!("{undone:?}");
         };
-        let is_it = |words: &str| {
-            let place = words.strip_prefix("Something else is at ")?;
-            Some(real(Path::new(place.strip_suffix(" now")?)))
-        };
-        assert_eq!(is_it(of_in), Some(real(&folder)), "{of_in}");
+        let (first, more) = of_in.split_once('\n').unwrap();
+        let place = first.strip_suffix(" is there again").unwrap();
+        assert_eq!(real(Path::new(place)), real(&folder));
+        let waits = undone.pieces[0].left_out.as_ref().unwrap();
+        let waits = format!("What git left out of it is in {}", waits.display());
+        assert_eq!(more, waits);
         assert_eq!(of_bare, "There is another branch bare now");
         assert_eq!(test.setup.tip("bare"), theirs);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
@@ -2804,7 +2813,10 @@ mod tests {
                         true => assert_eq!(line.pieces[0].how, How::Gone, "{about}"),
                         false => {
                             let words = cannot_come_back(&line, 0);
-                            assert!(words.contains("Something else"), "{about}");
+                            assert!(
+                                words.contains("in is there again\n"),
+                                "{about}"
+                            );
                         }
                     }
                     let undone = test.undo(&line);
@@ -3091,6 +3103,9 @@ mod tests {
                 for line in [line, test.start().remove(0)] {
                     let words = cannot_come_back(&line, 0);
                     assert!(words.contains(&place), "{about}: {words}");
+                    let first = words.lines().next().unwrap();
+                    let count = words.lines().filter(|line| *line == first).count();
+                    assert_eq!(count, 1, "{about}: {words}");
                     assert_eq!(line.pieces[0].left_out, None, "{about}");
                 }
                 match is_locked {
@@ -3419,8 +3434,10 @@ mod tests {
                 (line.number, &[][..])
             );
             let words = told[0].unread.as_ref().unwrap();
-            assert!(words.contains(beside.file_name().unwrap().to_str().unwrap()));
-            assert!(words.contains(&format!("refs/lapce/undo/{}", line.number)));
+            assert_eq!(words.folders.len(), 1);
+            assert_eq!(real(&words.folders[0]), real(&beside));
+            assert_eq!(words.commits, format!("refs/lapce/undo/{}", line.number));
+            assert!(words.record.is_file() && !words.why.is_empty());
             assert!(test.all_refs().contains("refs/lapce"));
         }
         assert!(test.cleaner().undo(line.number).is_err());

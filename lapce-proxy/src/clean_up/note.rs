@@ -230,20 +230,18 @@ impl Notes {
         all.map(|(number, _)| number).max().unwrap_or(0)
     }
 
-    /// Those that cannot be read, with the words of why.
-    pub(super) fn all_unread(&self) -> Vec<(u64, String)> {
+    /// Those that cannot be read, with the file of each and the words of why.
+    pub(super) fn all_unread(&self) -> Vec<(u64, PathBuf, String)> {
         let words = |(number, path): (u64, PathBuf)| {
             let err = read(&path).err()?;
-            let path = path.display();
-            let words = format!("What Lapce wrote down in {path} cannot be read");
-            Some((number, format!("{words}: {err}")))
+            Some((number, path, err.to_string()))
         };
         self.files("json").into_iter().filter_map(words).collect()
     }
 
     pub(super) fn unread(&self, number: u64) -> Option<String> {
         let all = self.all_unread().into_iter();
-        all.filter(|of| of.0 == number).map(|of| of.1).next()
+        all.filter(|of| of.0 == number).map(|of| of.2).next()
     }
 
     /// A person knows of it that it cannot be read.
