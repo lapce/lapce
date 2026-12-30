@@ -422,15 +422,25 @@ impl FileMarks {
         at: i64,
         texts: &MarkedTexts,
     ) {
-        if let (Some(marked), Some(was)) = (&self.new, &mut shown.texts[NEW])
-            && marked.text != was.id
-            && let (Some(before), Some(now)) = (&was.text, texts.get(&marked.text))
+        let marked = self.new.as_ref().map(|new| new.text.clone());
+        let was = shown.texts[NEW].as_ref();
+        if let (Some(marked), Some(was)) = (marked, was)
+            && marked != was.id
+            && let (Some(before), Some(now)) = (&was.text, texts.get(&marked))
         {
-            lines[NEW] = lines_of([&places_now([before, now], &lines[NEW])]);
-            *was = ShownText {
-                id: marked.text.clone(),
-                text: Some(now.clone()),
-            };
+            let new = lines_of([&places_now([before, now], &lines[NEW])]);
+            let now = now.clone();
+            // The text that was marked can still have a line that is removed in this one.
+            lines[NEW] = Lines::default();
+            self.mark(&shown, &lines, at, texts);
+            if new.is_empty() {
+                return;
+            }
+            lines = [Lines::default(), new];
+            shown.texts[NEW] = Some(ShownText {
+                id: marked,
+                text: Some(now),
+            });
         }
         self.mark(&shown, &lines, at, texts);
     }
@@ -739,6 +749,24 @@ mod tests {
         assert!(file.is_marked(texts, "of the agent"));
         assert!(file.is_marked(texts, "kept"));
         assert_eq!(file.judge(texts).reviewed, Reviewed::All);
+    }
+
+    #[test]
+    fn a_removed_line_gets_its_mark_back_where_it_was_removed() {
+        let old = "a\nb\nc\nd\ne\n";
+        let first = "a\nadded\nb\nc\nd\ne\n";
+        let second = "a\nadded\nb\nc\ne\n";
+        let mut file = File::default();
+        file.mark_all("main", [old, first]);
+        let removed = [Lines::from(3..4), Lines::default()];
+        file.mark("main", [old, second], removed.clone());
+        assert_eq!(file.judge([old, second]).reviewed, Reviewed::All);
+        let shown = file.shown("main", [Some(old), Some(second)]);
+        let kept = file.kept();
+        let taken = file.marks.take_off(&shown.texts, &removed, 9, &kept);
+        assert_eq!(file.judge([old, second]).reviewed, Reviewed::Part);
+        file.marks.put_back(shown, taken.into_lines(), 10, &kept);
+        assert_eq!(file.judge([old, second]).reviewed, Reviewed::All);
     }
 
     #[test]
