@@ -153,6 +153,7 @@
 - Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
 - Fix an open diff of Source Control that compared with the commit before the last after a commit, and an editor's change marks that did after a commit of a part of its changes
 - Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
+- The status bar shows the line, the column and the language on the old side of a diff too
 - Fix a rename that missed files that were not open, or froze Lapce, with `show-tab` off
 - Fix a rename or a code action over several files leaving another file in front, and the caret elsewhere: you stay where you were
 - Fix an open file read half written when another program empties it before writing it

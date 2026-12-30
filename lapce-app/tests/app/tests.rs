@@ -1634,6 +1634,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_input_method_is_off_in_a_deleted_file_until_it_is_back", crate::review_on::an_input_method_is_off_in_a_deleted_file_until_it_is_back),
     Test::headless_only("the_menu_of_a_changed_file_discards_nothing_in_review", crate::review_on::the_menu_of_a_changed_file_discards_nothing_in_review),
     Test::headless_only("the_focus_goes_to_the_editors_when_its_panel_closes", crate::review_on::the_focus_goes_to_the_editors_when_its_panel_closes),
+    Test::headless_only("review_has_the_keys_of_the_panel_that_it_covers", crate::review_on::review_has_the_keys_of_the_panel_that_it_covers),
+    Test::headless_only("the_status_bar_tells_the_place_in_the_old_text", crate::review_on::the_status_bar_tells_the_place_in_the_old_text),
     Test::headless_only("an_emptied_file_can_be_typed_in_beside_its_old_text", crate::review_on::an_emptied_file_can_be_typed_in_beside_its_old_text),
     Test::headless_only("a_letter_does_the_same_with_and_without_modal_editing", crate::review_keys::a_letter_does_the_same_with_and_without_modal_editing),
     Test::headless_only("v_selects_until_it_is_over", crate::review_keys::v_selects_until_it_is_over),

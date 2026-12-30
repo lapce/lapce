@@ -1438,9 +1438,16 @@ impl WindowTabData {
             }
             ChangeFileLineEnding => {
                 let editor = self.main_split.active_editor.get_untracked();
-                if let Some(editor) = editor.filter(|on| on.doc().is_of_both())
-                    && let Some(why) = editor.read_only()
-                {
+                let why = editor.as_ref().and_then(|editor| {
+                    editor.doc().content.with_untracked(|content| match content {
+                        DocContent::History(_) => {
+                            Some(editor.read_only().unwrap_or(ReadOnly::Old))
+                        }
+                        DocContent::Both { .. } => editor.read_only(),
+                        _ => None,
+                    })
+                });
+                if let Some((editor, why)) = editor.zip(why) {
                     editor.show_note(Why::ReadOnly(why));
                     return;
                 }
@@ -3288,7 +3295,7 @@ impl WindowTabData {
         self.source_control.branch.with(|branch| !branch.is_empty())
     }
 
-    /// Shows the Review panel, and leaves the focus where it is.
+    /// Shows the Review panel, and leaves the focus where it is unless that panel is covered by it.
     fn turn_review_on(&self) {
         if !Effect::untrack(|| self.can_review()) {
             let message = ShowMessageParams {
@@ -3321,6 +3328,11 @@ impl WindowTabData {
         }
         self.common.reviewing.set(Some(Reviewing { panel_before }));
         self.panel.show_panel(&review);
+        if let Focus::Panel(kind) = self.common.focus.get_untracked()
+            && !self.panel.is_panel_visible(&kind)
+        {
+            self.common.focus.set(Focus::Panel(review));
+        }
     }
 
     /// Goes to the folder of `work`, which has it for this window as it is. For a branch without one
@@ -3395,7 +3407,8 @@ impl WindowTabData {
         let editor =
             editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
         if let Some(editor) = editor {
-            editor.show_note(Why::ReadOnly(ReadOnly::InReview));
+            let why = editor.read_only().unwrap_or(ReadOnly::InReview);
+            editor.show_note(Why::ReadOnly(why));
             return;
         }
         let message = ShowMessageParams {

@@ -1344,6 +1344,68 @@ pub fn the_focus_goes_to_the_editors_when_its_panel_closes() {
     );
 }
 
+/// From a panel that Review takes the place of. No other focus moves.
+pub fn review_has_the_keys_of_the_panel_that_it_covers() {
+    let mut lapce = start(crate::review_files::files(&["a.txt", "b.txt"], &[]));
+    open_confirmed(&mut lapce, "a.txt");
+    let show = |lapce: &mut Lapce, kind| {
+        with_first_tab(lapce, move |tab| tab.show_panel(kind));
+        lapce.settle();
+    };
+    let review = Focus::Panel(PanelKind::Review);
+    let turn_on = [press_the_key, press_the_button];
+    for kind in [PanelKind::FileExplorer, PanelKind::Branches] {
+        for turn_on in turn_on {
+            show(&mut lapce, kind);
+            turn_on(&mut lapce);
+            assert!(is_on(&lapce), "from {kind:?}");
+            assert_eq!(lapce_focus(&lapce), review, "from {kind:?}");
+            crate::review_files::wait_for_the_answer(&mut lapce);
+            lapce.press_key("End", &[]);
+            crate::review_files::wait_for_kind(&mut lapce, "b.txt", true);
+            lapce.press_key("Home", &[]);
+            crate::review_files::wait_for_kind(&mut lapce, "a.txt", true);
+            press_the_button(&mut lapce);
+            assert_eq!(in_front(&lapce), Some(kind));
+        }
+    }
+
+    show(&mut lapce, PanelKind::Terminal);
+    press_the_button(&mut lapce);
+    let terminal = Focus::Panel(PanelKind::Terminal);
+    assert_eq!((is_on(&lapce), lapce_focus(&lapce)), (true, terminal));
+    press_the_button(&mut lapce);
+    lapce.focus_editor();
+    press_the_key(&mut lapce);
+    let editor = Focus::Workbench;
+    assert_eq!((is_on(&lapce), lapce_focus(&lapce)), (true, editor));
+}
+
+/// Its line ending is not one to change.
+pub fn the_status_bar_tells_the_place_in_the_old_text() {
+    let mut lapce = start(repository());
+    open_changes(&mut lapce, "a.rs");
+    both_sides_come(&mut lapce);
+    for is_in_review in [false, true] {
+        if is_in_review {
+            turn_on(&mut lapce);
+        }
+        press_in_side(&mut lapce, true);
+        press_in_side(&mut lapce, false);
+        lapce.press_key("ArrowDown", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        for words in ["Ln 2, Col ", "LF\"", "Rust\""] {
+            let label = format!("Label value=\"{words}");
+            assert!(has_node(&outline, &label), "{words}: {outline}");
+        }
+        send(&mut lapce, LapceWorkbenchCommand::ChangeFileLineEnding);
+        lapce.settle();
+        assert_eq!(note(&lapce), Some(ReadOnly::Old));
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    }
+}
+
 /// Its difference looks as that of a deleted file does.
 pub fn an_emptied_file_can_be_typed_in_beside_its_old_text() {
     let mut lapce = start(repository());
