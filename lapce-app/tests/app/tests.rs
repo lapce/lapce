@@ -1377,6 +1377,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_hook_that_failed_is_told_of_where_one_asked_if_that_stays_in_front", crate::new_worktree::a_hook_that_failed_is_told_of_where_one_asked_if_that_stays_in_front),
     Test::headless_only("a_double_click_on_the_button_opens_the_worktree", crate::new_worktree::a_double_click_on_the_button_opens_the_worktree),
     Test::headless_only("no_question_comes_after_something_else_was_typed", crate::new_worktree::no_question_comes_after_something_else_was_typed),
+    Test::headless_only("a_changed_main_says_so_whole_in_a_panel_as_wide_as_at_first", branches_panel::a_changed_main_says_so_whole_in_a_panel_as_wide_as_at_first),
     Test::headless_only("a_repository_without_work_says_so", branches_panel::a_repository_without_work_says_so),
     Test::headless_only("a_folder_without_a_repository_says_so", branches_panel::a_folder_without_a_repository_says_so),
     Test::headless_only("the_rows_of_the_work_give_way_in_a_narrow_panel", branches_panel::the_rows_of_the_work_give_way_in_a_narrow_panel),
@@ -1384,6 +1385,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("github_is_asked_only_while_the_panel_is_seen", crate::github::github_is_asked_only_while_the_panel_is_seen),
     Test::headless_only("a_repository_without_a_remote_does_not_start_gh", crate::github::a_repository_without_a_remote_does_not_start_gh),
     Test::headless_only("a_pull_request_is_in_the_row_of_its_branch", crate::github::a_pull_request_is_in_the_row_of_its_branch),
+    Test::headless_only("a_branch_stands_on_the_base_of_its_pull_request", crate::github::a_branch_stands_on_the_base_of_its_pull_request),
     Test::headless_only("the_number_of_a_pull_request_is_never_cut", crate::github::the_number_of_a_pull_request_is_never_cut),
     Test::headless_only("the_menu_of_a_pull_request_has_its_page", crate::github::the_menu_of_a_pull_request_has_its_page),
     Test::headless_only("without_a_login_the_list_is_as_before", crate::github::without_a_login_the_list_is_as_before),
@@ -1433,8 +1435,86 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_box_of_a_settings_list_follows_the_file", settings_list::the_box_of_a_settings_list_follows_the_file),
     Test::headless_only("a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box", settings_list::a_page_scrolled_under_a_settings_list_leaves_the_focus_on_its_box),
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
-    Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
+    Test::headless_only("the_folders_of_a_folder_come_before_its_files", review_panel::the_folders_of_a_folder_come_before_its_files),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    #[cfg(unix)]
+    Test::headless_only("comments_go_to_an_agent_and_ctrl_backtick_leads_back", crate::send_comments::comments_go_to_an_agent_and_ctrl_backtick_leads_back),
+    #[cfg(unix)]
+    Test::headless_only("a_shell_gets_none_of_the_comments", crate::send_comments::a_shell_gets_none_of_the_comments),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_gets_none_is_dim_and_last_and_passed_over", crate::send_comments::a_terminal_that_gets_none_is_dim_and_last_and_passed_over),
+    #[cfg(unix)]
+    Test::headless_only("the_button_and_its_menu_tell_where_the_comments_go", crate::send_comments::the_button_and_its_menu_tell_where_the_comments_go),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_does_not_answer_in_time_is_not_waited_for", crate::send_comments::a_terminal_that_does_not_answer_in_time_is_not_waited_for),
+    #[cfg(unix)]
+    Test::headless_only("a_window_tab_closes_while_it_looks_for_a_terminal", crate::send_comments::a_window_tab_closes_while_it_looks_for_a_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_window_tab_closes_while_its_comments_are_pasted", crate::send_comments::a_window_tab_closes_while_its_comments_are_pasted),
+    #[cfg(unix)]
+    Test::headless_only("a_window_closes_while_it_looks_for_a_terminal", crate::send_comments::a_window_closes_while_it_looks_for_a_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_window_closes_while_its_comments_are_pasted", crate::send_comments::a_window_closes_while_its_comments_are_pasted),
+    #[cfg(unix)]
+    Test::headless_only("the_tab_of_the_terminal_closes_while_it_gets_the_comments", crate::send_comments::the_tab_of_the_terminal_closes_while_it_gets_the_comments),
+    #[cfg(unix)]
+    Test::headless_only("a_proxy_that_does_not_answer_holds_up_no_other_terminal", crate::send_comments::a_proxy_that_does_not_answer_holds_up_no_other_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_split_closes_while_it_gets_the_comments", crate::send_comments::a_split_closes_while_it_gets_the_comments),
+    #[cfg(unix)]
+    Test::headless_only("the_comments_of_another_branch_are_asked_for", crate::send_comments::the_comments_of_another_branch_are_asked_for),
+    #[cfg(unix)]
+    Test::headless_only("a_comment_that_is_changed_on_the_way_is_new_again", crate::send_comments::a_comment_that_is_changed_on_the_way_is_new_again),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_was_left_for_another_leads_back_no_more", crate::send_comments::a_terminal_that_was_left_for_another_leads_back_no_more),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_whose_window_was_left_leads_back_no_more", crate::send_comments::a_terminal_whose_window_was_left_leads_back_no_more),
+    #[cfg(unix)]
+    Test::headless_only("another_agent_in_the_chosen_terminal_is_asked_for", crate::send_comments::another_agent_in_the_chosen_terminal_is_asked_for),
+    #[cfg(unix)]
+    Test::headless_only("an_agent_that_takes_pastes_no_longer_gets_none", crate::send_comments::an_agent_that_takes_pastes_no_longer_gets_none),
+    #[cfg(unix)]
+    Test::headless_only("the_row_that_the_keys_are_at_stays_at_its_terminal", crate::send_comments::the_row_that_the_keys_are_at_stays_at_its_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_shell_where_the_agent_was_has_another_agent_asked_for", crate::send_comments::a_shell_where_the_agent_was_has_another_agent_asked_for),
+    #[cfg(unix)]
+    Test::headless_only("what_ends_on_the_clipboard_leaves_the_comments_new", crate::send_comments::what_ends_on_the_clipboard_leaves_the_comments_new),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_leaves_the_keys_to_another_program", crate::send_comments::a_late_answer_leaves_the_keys_to_another_program),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_brings_the_terminal_to_the_front", crate::send_comments::a_late_answer_brings_the_terminal_to_the_front),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_a_box", crate::send_comments::a_late_answer_takes_no_keys_from_a_box),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_another_file", crate::send_comments::a_late_answer_takes_no_keys_from_another_file),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_another_terminal", crate::send_comments::a_late_answer_takes_no_keys_from_another_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_a_dialog", crate::send_comments::a_late_answer_takes_no_keys_from_a_dialog),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_the_find_bar", crate::send_comments::a_late_answer_takes_no_keys_from_the_find_bar),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_in_a_window_behind_is_told_in_the_one_in_front", crate::send_comments::a_late_answer_in_a_window_behind_is_told_in_the_one_in_front),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_a_text_that_is_typed_in", crate::send_comments::a_late_answer_takes_no_keys_from_a_text_that_is_typed_in),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_leads_there_though_the_file_is_written", crate::send_comments::a_late_answer_leads_there_though_the_file_is_written),
+    #[cfg(unix)]
+    Test::headless_only("a_late_answer_takes_no_keys_from_another_window_tab", crate::send_comments::a_late_answer_takes_no_keys_from_another_window_tab),
+    #[cfg(unix)]
+    Test::headless_only("the_words_are_of_the_terminal_that_the_last_went_to", crate::send_comments::the_words_are_of_the_terminal_that_the_last_went_to),
+    #[cfg(unix)]
+    Test::headless_only("what_was_only_copied_was_not_sent", crate::send_comments::what_was_only_copied_was_not_sent),
+    #[cfg(unix)]
+    Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_was_left_leads_back_no_more", crate::send_comments::a_terminal_that_was_left_leads_back_no_more),
+    #[cfg(unix)]
+    Test::headless_only("each_window_sends_to_the_terminal_of_the_work", crate::send_comments::each_window_sends_to_the_terminal_of_the_work),
+    #[cfg(unix)]
+    Test::headless_only("a_second_send_while_one_is_on_its_way_does_nothing", crate::send_comments::a_second_send_while_one_is_on_its_way_does_nothing),
     Test::headless_only("the_list_tells_what_became_of_each_comment", crate::comment_list::the_list_tells_what_became_of_each_comment),
     Test::headless_only("the_menu_counts_the_comments_as_they_come_and_go", crate::comment_list::the_menu_counts_the_comments_as_they_come_and_go),
     Test::headless_only("the_line_of_a_comment_is_whole_in_a_narrow_panel", crate::comment_list::the_line_of_a_comment_is_whole_in_a_narrow_panel),

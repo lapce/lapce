@@ -4,6 +4,7 @@ use lapce_core::line_ending::LineEnding;
 use lapce_rpc::{
     dap_types::RunDebugConfig,
     source_control::{ReferenceKind, ReviewBase},
+    terminal::TermId,
 };
 use lsp_types::SymbolKind;
 
@@ -12,6 +13,7 @@ use crate::{
     debug::RunDebugMode,
     editor::location::EditorLocation,
     fuzzy::places_in,
+    review::send_to::Terminal,
     workspace::{LapceWorkspace, SshHost},
 };
 
@@ -25,6 +27,20 @@ pub struct PaletteItem {
 }
 
 impl PaletteItem {
+    /// The terminal that it is.
+    pub fn terminal(&self) -> Option<TermId> {
+        match &self.content {
+            PaletteItemContent::SendTo { terminal } => Some(terminal.term_id),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a terminal that cannot be sent to.
+    pub fn is_out(&self) -> bool {
+        matches!(&self.content, PaletteItemContent::SendTo { terminal }
+            if terminal.taker().is_err())
+    }
+
     /// Where the letters found start in what the list shows of the item, and in the dim text
     /// behind that, if there is one.
     pub fn marks(&self) -> (Vec<usize>, Vec<usize>) {
@@ -53,6 +69,10 @@ impl PaletteItem {
             }
             PaletteItemContent::RunAndDebug { mode, config } => {
                 let name = format!("{mode} {}", config.name).len();
+                parts(name, name + 1..len)
+            }
+            PaletteItemContent::SendTo { terminal } => {
+                let name = terminal.name().len();
                 parts(name, name + 1..len)
             }
             PaletteItemContent::ConfirmFileChooserEntry { .. } => {
@@ -139,6 +159,9 @@ pub enum PaletteItemContent {
         kind: Option<ReferenceKind>,
         /// What an automatic one comes to.
         automatic: Option<String>,
+    },
+    SendTo {
+        terminal: Terminal,
     },
     TerminalProfile {
         name: String,

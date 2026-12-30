@@ -1061,7 +1061,9 @@ impl Words {
         let title = title.clone().filter(|title| !title.trim().is_empty());
         let is_on_a_branch = matches!(
             &stands_on.base,
-            ReviewBase::Named(name) if name.starts_with("refs/heads/")
+            ReviewBase::Named(name)
+                if name.starts_with("refs/heads/")
+                    || name.starts_with("refs/remotes/")
         );
         let has_no_branch = matches!(work.name, WorkName::Commit(_));
         let is_new = !work.has_commits && !work.is_default && !has_no_branch;
@@ -1071,7 +1073,7 @@ impl Words {
             title,
             no_title: match () {
                 () if is_new => "no commit yet",
-                () if !work.has_commits && work.has_changes => "uncommitted changes",
+                () if !work.has_commits && work.has_changes => UNCOMMITTED,
                 () => "",
             },
             by: None,
@@ -1113,7 +1115,10 @@ impl Words {
             (None, _, Some(title)) => of(title),
             (None, ..) => Line {
                 is_dim: true,
-                ..of(self.no_title)
+                ..of(match self.no_title {
+                    UNCOMMITTED => "uncommitted",
+                    words => words,
+                })
             },
         }
     }
@@ -1172,7 +1177,7 @@ impl Words {
         if self.is_made {
             parts.push(MAKING.to_string());
         } else if self.pr.is_none() {
-            let under = self.second().text;
+            let under = self.whole_title();
             parts.extend((!under.is_empty()).then_some(under));
         }
         if self.is_merged && state != Some("merged") {
@@ -1191,9 +1196,17 @@ impl Words {
         parts.join(", ")
     }
 
-    /// The second line, with the branch also where the name of a person is in its place.
+    /// The second line, with the words that it has no room for.
+    fn whole_title(&self) -> String {
+        match (&self.pr, &self.title) {
+            (None, None) if !self.is_made => self.no_title.to_string(),
+            _ => self.second().whole(),
+        }
+    }
+
+    /// With the branch also where the name of a person is in its place.
     fn whole_second(&self) -> String {
-        let line = self.second().whole();
+        let line = self.whole_title();
         match &self.by {
             Some(_) if !self.is_made => {
                 format!("{line} {}", self.of_branch().whole())
@@ -1204,6 +1217,7 @@ impl Words {
 }
 
 const MAKING: &str = "Making a worktree...";
+const UNCOMMITTED: &str = "uncommitted changes";
 
 /// What one of the two lines of a row says before what is at its end.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1927,17 +1941,24 @@ mod tests {
             git.has_changes = true;
         }
         let words = "uncommitted changes";
+        let mut git = work("b");
+        changed(&mut git);
+        git.is_default = true;
+        assert_eq!(Words::of_git(&git).whole_second(), words);
         let of_default = of(|_, git| {
             changed(git);
             git.is_default = true;
         });
-        assert_eq!(of_default, ["b", words, &format!("{words}, {lines}")]);
+        assert_eq!(
+            of_default,
+            ["b", "uncommitted", &format!("{words}, {lines}")]
+        );
         let of_none = of(|_, git| {
             changed(git);
             git.name = WorkName::Commit("12".into());
         });
         let told = format!("no branch, {words}, {lines}");
-        assert_eq!(of_none, ["b no branch", words, &told]);
+        assert_eq!(of_none, ["b no branch", "uncommitted", &told]);
         let of_empty = of(|_, git| {
             git.title = None;
             git.has_commits = false;
@@ -1957,6 +1978,13 @@ mod tests {
         });
         let told = "no branch, on panel, Title of b, merged, This window, now";
         assert_eq!(of_all, ["b no branch on panel", "Title of b", told]);
+        let at_a_remote = of(|_, git| {
+            git.stands_on.base =
+                ReviewBase::Named("refs/remotes/origin/panel".into());
+            git.stands_on.short = "panel".into();
+        });
+        let told = format!("on panel, Title of b, {lines}");
+        assert_eq!(at_a_remote, ["b on panel", "Title of b", &told]);
         let on_a_commit = of(|_, git| {
             git.stands_on.base = ReviewBase::Named("0123456789".into());
             git.stands_on.short = "0123456".into();

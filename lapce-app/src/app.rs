@@ -117,7 +117,7 @@ use crate::{
     plugin::{PluginData, plugin_info_view},
     pointer::{DoneClick, keep_back_clicks},
     quit::Leaving,
-    review::{all_comments::AllComments, all_marks::AllMarks},
+    review::{all_comments::AllComments, all_marks::AllMarks, sending::Sending},
     settings::{settings_view, theme_color_settings_view},
     status::status,
     tab_name::{self, TabName, TabNameView},
@@ -208,6 +208,7 @@ pub enum AppCommand {
         message: Option<(String, ShowMessageParams)>,
     },
     WindowGotFocus(WindowId),
+    BringForward(WindowId),
     WindowClosed(WindowId),
     /// Quits Lapce, after a question if there is unsaved text.
     Quit,
@@ -238,6 +239,7 @@ pub struct AppData {
     /// The comments in Review.
     pub comments: AllComments,
     pub marks: AllMarks,
+    pub sending: Sending,
 }
 
 impl AppData {
@@ -286,15 +288,17 @@ impl AppData {
         let config =
             LapceConfig::load(&LapceWorkspace::default(), &[], &plugin_paths);
         let windows = scope.create_rw_signal(im::HashMap::new());
+        let active_window = scope.create_rw_signal(WindowId::from_raw(0));
+        let app_command = Listener::new_empty(scope);
         let app_data = AppData {
             windows,
-            active_window: scope.create_rw_signal(WindowId::from_raw(0)),
+            active_window,
             window_scale: scope.create_rw_signal(config.ui.scale()),
             app_terminated: scope.create_rw_signal(false),
             watcher: Arc::new(watcher),
             latest_release: scope.create_rw_signal(Arc::new(None)),
             is_updating: scope.create_rw_signal(false),
-            app_command: Listener::new_empty(scope),
+            app_command,
             tracing_handle,
             config: scope.create_rw_signal(Arc::new(config)),
             plugin_paths,
@@ -305,6 +309,12 @@ impl AppData {
             }),
             comments: AllComments::new(db.comments_folder()),
             marks: AllMarks::new(db.comments_folder()),
+            sending: Sending::new(
+                scope,
+                windows.read_only(),
+                active_window.read_only(),
+                app_command,
+            ),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -610,6 +620,7 @@ impl AppData {
             AppCommand::WindowGotFocus(window_id) => {
                 self.active_window.set(window_id);
             }
+            AppCommand::BringForward(window_id) => self.bring_forward(window_id),
             AppCommand::Quit => self.quit(),
             AppCommand::RestartToUpdate => self.restart_to_update(),
         }
@@ -783,6 +794,7 @@ impl AppData {
             self.app_command,
             self.comments.clone(),
             self.marks.clone(),
+            self.sending.clone(),
         );
 
         {
@@ -3185,6 +3197,55 @@ fn palette_item(
                     .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
             )
         }
+        PaletteItemContent::SendTo { terminal } => {
+            let (name, hint) = (terminal.name(), terminal.hint());
+            let (name_indices, hint_indices) = item.marks();
+            let color = move |of| config.get().color(of);
+            let bright = move || match is_enabled.get() {
+                true => color(LapceColor::EDITOR_FOCUS),
+                false => color(LapceColor::EDITOR_DIM),
+            };
+            let icon = Svg::new(move || config.get().ui_svg(LapceIcons::TERMINAL))
+                .style(move |s| {
+                    let size = config.get().ui.icon_size() as f32;
+                    let icon = match is_enabled.get() {
+                        true => LapceColor::LAPCE_ICON_ACTIVE,
+                        false => LapceColor::LAPCE_ICON_INACTIVE,
+                    };
+                    s.min_width(size)
+                        .size(size, size)
+                        .margin_right(5.0)
+                        .color(color(icon))
+                });
+            let name = focus_text(
+                move || name.clone(),
+                move || name_indices.clone(),
+                bright,
+            )
+            .style(move |s| {
+                s.margin_right(6.0)
+                    .max_width_full()
+                    .apply_if(!is_enabled.get(), |s| {
+                        s.color(color(LapceColor::EDITOR_DIM))
+                    })
+            });
+            let hint = focus_text(
+                move || hint.clone(),
+                move || hint_indices.clone(),
+                bright,
+            )
+            .style(move |s| {
+                s.color(color(LapceColor::EDITOR_DIM))
+                    .min_width(0.0)
+                    .flex_grow(1.0f32)
+                    .flex_basis(0.0)
+            });
+            Stack::new().children(
+                Stack::new()
+                    .children((icon, name, hint))
+                    .style(|s| s.align_items(AlignItems::CENTER).max_width_full()),
+            )
+        }
         PaletteItemContent::PaletteHelp { .. }
         | PaletteItemContent::Command { .. } => {
             let text = item.filter_text;
@@ -3399,7 +3460,7 @@ fn palette_input(window_tab_data: Rc<WindowTabData>) -> impl View {
         .routed()
         .is_focused(is_focused)
         .build_editor(editor)
-        .placeholder(move || window_tab_data.palette.placeholder_text().to_owned())
+        .placeholder(move || window_tab_data.palette.placeholder_text().into_owned())
         .semantics(move |node| {
             if palette.placeholder_text().is_empty() {
                 node.set_label("Type to narrow down results.");

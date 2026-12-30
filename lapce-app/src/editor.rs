@@ -4662,6 +4662,7 @@ impl KeyPressFocus for EditorData {
                 command @ (LapceWorkbenchCommand::Comment
                 | LapceWorkbenchCommand::NextComment
                 | LapceWorkbenchCommand::CopyComments
+                | LapceWorkbenchCommand::SendComments
                 | LapceWorkbenchCommand::MarkChange
                 | LapceWorkbenchCommand::MarkFunction
                 | LapceWorkbenchCommand::UndoReview),

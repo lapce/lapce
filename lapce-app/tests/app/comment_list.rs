@@ -14,7 +14,7 @@ use lapce_app::{
     editor::diff_rows::Side,
     editor::unified::DiffView,
     keypress::KeyPressFocus,
-    review::comment::{About, Comment, CommentSide},
+    review::comment::{About, Comment, CommentSide, Given},
     window_tab::Focus,
 };
 
@@ -43,7 +43,7 @@ use crate::{
 const LIST: &str = "ListBox \"Comments\"";
 
 /// What the rows tell, from the top.
-fn rows(lapce: &mut Lapce) -> Vec<String> {
+pub fn rows(lapce: &mut Lapce) -> Vec<String> {
     let outline = lapce.snapshot();
     let lines = outline.lines();
     let mut lines = lines.skip_while(|line| !line.trim_start().starts_with(LIST));
@@ -71,7 +71,7 @@ fn button(lapce: &mut Lapce) -> Option<String> {
     })
 }
 
-fn write(lapce: &mut Lapce, side: Side, line: usize, text: &str) {
+pub fn write(lapce: &mut Lapce, side: Side, line: usize, text: &str) {
     put(lapce, DiffView::SideBySide, side, line);
     press(lapce, "c");
     assert!(is_open(lapce), "line {line}");
@@ -94,7 +94,7 @@ fn press_shift(lapce: &mut Lapce, key: &str) {
 }
 
 /// The side that the caret is on and its line, from 1.
-fn caret(lapce: &Lapce) -> (Side, usize) {
+pub fn caret(lapce: &Lapce) -> (Side, usize) {
     read_first_tab(lapce, |tab| match tab.main_split.active_diff() {
         Some(diff) => {
             let (side, line) = diff.line_of_caret();
@@ -108,9 +108,27 @@ fn caret(lapce: &Lapce) -> (Side, usize) {
     })
 }
 
-fn wait_for_numbers(lapce: &mut Lapce) {
+pub fn wait_for_numbers(lapce: &mut Lapce) {
     lapce.wait_until_app("the numbers", |lapce| {
         kept(lapce).iter().all(|of| of.number.is_some())
+    });
+    lapce.settle();
+}
+
+/// The button and the menu have only Copy then.
+fn close_terminals(lapce: &mut Lapce) {
+    with_first_tab(lapce, |tab| {
+        let groups = tab.terminal.tab_info.with_untracked(|info| {
+            info.tabs
+                .iter()
+                .map(|(_, of)| of.clone())
+                .collect::<Vec<_>>()
+        });
+        for group in groups {
+            for (_, terminal) in group.terminals.get_untracked() {
+                tab.terminal.close_terminal(&terminal.term_id);
+            }
+        }
     });
     lapce.settle();
 }
@@ -149,6 +167,7 @@ fn head(lapce: &Lapce) -> String {
 
 pub fn the_list_tells_what_became_of_each_comment() {
     let mut lapce = in_review(files(&["a.txt", "b.txt"], &["same.txt"]));
+    close_terminals(&mut lapce);
     assert_eq!(button(&mut lapce), None);
     show(&mut lapce, "b.txt", true);
     write(&mut lapce, Side::Right, 22, "on b");
@@ -158,10 +177,10 @@ pub fn the_list_tells_what_became_of_each_comment() {
     write_alike(&mut lapce, "same.txt", 100, "alike");
     wait_for_numbers(&mut lapce);
     let new = [
-        "3, was fine, a.txt line 20, not copied yet",
-        "2, why new?, a.txt line 150, not copied yet",
-        "1, on b, b.txt line 22, not copied yet",
-        "4, alike, same.txt line 100, not copied yet",
+        "3, was fine, a.txt line 20, not sent or copied yet",
+        "2, why new?, a.txt line 150, not sent or copied yet",
+        "1, on b, b.txt line 22, not sent or copied yet",
+        "4, alike, same.txt line 100, not sent or copied yet",
     ];
     assert_eq!(rows(&mut lapce), new);
     assert_eq!(button(&mut lapce).as_deref(), Some("Copy"));
@@ -181,8 +200,9 @@ pub fn the_list_tells_what_became_of_each_comment() {
          4. same.txt:100\n\n   > same.txt 100\n\n   alike"
     );
     assert_eq!(clipboard(&lapce), text);
-    let copied = new
-        .map(|row| row.replace("not copied yet", "copied, its line is as it was"));
+    let copied = new.map(|row| {
+        row.replace("not sent or copied yet", "copied, its line is as it was")
+    });
     assert_eq!(rows(&mut lapce), copied);
     wait_for_button(&mut lapce, "Copy Again");
 
@@ -263,8 +283,8 @@ pub fn the_list_tells_what_became_of_each_comment() {
     );
 }
 
-fn menu(lapce: &mut Lapce) -> Vec<String> {
-    lapce.click_node("Button \"More Ways to Copy\"");
+pub fn menu(lapce: &mut Lapce) -> Vec<String> {
+    lapce.click_node("Button \"More Ways\"");
     lapce.settle();
     let items = lapce.with_headless(|lapce| {
         let window = lapce.app.windows()[0];
@@ -284,6 +304,7 @@ fn menu(lapce: &mut Lapce) -> Vec<String> {
 
 pub fn the_menu_counts_the_comments_as_they_come_and_go() {
     let mut lapce = in_review(files(&["a.txt"], &[]));
+    close_terminals(&mut lapce);
     for line in [18, 20, 22] {
         write(&mut lapce, Side::Right, line, &format!("on {line}"));
     }
@@ -578,7 +599,7 @@ pub fn comments_are_copied_with_the_panel_out_of_sight() {
     assert!(text.contains("2. b.txt:22\n"), "{text}");
     assert!(!is_there(&lapce));
     lapce.settle();
-    assert!(kept(&lapce).iter().all(|of| !of.is_new()));
+    assert!(kept(&lapce).iter().all(|of| of.given() != Given::New));
 }
 
 /// The root is above the workspace. One file is renamed, one deleted, and one comment is on lines of
@@ -756,7 +777,7 @@ pub fn a_copy_without_numbers_says_so_and_ends_with_its_window() {
         lapce.settle();
     };
     wait(&mut lapce);
-    assert_eq!(note(&lapce), Some(Why::NotSavedYet));
+    assert_eq!(note(&lapce), Some(Why::NotSavedYet { sends: false }));
     assert_eq!(clipboard(&lapce), "nothing");
     press_shift(&mut lapce, "Y");
     lapce.with_app(|app| {

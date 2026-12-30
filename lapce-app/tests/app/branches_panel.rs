@@ -187,7 +187,7 @@ pub fn the_panel_lists_branches_and_worktrees() {
     for (name, under) in [
         ("review-keys", "Go through the list by keys"),
         ("work", "Work of the window"),
-        ("loose", "uncommitted changes"),
+        ("loose", "uncommitted"),
     ] {
         let ((x, y), (under_x, under_y)) = (place(name), place(under));
         assert_eq!((x, under_x), (38.0, 38.0), "{name}");
@@ -681,6 +681,24 @@ pub fn menu_of(lapce: &mut Lapce, title: &str) -> Vec<String> {
     lapce.press_key("Escape", &[]);
     lapce.settle();
     items
+}
+
+pub fn a_changed_main_says_so_whole_in_a_panel_as_wide_as_at_first() {
+    let mut lapce = start(Fixture::new().file("kept.txt", "one\n").git("main", &[]));
+    let file = lapce.fixture.workspace().join("kept.txt");
+    std::fs::write(file, "two\nthree\nfour\n").unwrap();
+    open_panel(&mut lapce);
+    let main = "*main: uncommitted changes, This window, 3 added, 1 removed, now";
+    wait_for_rows(&mut lapce, "main", &[main]);
+    let of = |lapce: &mut Lapce, text: &str| {
+        lapce.node_bounds(&format!("Label value=\"{text}\""))
+    };
+    let at_first = of(&mut lapce, "uncommitted");
+    let (here, ..) = of(&mut lapce, "here");
+    assert!(at_first.0 + at_first.2 < here && here < 249.0);
+    set_panel_width(&mut lapce, 420.0);
+    let whole = of(&mut lapce, "uncommitted");
+    assert_eq!(at_first.2, whole.2);
 }
 
 pub fn a_repository_without_work_says_so() {

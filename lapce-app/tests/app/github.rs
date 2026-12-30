@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::{
     branches_panel::{
-        LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows, work_of_each_kind,
+        KEYS, LOOSE, WORK, commit, menu_of, open_panel, wait_for_rows,
+        work_of_each_kind,
     },
     driver::{Fixture, Lapce, bounds, has_node, subtree},
     review_panel::{rows, set_panel_width, start},
@@ -254,6 +255,7 @@ pub fn of_each_state() -> (Fixture, PathBuf) {
     let mut keys = pull_request(12, "review-keys");
     keys["headRefOid"] = push(&fixture, "review-keys", "review-keys~1").into();
     keys["commits"] = checks("FAILURE", 1);
+    keys["baseRefName"] = "review-panel".into();
     let mut panel = pull_request(13, "review-panel");
     panel["headRefOid"] = push(&fixture, "review-panel", "review-panel").into();
     panel["commits"] = checks("QUEUED", 1);
@@ -333,6 +335,30 @@ pub fn a_pull_request_is_in_the_row_of_its_branch() {
     lapce.wait_for("only one", |o| {
         has_node(o, "ListBoxOption \"1 merged\"")
             && rows(o)[1].starts_with("Pull request 14,")
+    });
+}
+
+pub fn a_branch_stands_on_the_base_of_its_pull_request() {
+    let (fixture, folder) = of_each_state();
+    std::fs::write(folder.join("waits"), "").unwrap();
+    for name in ["heads", "answer"] {
+        let path = folder.join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let [is, was] = ["main", "review-panel"]
+            .map(|base| format!("\"baseRefName\":\"{base}\""));
+        assert!(text.contains(&was));
+        std::fs::write(&path, text.replace(&was, &is)).unwrap();
+    }
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    move_pointer(&lapce, 700.0, 600.0);
+    lapce.wait_for("what git's logs say", |o| {
+        rows(o).iter().any(|row| row == KEYS)
+    });
+    std::fs::remove_file(folder.join("waits")).unwrap();
+    let on_main = "1 commit not pushed, review-keys, 2 added, 0 removed";
+    lapce.wait_for("what GitHub says", |o| {
+        rows(o).iter().any(|row| row.contains(on_main))
     });
 }
 

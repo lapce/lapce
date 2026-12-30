@@ -168,18 +168,7 @@ impl KeyPressFocus for TerminalData {
                 EditCommand::ToggleBlockwiseVisualMode => {
                     self.toggle_visual(VisualMode::Blockwise);
                 }
-                EditCommand::InsertMode => {
-                    self.mode.set(Mode::Terminal);
-                    let raw = self.raw.get_untracked();
-                    let mut raw = raw.write();
-                    let term = &mut raw.term;
-                    if term.mode().contains(TermMode::VI) {
-                        term.toggle_vi_mode();
-                    }
-                    let scroll = alacritty_terminal::grid::Scroll::Bottom;
-                    term.scroll_display(scroll);
-                    term.selection = None;
-                }
+                EditCommand::InsertMode => self.go_to_input(),
                 EditCommand::ClipboardCopy => {
                     let mut clipboard = SystemClipboard::new();
                     if matches!(self.mode.get_untracked(), Mode::Visual(_)) {
@@ -343,6 +332,26 @@ impl KeyPressFocus for TerminalData {
 }
 
 impl TerminalData {
+    /// The keys are its program's, and its last line is in sight.
+    pub fn go_to_input(&self) {
+        self.mode.set(Mode::Terminal);
+        let raw = self.raw.get_untracked();
+        let mut raw = raw.write();
+        let term = &mut raw.term;
+        if term.mode().contains(TermMode::VI) {
+            term.toggle_vi_mode();
+        }
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+    }
+
+    /// Whether its program has asked for pastes as one piece.
+    pub fn takes_pastes(&self) -> bool {
+        let raw = self.raw.get_untracked();
+        let raw = raw.read();
+        raw.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn new(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
