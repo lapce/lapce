@@ -2,13 +2,14 @@
 
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::{Rc, Weak},
     time::Duration,
 };
 
 use floem::{
     Timer,
-    reactive::{ReadSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     views::editor::id::EditorId,
     window::WindowId,
 };
@@ -23,7 +24,7 @@ use lapce_rpc::{
 use super::{
     ReviewData,
     comment_actions::Chosen,
-    send_to::{Goes, NotSent, Terminal, WentTo, goes},
+    send_to::{Goes, NotSent, Terminal, WentTo, goes, in_order},
 };
 use crate::{
     app::AppCommand,
@@ -35,10 +36,15 @@ use crate::{
     terminal::data::TerminalData,
     window::WindowData,
     window_tab::{CommonData, Focus, WindowTabData},
+    workspace::LapceWorkspaceType,
 };
 
-/// How long the proxies have to say which programs are in front.
+/// How long the proxies have to say which programs are in front, till one that has not is taken as
+/// not known.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// How long all of them are waited for where one could already be chosen.
+const SOON: Duration = Duration::from_millis(200);
 
 /// How long one has to write a paste.
 const WRITE: Duration = Duration::from_secs(5);
@@ -49,7 +55,7 @@ type Windows = im::HashMap<WindowId, WindowData>;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct WorkKey {
     machine: String,
-    repository: std::path::PathBuf,
+    repository: PathBuf,
     name: WorkName,
 }
 
@@ -89,7 +95,12 @@ struct WayBack {
 /// Comments that wait for a person to say where they go.
 #[derive(Clone)]
 pub struct ToSend {
-    pub terminals: Vec<Terminal>,
+    /// In the order of their window tabs. The proxies of some may still answer.
+    all: Vec<Terminal>,
+    last: Option<WentTo>,
+    /// The folder of the work.
+    root: Option<PathBuf>,
+    asks: bool,
     chosen: Rc<Chosen>,
     place: Place,
 }
@@ -98,6 +109,11 @@ impl ToSend {
     pub fn count(&self) -> usize {
         self.chosen.ids.len()
     }
+
+    pub fn terminals(&self) -> Vec<Terminal> {
+        let (last, root) = (self.last.as_ref(), self.root.as_deref());
+        in_order(self.all.clone(), last, root)
+    }
 }
 
 struct Open {
@@ -105,6 +121,21 @@ struct Open {
     index: usize,
     tab: Rc<WindowTabData>,
     data: TerminalData,
+}
+
+impl Open {
+    /// As it is seen from `place`, with its program not known yet.
+    fn terminal(&self, place: &Place, own: &LapceWorkspaceType) -> Terminal {
+        let machine = &self.tab.workspace.kind;
+        Terminal {
+            term_id: self.data.term_id,
+            title: self.data.title.get_untracked(),
+            in_front: InFront::NotKnown,
+            takes_pastes: self.data.takes_pastes(),
+            is_in_this_tab: self.tab.window_tab_id == place.tab,
+            other_machine: (machine != own).then(|| machine.to_string()),
+        }
+    }
 }
 
 /// There is one for all windows.
@@ -215,6 +246,12 @@ impl Sending {
         all
     }
 
+    /// The one of `term_id`, if it was not closed.
+    fn terminal(&self, tab: WindowTabId, term_id: TermId) -> Option<Open> {
+        let mut all = self.terminals(tab).into_iter();
+        all.find(|of| of.data.term_id == term_id)
+    }
+
     fn tab_of(&self, common: &Rc<CommonData>) -> Option<Rc<WindowTabData>> {
         let windows = self.windows.get_untracked();
         windows.values().find_map(|window| {
@@ -306,42 +343,40 @@ impl Sending {
     }
 }
 
-/// Runs once, with an answer or after its time.
-struct Once<T>(Rc<RefCell<Option<OnceThen<T>>>>);
-
-struct OnceThen<T> {
-    then: Box<dyn FnOnce(T)>,
-    end: Option<Timer>,
+/// Runs once, with an answer or after its time, or never if the scope that it is of goes before.
+struct Once<T: 'static> {
+    scope: Scope,
+    then: RwSignal<Option<Then<T>>>,
 }
+
+type Then<T> = Box<dyn FnOnce(T)>;
 
 impl<T> Clone for Once<T> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        *self
     }
 }
 
+impl<T> Copy for Once<T> {}
+
 impl<T: 'static> Once<T> {
     fn new(
+        of: Scope,
         limit: Duration,
         late: impl FnOnce() -> T + 'static,
         then: impl FnOnce(T) + 'static,
     ) -> Self {
-        let then = Box::new(then);
-        let once = Self(Rc::new(RefCell::new(Some(OnceThen { then, end: None }))));
-        let of = once.clone();
-        let end = Timer::after(limit, move || of.run(late()));
-        if let Some(once) = once.0.borrow_mut().as_mut() {
-            once.end = Some(end);
-        }
+        let scope = of.create_child();
+        let then: Then<T> = Box::new(then);
+        let then = scope.create_rw_signal(Some(then));
+        let once = Self { scope, then };
+        Timer::after(limit, move || once.run(late()));
         once
     }
 
-    fn run(&self, with: T) {
-        let once = self.0.borrow_mut().take();
-        if let Some(OnceThen { then, end }) = once {
-            if let Some(end) = end {
-                end.cancel();
-            }
+    fn run(self, with: T) {
+        if let Some(then) = self.then.try_update(Option::take).flatten() {
+            self.scope.dispose();
             then(with);
         }
     }
@@ -409,82 +444,147 @@ impl ReviewData {
         });
     }
 
-    /// Sees which programs are in front, and goes on by that.
+    /// Sees which programs are in front, and goes on by that. Where the comments went last only the
+    /// program there says whether they go there again, so that no other proxy is waited for.
     fn look(&self, chosen: Rc<Chosen>, place: Place, asks: bool, way: Rc<()>) {
-        let sending = self.sending();
-        let open = sending.terminals(place.tab);
-        let own = &self.main_split.common.workspace.kind;
-        let seen: Vec<_> = open
-            .iter()
-            .map(|of| {
-                let machine = &of.tab.workspace.kind;
-                Terminal {
-                    term_id: of.data.term_id,
-                    title: of.data.title.get_untracked(),
-                    in_front: InFront::NotKnown,
-                    takes_pastes: of.data.takes_pastes(),
-                    is_in_this_tab: of.tab.window_tab_id == place.tab,
-                    other_machine: (machine != own).then(|| machine.to_string()),
-                }
-            })
-            .collect();
-        let left = Rc::new(Cell::new(seen.len()));
-        let seen = Rc::new(RefCell::new(seen));
+        let last = self.work_key_untracked().and_then(|key| {
+            self.sending().went.by_key(key).to().try_get_untracked()
+        });
+        let there = last.as_ref().filter(|_| !asks);
+        let there =
+            there.and_then(|last| self.sending().terminal(place.tab, last.term_id));
+        let Some(there) = there else {
+            return self.look_at_all(last, chosen, place, asks, way);
+        };
         let review = self.clone();
-        let all = seen.clone();
-        let once = Once::new(
-            LOOK,
-            || (),
-            move |()| {
-                let all = all.borrow().clone();
-                review.send_or_ask(all, chosen, place, asks, way);
-            },
-        );
-        if open.is_empty() {
-            return once.run(());
-        }
-        for (at, of) in open.iter().enumerate() {
-            let (seen, left, once) = (seen.clone(), left.clone(), once.clone());
-            let scope = self.main_split.common.scope;
-            let send = scope.create_sender(
-                move |answer: Result<ProxyResponse, RpcError>| {
-                    if let Ok(ProxyResponse::TerminalInFront { in_front }) = answer {
-                        seen.borrow_mut()[at].in_front = in_front;
-                    }
-                    left.set(left.get() - 1);
-                    if left.get() == 0 {
-                        once.run(());
-                    }
-                },
-            );
-            let proxy = &of.tab.common.proxy;
-            proxy.terminal_in_front(of.data.term_id, send);
-        }
+        let term_id = there.data.term_id;
+        let then = move |in_front| {
+            let own = &review.main_split.common.workspace.kind;
+            let there = review.sending().terminal(place.tab, term_id);
+            let now = there.map(|of| Terminal {
+                in_front,
+                ..of.terminal(&place, own)
+            });
+            let now = now.into_iter().collect();
+            match goes(now, last.as_ref(), false) {
+                Goes::To(to) => review.paste(to, chosen, place, way),
+                _ => review.look_at_all(last, chosen, place, asks, way),
+            }
+        };
+        let scope = self.main_split.common.scope;
+        let once = Once::new(scope, LOOK, || InFront::NotKnown, then);
+        self.ask_who_is_in_front(&there, move |in_front| once.run(in_front));
     }
 
-    fn send_or_ask(
+    /// `then` does not run if the proxy has no answer, or the window tab is closed before.
+    fn ask_who_is_in_front(&self, of: &Open, then: impl FnOnce(InFront) + 'static) {
+        let scope = self.main_split.common.scope;
+        let send =
+            scope.create_sender(move |answer: Result<ProxyResponse, RpcError>| {
+                then(match answer {
+                    Ok(ProxyResponse::TerminalInFront { in_front }) => in_front,
+                    _ => InFront::NotKnown,
+                });
+            });
+        let proxy = &of.tab.common.proxy;
+        proxy.terminal_in_front(of.data.term_id, send);
+    }
+
+    fn look_at_all(
         &self,
-        all: Vec<Terminal>,
+        last: Option<WentTo>,
         chosen: Rc<Chosen>,
         place: Place,
         asks: bool,
         way: Rc<()>,
     ) {
-        let last = self.work_key_untracked().and_then(|key| {
-            self.sending().went.by_key(key).to().try_get_untracked()
-        });
+        let open = self.sending().terminals(place.tab);
+        if open.is_empty() {
+            return self.tell_of_sending(Why::NoTerminal);
+        }
+        let own = &self.main_split.common.workspace.kind;
         let root = self
             .commented
             .work
             .with_untracked(|work| Some(work.as_ref()?.as_ref()?.root.clone()));
-        match goes(all, last.as_ref(), root.as_deref(), asks) {
+        self.to_send.set(Some(ToSend {
+            all: open.iter().map(|of| of.terminal(&place, own)).collect(),
+            last,
+            root,
+            asks,
+            chosen: chosen.clone(),
+            place,
+        }));
+        let review = self.clone();
+        let scope = self.main_split.common.scope;
+        let once = Once::new(scope, LOOK, || (), move |()| review.send_or_ask(way));
+        let is_soon = Rc::new(Cell::new(false));
+        let left = Rc::new(Cell::new(open.len()));
+        let has_one = {
+            let to_send = self.to_send;
+            move || {
+                let has_one = to_send.try_with_untracked(|to_send| {
+                    let mut all = to_send?.as_ref()?.all.iter();
+                    Some(all.any(|of| of.taker().is_ok()))
+                });
+                has_one == Some(true)
+            }
+        };
+        Timer::after(SOON, {
+            let is_soon = is_soon.clone();
+            move || {
+                is_soon.set(true);
+                if has_one() {
+                    once.run(());
+                }
+            }
+        });
+        for of in &open {
+            let term_id = of.data.term_id;
+            let (is_soon, left) = (is_soon.clone(), left.clone());
+            let (to_send, chosen) = (self.to_send, chosen.clone());
+            self.ask_who_is_in_front(of, move |in_front| {
+                // Also after the palette is open: its row is filled then.
+                let is_of_it = to_send.with_untracked(|to_send| {
+                    to_send
+                        .as_ref()
+                        .is_some_and(|now| Rc::ptr_eq(&now.chosen, &chosen))
+                });
+                if is_of_it {
+                    to_send.update(|to_send| {
+                        let all = to_send.iter_mut().flat_map(|now| &mut now.all);
+                        for of in all.filter(|of| of.term_id == term_id) {
+                            of.in_front = in_front.clone();
+                        }
+                    });
+                }
+                left.set(left.get() - 1);
+                if left.get() == 0 || is_soon.get() && has_one() {
+                    once.run(());
+                }
+            });
+        }
+    }
+
+    fn send_or_ask(&self, way: Rc<()>) {
+        let Some(to_send) = self.to_send.get_untracked() else {
+            return;
+        };
+        let ToSend {
+            all,
+            last,
+            asks,
+            chosen,
+            place,
+            ..
+        } = to_send;
+        let goes = goes(all, last.as_ref(), asks);
+        if goes != Goes::Asks {
+            self.to_send.set(None);
+        }
+        match goes {
             Goes::To(to) => self.paste(to, chosen, place, way),
-            Goes::Asks(terminals) => {
-                self.to_send.set(Some(ToSend {
-                    terminals,
-                    chosen,
-                    place,
-                }));
+            Goes::Asks => {
                 let command = self.main_split.common.internal_command;
                 command.send(InternalCommand::ChooseTerminal);
             }
@@ -493,9 +593,9 @@ impl ReviewData {
         }
     }
 
-    /// What waits for a choice, untracked.
+    /// What waits for a choice, tracked.
     pub fn to_send(&self) -> Option<ToSend> {
-        self.to_send.get_untracked()
+        self.to_send.get()
     }
 
     /// Sends what waits to `terminal`, that a person chose.
@@ -522,9 +622,7 @@ impl ReviewData {
     }
 
     fn paste(&self, to: WentTo, chosen: Rc<Chosen>, place: Place, way: Rc<()>) {
-        let open = self.sending().terminals(place.tab);
-        let Some(there) = open.into_iter().find(|of| of.data.term_id == to.term_id)
-        else {
+        let Some(there) = self.sending().terminal(place.tab, to.term_id) else {
             return self.copy_instead(&chosen, NotSent::NotKnown);
         };
         // It can have changed while a person chose.
@@ -536,38 +634,33 @@ impl ReviewData {
         let proxy = there.tab.common.proxy.clone();
         let text = chosen.to_send.clone();
         let review = self.clone();
-        let once = Once::new(
-            WRITE,
-            || None,
-            move |answer: Option<PasteAnswer>| match answer {
-                Some(PasteAnswer::Written) => {
-                    review.are_given(&chosen);
-                    review.has_sent(to, there, place);
+        let own = self.main_split.common.workspace.kind.clone();
+        let then = move |answer| match answer {
+            Some(PasteAnswer::Written) => {
+                review.are_given(&chosen);
+                review.has_sent(to, place);
+            }
+            Some(PasteAnswer::NotWritten(in_front)) => {
+                let there = review.sending().terminal(place.tab, to.term_id);
+                let now = there.map(|of| Terminal {
+                    in_front,
+                    ..of.terminal(&place, &own)
+                });
+                match now.map(|now| now.taker().map(|_| ())) {
+                    Some(Err(why)) => review.copy_instead(&chosen, why),
+                    // Another one that could have them, or its terminal was closed.
+                    _ => review.look(chosen, place, true, way),
                 }
-                Some(PasteAnswer::NotWritten(in_front)) => {
-                    let now = Terminal {
-                        term_id: to.term_id,
-                        title: String::new(),
-                        in_front,
-                        takes_pastes: there.data.takes_pastes(),
-                        is_in_this_tab: false,
-                        other_machine: None,
-                    };
-                    match now.taker().map(|_| ()) {
-                        // Another one that could have them.
-                        Ok(()) => review.look(chosen, place, true, way),
-                        Err(why) => review.copy_instead(&chosen, why),
-                    }
+            }
+            // It can still get them.
+            None => {
+                if review.copy(&chosen) {
+                    review.tell_of_sending(Why::NoAnswer);
                 }
-                // It can still get them.
-                None => {
-                    if review.copy(&chosen) {
-                        review.tell_of_sending(Why::NoAnswer);
-                    }
-                }
-            },
-        );
+            }
+        };
         let scope = self.main_split.common.scope;
+        let once = Once::new(scope, WRITE, || None, then);
         let send =
             scope.create_sender(move |answer: Result<ProxyResponse, RpcError>| {
                 once.run(match answer {
@@ -578,10 +671,13 @@ impl ReviewData {
         proxy.terminal_paste(term_id, program, text, send);
     }
 
-    /// Remembers it, and goes there.
-    fn has_sent(&self, to: WentTo, there: Open, place: Place) {
+    /// Remembers it, and goes there if it was not closed since.
+    fn has_sent(&self, to: WentTo, place: Place) {
         let sending = self.sending();
         let term_id = to.term_id;
+        let Some(there) = sending.terminal(place.tab, term_id) else {
+            return;
+        };
         if let Some(work) = self.work_key_untracked() {
             let mut all = sending.went.with_untracked(Vec::clone);
             all.retain(|of| of.work != work);
@@ -589,17 +685,9 @@ impl ReviewData {
             sending.went.patch(all);
         }
         there.data.go_to_input();
-        // It can have another number by now.
-        let tabs = sending.tabs(place.tab).into_iter();
-        let mut tabs =
-            tabs.filter(|(_, _, of)| of.window_tab_id == there.tab.window_tab_id);
-        let (window, index) = match tabs.next() {
-            Some((window, index, _)) => (window, index),
-            None => (there.window, there.index),
-        };
         there.tab.show_panel(PanelKind::Terminal);
         there.tab.terminal.focus_terminal(term_id);
-        sending.bring_forward(window, index);
+        sending.bring_forward(there.window, there.index);
         *sending.way_back.borrow_mut() = Some(WayBack {
             from: (there.tab.window_tab_id, term_id),
             to: place,

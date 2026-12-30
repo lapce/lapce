@@ -30,7 +30,7 @@ use crate::{
     driver::{Lapce, has_node, nodes},
     edit_menu::{clipboard, set_clipboard},
     review_files::{files, go_to, wait_for_kind},
-    tests::{move_pointer, pass_time},
+    tests::{git_in, move_pointer, pass_time},
 };
 
 /// The argument that has this program be an agent.
@@ -698,13 +698,14 @@ pub fn a_second_send_while_one_is_on_its_way_does_nothing() {
 struct Held(PathBuf);
 
 impl Held {
-    fn new(lapce: &Lapce) -> Held {
+    /// The proxy of the window tab `tab`.
+    fn new(lapce: &Lapce, tab: usize) -> Held {
         let path = lapce.fixture.profile().join("held");
         let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         // SAFETY: `name` ends with a 0 and lives until after the call.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let of = path.clone();
-        in_tab(lapce, 0, move |tab| {
+        in_tab(lapce, tab, move |tab| {
             let proxy = &tab.common.proxy;
             proxy.new_buffer(BufferId::next(), of, |_| {});
         });
@@ -734,7 +735,7 @@ pub fn a_terminal_that_does_not_answer_in_time_is_not_waited_for() {
     let out = start_agent(&mut lapce, 0, id, "got");
     set_clipboard(&lapce, "as it was");
 
-    let held = Held::new(&lapce);
+    let held = Held::new(&lapce, 0);
     lapce.press_key("p", &["shift"]);
     pass_held(&mut lapce, 900);
     assert_eq!(note(&lapce, 0), None);
@@ -750,7 +751,7 @@ pub fn a_terminal_that_does_not_answer_in_time_is_not_waited_for() {
     set_clipboard(&lapce, "as it was");
     shift_p(&mut lapce);
     choices(&mut lapce);
-    let held = Held::new(&lapce);
+    let held = Held::new(&lapce, 0);
     lapce.press_key("Enter", &[]);
     pass_held(&mut lapce, 4900);
     assert_eq!(note(&lapce, 0), None);
@@ -763,4 +764,228 @@ pub fn a_terminal_that_does_not_answer_in_time_is_not_waited_for() {
     lapce.settle();
     assert_eq!(focus(&lapce, 0), Focus::Workbench);
     assert_eq!(note(&lapce, 0), Some(Why::NoAnswer));
+}
+
+fn windows_and_tabs(lapce: &Lapce) -> Vec<usize> {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let tabs = windows.values().map(|of| of.window_tabs);
+        tabs.map(|tabs| tabs.with_untracked(|tabs| tabs.len()))
+            .collect()
+    })
+}
+
+fn close_first_tab(lapce: &Lapce) {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let index = Some(0);
+        window.run_window_command(WindowCommand::CloseWorkspaceTab { index });
+    });
+}
+
+fn close_first_window(lapce: &Lapce) {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let id = *windows.keys().min_by_key(|id| id.into_raw()).unwrap();
+        app.run_app_command(AppCommand::CloseWindow(id));
+    });
+}
+
+/// Closes what sent the comments in the look or the paste, with the agent in the window tab 1 and
+/// `left` there after it.
+#[track_caller]
+fn close_on_the_way(
+    mut lapce: Lapce,
+    close: fn(&Lapce),
+    is_in_the_paste: bool,
+    left: &[usize],
+) {
+    let id = terminals(&lapce, 1)[0];
+    let out = start_agent(&mut lapce, 1, id, "got");
+    set_clipboard(&lapce, "as it was");
+    let held = if is_in_the_paste {
+        shift_p(&mut lapce);
+        choices(&mut lapce);
+        let held = Held::new(&lapce, 1);
+        lapce.press_key("Enter", &[]);
+        held
+    } else {
+        let held = Held::new(&lapce, 1);
+        lapce.press_key("p", &["shift"]);
+        held
+    };
+    pass_held(&mut lapce, 100);
+    close(&lapce);
+    pass_held(&mut lapce, 100);
+    assert_eq!(windows_and_tabs(&lapce), left);
+    let left_window = lapce.windows()[0];
+    lapce.switch_to_window(left_window);
+    pass_held(&mut lapce, 6000);
+    held.let_go();
+    lapce.settle();
+    assert_eq!(windows_and_tabs(&lapce), left);
+    assert_eq!(clipboard(&lapce), "as it was");
+    if is_in_the_paste {
+        one_paste(&mut lapce, &out, "");
+    } else {
+        assert_eq!(got(&out), "");
+    }
+}
+
+fn with_two_tabs() -> Lapce {
+    let mut lapce = with_a_comment();
+    new_tab(&mut lapce);
+    lapce
+}
+
+fn with_two_windows() -> Lapce {
+    let mut lapce = with_a_comment();
+    let first = lapce.windows()[0];
+    let folder = Some(lapce.fixture.workspace().to_path_buf());
+    lapce.with_app(|app| app.run_app_command(AppCommand::NewWindow { folder }));
+    lapce.wait_until_app("the window", |lapce| windows_and_tabs(lapce).len() == 2);
+    lapce.settle();
+    lapce.switch_to_window(first);
+    lapce.focus_editor();
+    lapce
+}
+
+pub fn a_window_tab_closes_while_it_looks_for_a_terminal() {
+    close_on_the_way(with_two_tabs(), close_first_tab, false, &[1]);
+}
+
+pub fn a_window_tab_closes_while_its_comments_are_pasted() {
+    close_on_the_way(with_two_tabs(), close_first_tab, true, &[1]);
+}
+
+pub fn a_window_closes_while_it_looks_for_a_terminal() {
+    close_on_the_way(with_two_windows(), close_first_window, false, &[1]);
+}
+
+pub fn a_window_closes_while_its_comments_are_pasted() {
+    close_on_the_way(with_two_windows(), close_first_window, true, &[1]);
+}
+
+/// It ends so too where the program in it is the agent alone and that ends.
+pub fn a_split_closes_while_it_gets_the_comments() {
+    let mut lapce = with_a_comment();
+    let first = terminals(&lapce, 0)[0];
+    split(&mut lapce, 0, first);
+    let id = terminals(&lapce, 0)[1];
+    start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    let held = Held::new(&lapce, 0);
+    lapce.press_key("Enter", &[]);
+    pass_held(&mut lapce, 100);
+    in_tab(&lapce, 0, move |tab| tab.terminal.close_terminal(&id));
+    pass_held(&mut lapce, 100);
+    held.let_go();
+    lapce.wait_until_app("what is left is a shell", |lapce| {
+        note(lapce, 0) == Some(Why::NotSent(NotSent::RunsLines("sh".to_string())))
+    });
+    assert_eq!(terminals(&lapce, 0), [first]);
+    assert!(clipboard(&lapce).contains("Why?"));
+}
+
+pub fn the_comments_of_another_branch_are_asked_for() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.settle();
+    back(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "-b", "elsewhere"]);
+    lapce.wait_until_app("the other work", |lapce| {
+        let work = in_tab(lapce, 0, |tab| format!("{:?}", tab.review.work()));
+        work.contains("elsewhere")
+    });
+    lapce.settle();
+    write(&mut lapce, Side::Right, 22, "And this?");
+    wait_for_numbers(&mut lapce);
+    let before = got(&out);
+    shift_p(&mut lapce);
+    assert_eq!(choices(&mut lapce).len(), 1);
+    assert_eq!(got(&out), before);
+}
+
+/// The agent has them, and there is no terminal to go to.
+pub fn the_tab_of_the_terminal_closes_while_it_gets_the_comments() {
+    let mut lapce = with_two_tabs();
+    let id = terminals(&lapce, 1)[0];
+    let out = start_agent(&mut lapce, 1, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    let held = Held::new(&lapce, 1);
+    lapce.press_key("Enter", &[]);
+    pass_held(&mut lapce, 100);
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let index = Some(1);
+        window.run_window_command(WindowCommand::CloseWorkspaceTab { index });
+    });
+    pass_held(&mut lapce, 100);
+    held.let_go();
+    pass_held(&mut lapce, 6000);
+    lapce.settle();
+    assert_eq!(windows_and_tabs(&lapce), [1]);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert!(got(&out).matches("\x1b[200~").count() <= 1);
+}
+
+/// Only the program in the terminal that had them last is asked for.
+pub fn a_proxy_that_does_not_answer_holds_up_no_other_terminal() {
+    let mut lapce = with_two_tabs();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    let other = terminals(&lapce, 1)[0];
+    start_agent(&mut lapce, 1, other, "other");
+
+    // The first time it asks, with those that are known soon, and fills the row of the other.
+    let held = Held::new(&lapce, 1);
+    lapce.press_key("p", &["shift"]);
+    pass_held(&mut lapce, 100);
+    assert_ne!(focus(&lapce, 0), Focus::Palette);
+    pass_held(&mut lapce, 150);
+    assert_eq!(focus(&lapce, 0), Focus::Palette);
+    let signs = |lapce: &Lapce| {
+        let all = in_tab(lapce, 0, |tab| {
+            let index = tab.palette.index.get_untracked();
+            let all = tab.palette.filtered_items.get_untracked();
+            let all = all.iter().enumerate();
+            all.map(|(at, of)| (of.terminal().unwrap(), of.is_out(), at == index))
+                .collect::<Vec<_>>()
+        });
+        all
+    };
+    assert_eq!(signs(&lapce), [(id, false, true), (other, true, false)]);
+    held.let_go();
+    lapce.wait_until_app("the other row", move |lapce| {
+        signs(lapce) == [(id, false, true), (other, false, false)]
+    });
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    back(&mut lapce);
+
+    let before = got(&out);
+    let held = Held::new(&lapce, 1);
+    lapce.press_key("p", &["shift"]);
+    let (file, len) = (out.clone(), before.len());
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while got(&file).len() == len {
+        assert!(std::time::Instant::now() < end, "it waits for the other");
+        // The clock stands still.
+        let _ = lapce.settle_within(Duration::from_millis(100));
+    }
+    held.let_go();
+    one_paste(&mut lapce, &out, &before);
 }

@@ -4,7 +4,7 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use floem::{
     AnyView, IntoView, ParentView, View,
-    accesskit::Role,
+    accesskit::{Live, Role},
     event::{EventPropagation, listener},
     menu::Menu,
     peniko::Color,
@@ -331,6 +331,7 @@ impl ListOf {
                     .color(config.get().color(LapceColor::PANEL_FOREGROUND))
                     .apply_if(note.with(Option::is_none), |s| s.hide())
             })
+            .semantics(|node| node.set_live(Live::Polite))
     }
 
     fn more(&self) -> impl View + use<> {

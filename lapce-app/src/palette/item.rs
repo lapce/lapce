@@ -4,6 +4,7 @@ use lapce_core::line_ending::LineEnding;
 use lapce_rpc::{
     dap_types::RunDebugConfig,
     source_control::{ReferenceKind, ReviewBase},
+    terminal::TermId,
 };
 use lsp_types::SymbolKind;
 
@@ -26,6 +27,14 @@ pub struct PaletteItem {
 }
 
 impl PaletteItem {
+    /// The terminal that it is.
+    pub fn terminal(&self) -> Option<TermId> {
+        match &self.content {
+            PaletteItemContent::SendTo { terminal } => Some(terminal.term_id),
+            _ => None,
+        }
+    }
+
     /// Whether it is a terminal that cannot be sent to.
     pub fn is_out(&self) -> bool {
         matches!(&self.content, PaletteItemContent::SendTo { terminal }

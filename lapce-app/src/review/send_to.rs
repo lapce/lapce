@@ -49,8 +49,8 @@ impl NotSent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Goes {
     To(WentTo),
-    /// A person says to which of them.
-    Asks(Vec<Terminal>),
+    /// A person says where.
+    Asks,
     /// None can get them, by what the first one is.
     Nowhere(NotSent),
     NoTerminal,
@@ -111,14 +111,8 @@ impl Terminal {
     }
 }
 
-/// `all` in the order of their window tabs. `root` is the folder of the work, and `asks` whether a
-/// person wants to say where.
-pub fn goes(
-    mut all: Vec<Terminal>,
-    last: Option<&WentTo>,
-    root: Option<&Path>,
-    asks: bool,
-) -> Goes {
+/// `all` in the order of their window tabs. `asks` is whether a person wants to say where.
+pub fn goes(all: Vec<Terminal>, last: Option<&WentTo>, asks: bool) -> Goes {
     let Some(first) = all.iter().find(|of| of.is_in_this_tab).or(all.first()) else {
         return Goes::NoTerminal;
     };
@@ -141,6 +135,15 @@ pub fn goes(
     if all.iter().all(|of| of.taker().is_err()) {
         return Goes::Nowhere(why.unwrap_or(NotSent::NotKnown));
     }
+    Goes::Asks
+}
+
+/// Those that can be chosen first, from the likeliest on. `root` is the folder of the work.
+pub fn in_order(
+    mut all: Vec<Terminal>,
+    last: Option<&WentTo>,
+    root: Option<&Path>,
+) -> Vec<Terminal> {
     all.sort_by_key(|of| {
         let place = [
             last.is_some_and(|last| last.term_id == of.term_id),
@@ -150,7 +153,7 @@ pub fn goes(
         let place = place.iter().position(|is_it| *is_it).unwrap_or(place.len());
         (of.taker().is_err(), place)
     });
-    Goes::Asks(all)
+    all
 }
 
 #[cfg(test)]
@@ -196,26 +199,20 @@ mod tests {
         }
     }
 
-    fn titles(goes: Goes) -> Vec<String> {
-        match goes {
-            Goes::Asks(all) => all.into_iter().map(|of| of.title).collect(),
-            goes => panic!("{goes:?}"),
-        }
-    }
-
-    fn root() -> Option<&'static Path> {
-        Some(Path::new("/work"))
+    fn titles(all: Vec<Terminal>, last: Option<&WentTo>) -> Vec<String> {
+        let all = in_order(all, last, Some(Path::new("/work")));
+        all.into_iter().map(|of| of.title).collect()
     }
 
     #[test]
     fn it_asks_once_and_then_goes_to_the_same_one() {
         let one = agent("one", "/work");
         let all = vec![one.clone()];
-        assert_eq!(titles(goes(all.clone(), None, root(), false)), ["one"]);
+        assert_eq!(goes(all.clone(), None, false), Goes::Asks);
         let last = went_to(&one);
-        let to = goes(all.clone(), Some(&last), root(), false);
+        let to = goes(all.clone(), Some(&last), false);
         assert_eq!(to, Goes::To(last.clone()));
-        assert_eq!(titles(goes(all, Some(&last), root(), true)), ["one"]);
+        assert_eq!(goes(all, Some(&last), true), Goes::Asks);
     }
 
     #[test]
@@ -228,21 +225,21 @@ mod tests {
                 panic!()
             };
             change(program);
-            titles(goes(vec![now], Some(&last), root(), false))
+            goes(vec![now], Some(&last), false)
         };
-        assert_eq!(after(|it| it.process = 8), ["one"]);
-        assert_eq!(after(|it| it.started = 101), ["one"]);
-        assert_eq!(after(|it| it.folder = Some("/work/in".into())), ["one"]);
-        assert_eq!(after(|it| it.folder = None), ["one"]);
+        assert_eq!(after(|it| it.process = 8), Goes::Asks);
+        assert_eq!(after(|it| it.started = 101), Goes::Asks);
+        assert_eq!(after(|it| it.folder = Some("/work/in".into())), Goes::Asks);
+        assert_eq!(after(|it| it.folder = None), Goes::Asks);
         // Its terminal was closed.
         let two = vec![agent("two", "/work")];
-        assert_eq!(titles(goes(two, Some(&last), root(), false)), ["two"]);
+        assert_eq!(goes(two, Some(&last), false), Goes::Asks);
         // The branch says nothing of who gets it.
         let mut now = one.clone();
         if let InFront::Program(program) = &mut now.in_front {
             program.branch = Some("other".into());
         }
-        let to = goes(vec![now], Some(&last), root(), false);
+        let to = goes(vec![now], Some(&last), false);
         assert!(matches!(to, Goes::To(_)), "{to:?}");
     }
 
@@ -252,7 +249,7 @@ mod tests {
         let last = went_to(&one);
         let mut now = shell("one");
         now.term_id = one.term_id;
-        let to = goes(vec![now], Some(&last), root(), false);
+        let to = goes(vec![now], Some(&last), false);
         assert_eq!(to, Goes::Nowhere(NotSent::RunsLines("zsh".into())));
     }
 
@@ -281,7 +278,7 @@ mod tests {
             last,
         ];
         assert_eq!(
-            titles(goes(all, Some(&went), root(), true)),
+            titles(all, Some(&went)),
             [
                 "last",
                 "in the work",
@@ -296,7 +293,7 @@ mod tests {
 
     #[test]
     fn it_says_why_none_can_get_them() {
-        assert_eq!(goes(Vec::new(), None, root(), true), Goes::NoTerminal);
+        assert_eq!(goes(Vec::new(), None, true), Goes::NoTerminal);
         let of = |name, kind| program(name, kind, "/work");
         let mut old = agent("old", "/work");
         old.takes_pastes = false;
@@ -317,7 +314,7 @@ mod tests {
             if let InFront::Program(program) = &mut other.in_front {
                 program.name = "bash".into();
             }
-            match goes(vec![other, here], None, root(), false) {
+            match goes(vec![other, here], None, false) {
                 Goes::Nowhere(not_sent) => assert_eq!(not_sent.words(), why),
                 goes => panic!("{goes:?}"),
             }

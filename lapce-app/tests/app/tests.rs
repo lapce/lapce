@@ -1425,6 +1425,22 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_terminal_that_does_not_answer_in_time_is_not_waited_for", crate::send_comments::a_terminal_that_does_not_answer_in_time_is_not_waited_for),
     #[cfg(unix)]
+    Test::headless_only("a_window_tab_closes_while_it_looks_for_a_terminal", crate::send_comments::a_window_tab_closes_while_it_looks_for_a_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_window_tab_closes_while_its_comments_are_pasted", crate::send_comments::a_window_tab_closes_while_its_comments_are_pasted),
+    #[cfg(unix)]
+    Test::headless_only("a_window_closes_while_it_looks_for_a_terminal", crate::send_comments::a_window_closes_while_it_looks_for_a_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_window_closes_while_its_comments_are_pasted", crate::send_comments::a_window_closes_while_its_comments_are_pasted),
+    #[cfg(unix)]
+    Test::headless_only("the_tab_of_the_terminal_closes_while_it_gets_the_comments", crate::send_comments::the_tab_of_the_terminal_closes_while_it_gets_the_comments),
+    #[cfg(unix)]
+    Test::headless_only("a_proxy_that_does_not_answer_holds_up_no_other_terminal", crate::send_comments::a_proxy_that_does_not_answer_holds_up_no_other_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_split_closes_while_it_gets_the_comments", crate::send_comments::a_split_closes_while_it_gets_the_comments),
+    #[cfg(unix)]
+    Test::headless_only("the_comments_of_another_branch_are_asked_for", crate::send_comments::the_comments_of_another_branch_are_asked_for),
+    #[cfg(unix)]
     Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
     #[cfg(unix)]
     Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),

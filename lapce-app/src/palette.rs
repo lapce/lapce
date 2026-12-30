@@ -15,7 +15,9 @@ use std::{
 
 use anyhow::Result;
 use floem::{
-    reactive::{ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+    },
     settle::{PendingGuard, PendingWork},
     ui_events::keyboard::Modifiers,
 };
@@ -191,28 +193,46 @@ impl PaletteFilter {
             lists,
         } = self;
         let (filtered_items, set_filtered_items) =
-            cx.create_signal(im::Vector::new());
+            cx.create_signal(im::Vector::<PaletteItem>::new());
+        let last_run = Rc::new(Cell::new(None));
         let latest: Rc<Cell<Option<Scope>>> = Rc::new(Cell::new(None));
         let pending = PendingWork::current();
         let send = move |run: u64,
                          filter_input: String,
                          items: im::Vector<PaletteItem>,
-                         preselect_index: Option<usize>| {
+                         preselect_index: Option<usize>,
+                         // Its row can be another as more of the terminals are known.
+                         keeps_terminal: bool| {
             if let Some(superseded) = latest.take() {
                 superseded.dispose();
             }
             let scope = cx.create_child();
             latest.set(Some(scope));
             let applied_input = filter_input.clone();
-            let reply = scope.create_sender(move |new_items| {
-                if run_id.get_untracked() == run
-                    && input.get_untracked().input == applied_input
-                {
-                    lists.update(|lists| *lists += 1);
-                    set_filtered_items.set(new_items);
-                    index.set(preselect_index.unwrap_or(0));
-                }
-            });
+            let shown_run = last_run.clone();
+            let reply =
+                scope.create_sender(move |new_items: im::Vector<PaletteItem>| {
+                    if run_id.get_untracked() == run
+                        && input.get_untracked().input == applied_input
+                    {
+                        let is_of_this_run =
+                            shown_run.replace(Some(run)) == Some(run);
+                        let selected = filtered_items.with_untracked(|items| {
+                            items.get(index.get_untracked())?.terminal()
+                        });
+                        let selected =
+                            selected.filter(|_| keeps_terminal && is_of_this_run);
+                        let selected = selected.and_then(|selected| {
+                            let is_it = |item: &PaletteItem| {
+                                item.terminal() == Some(selected)
+                            };
+                            new_items.iter().position(is_it)
+                        });
+                        lists.update(|lists| *lists += 1);
+                        set_filtered_items.set(new_items);
+                        index.set(preselect_index.or(selected).unwrap_or(0));
+                    }
+                });
             if let Err(err) = requests.send(FilterRequest {
                 run_id: run,
                 input: filter_input,
@@ -232,7 +252,7 @@ impl PaletteFilter {
                 let run_id = run_id.get_untracked();
                 let preselect_index =
                     preselect_index.try_update(|i| i.take()).unwrap();
-                send(run_id, input.input, items, preselect_index);
+                send(run_id, input.input, items, preselect_index, true);
             });
         }
         // this effect only monitors input change
@@ -244,7 +264,7 @@ impl PaletteFilter {
             }
             let items = items.get_untracked();
             let run_id = run_id.get_untracked();
-            send(run_id, input.input, items, None);
+            send(run_id, input.input, items, None, false);
             kind
         });
         filtered_items
@@ -436,6 +456,20 @@ impl PaletteData {
                     && palette.status.get_untracked() != PaletteStatus::Inactive
                 {
                     palette.cancel();
+                }
+            });
+        }
+
+        {
+            let palette = palette.clone();
+            // A proxy can say who is in front in its terminal once the palette is open.
+            cx.create_effect(move |_| {
+                palette.review.to_send();
+                if palette.status.get_untracked() != PaletteStatus::Inactive
+                    && palette.input.with_untracked(|it| it.kind)
+                        == PaletteKind::SendTo
+                {
+                    palette.get_terminals();
                 }
             });
         }
@@ -1272,7 +1306,8 @@ impl PaletteData {
     }
 
     fn get_terminals(&self) {
-        let terminals = self.review.to_send().map(|of| of.terminals);
+        let to_send = Effect::untrack(|| self.review.to_send());
+        let terminals = to_send.map(|of| of.terminals());
         let item = |terminal: Terminal| PaletteItem {
             filter_text: format!("{} {}", terminal.name(), terminal.hint()),
             content: PaletteItemContent::SendTo { terminal },
