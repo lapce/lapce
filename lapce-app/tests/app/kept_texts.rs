@@ -17,10 +17,11 @@ use crate::{
     driver::{Lapce, has_node},
     quit::{KEPT, answer, assert_question, ended, quit, wait_ended},
     tests::{
-        assert_nothing_asked, close_focused_editor, editors_on, give_answer,
-        messages, on_disk, open_a_diff_editor, open_confirmed, pass_time,
-        read_first_tab, replace_with_a_folder, repository, restart, save, two_files,
-        type_unsaved, wait_saved, with_first_tab,
+        assert_nothing_asked, close_focused_editor, description_of, editors_on,
+        give_answer, messages, node_line, on_disk, open_a_diff_editor,
+        open_confirmed, pass_time, read_first_tab, replace_with_a_folder,
+        repository, restart, save, two_files, type_unsaved, wait_saved,
+        with_first_tab,
     },
 };
 
@@ -848,6 +849,53 @@ pub fn what_is_typed_is_there_after_a_kill() {
     let lapce = kill(lapce);
     assert_eq!(message(&lapce, 0), "why not");
     assert_eq!(unsaved(&lapce), [texts(&all)]);
+}
+
+/// What a tab says of itself beside its name, as "preview", which stands in slanted type.
+fn said_of(lapce: &mut Lapce, tab: &str) -> Option<String> {
+    let line = node_line(&lapce.snapshot(), &format!("Tab \"{tab}\""));
+    description_of(&line).map(str::to_string)
+}
+
+/// Neither is a preview once something was typed in it.
+pub fn a_tab_whose_text_is_kept_is_no_preview_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    type_in(&mut lapce, 0, Some("a.txt"), "ONE ");
+    type_in(&mut lapce, 0, None, "NEW");
+    let both =
+        |lapce: &mut Lapce| ["a.txt", "Untitled-1"].map(|tab| said_of(lapce, tab));
+    let modified = || Some("modified".to_string());
+    assert_eq!(both(&mut lapce), [modified(), modified()]);
+    let mut lapce = restart_unsaved(lapce);
+    assert_eq!(both(&mut lapce), [modified(), modified()]);
+}
+
+/// The tabs are stored less often than the texts, here as the file was only looked at.
+pub fn a_preview_that_was_typed_in_is_none_after_a_kill() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.settle();
+    lapce.click_node("Label value=\"a.txt\"");
+    lapce.settle();
+    assert_eq!(said_of(&mut lapce, "a.txt").as_deref(), Some("preview"));
+    let mut lapce = restart(lapce);
+    wait_read(&mut lapce);
+    assert_eq!(said_of(&mut lapce, "a.txt").as_deref(), Some("preview"));
+    type_in(&mut lapce, 0, Some("a.txt"), "ONE ");
+    rest(&mut lapce);
+    wait_on_disk(&mut lapce, "the text", &["ONE alpha\n"]);
+    let mut lapce = kill(lapce);
+    assert_eq!(said_of(&mut lapce, "a.txt").as_deref(), Some("modified"));
+}
+
+/// One that was only opened gives way to the next file, before a restart and after.
+pub fn an_untitled_file_without_text_is_the_preview_it_was_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    lapce.run_command("New File");
+    let before = said_of(&mut lapce, "Untitled-1");
+    assert_eq!(before.as_deref(), Some("preview"));
+    let mut lapce = restart(lapce);
+    assert_eq!(said_of(&mut lapce, "Untitled-1"), before);
 }
 
 pub fn typing_on_is_kept_every_ten_seconds() {

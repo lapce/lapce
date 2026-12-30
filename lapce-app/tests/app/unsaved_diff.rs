@@ -351,6 +351,18 @@ pub fn a_tab_in_italics_with_unsaved_text_does_not_give_way() {
     assert_eq!(texts(&lapce)[1], ("MINE alpha\n".to_string(), true));
 }
 
+pub fn a_diff_in_italics_whose_text_is_kept_is_no_preview_after_a_restart() {
+    let mut lapce = Lapce::start(two_files());
+    open_confirmed(&mut lapce, "a.txt");
+    compare(&mut lapce, "b.txt", "a.txt");
+    let is_confirmed =
+        |lapce: &Lapce| diffs(lapce, |diff| diff.confirmed.get_untracked());
+    assert_eq!(is_confirmed(&lapce), [false]);
+    type_in(&mut lapce, true, "MINE ");
+    let lapce = restart(lapce);
+    assert_eq!(is_confirmed(&lapce), [true]);
+}
+
 /// The diff the text was typed in closed unasked, since the file's tab had the text too.
 pub fn a_files_tab_in_italics_with_unsaved_text_does_not_give_way() {
     let mut lapce = Lapce::start(two_files().file("c.txt", "gamma\n"));
