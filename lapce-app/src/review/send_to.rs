@@ -85,11 +85,11 @@ impl Terminal {
         self.other_machine.is_none() && folder.is_some_and(is_in)
     }
 
-    /// The title, with the program if that does not say it.
+    /// The title, with the program if neither that nor the hint says it.
     pub fn name(&self) -> String {
         let title = self.title.trim();
-        match &self.in_front {
-            InFront::Program(program)
+        match self.taker() {
+            Ok(program)
                 if !title.to_lowercase().contains(&program.name.to_lowercase()) =>
             {
                 format!("{title} {}", program.name).trim().to_string()
@@ -341,6 +341,7 @@ mod tests {
         assert_eq!(one.hint(), "review-panel, ssh://box");
         assert_eq!(agent("Agent: fix", "/work").name(), "Agent: fix");
         assert_eq!(agent("", "/work").name(), "agent");
+        assert_eq!(shell("one").name(), "one");
         assert_eq!(shell("one").hint(), "zsh would run the lines");
     }
 }

@@ -1414,6 +1414,22 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_list_goes_with_the_base_it_is_of", review_panel::the_list_goes_with_the_base_it_is_of),
     Test::headless_only("the_files_of_a_folder_come_after_those_beside_it", review_panel::the_files_of_a_folder_come_after_those_beside_it),
     Test::headless_only("the_steps_go_through_files_beside_the_workspace", review_panel::the_steps_go_through_files_beside_the_workspace),
+    #[cfg(unix)]
+    Test::headless_only("comments_go_to_an_agent_and_ctrl_backtick_leads_back", crate::send_comments::comments_go_to_an_agent_and_ctrl_backtick_leads_back),
+    #[cfg(unix)]
+    Test::headless_only("a_shell_gets_none_of_the_comments", crate::send_comments::a_shell_gets_none_of_the_comments),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_gets_none_is_dim_and_last_and_passed_over", crate::send_comments::a_terminal_that_gets_none_is_dim_and_last_and_passed_over),
+    #[cfg(unix)]
+    Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),
+    #[cfg(unix)]
+    Test::headless_only("a_terminal_that_was_left_leads_back_no_more", crate::send_comments::a_terminal_that_was_left_leads_back_no_more),
+    #[cfg(unix)]
+    Test::headless_only("each_window_sends_to_the_terminal_of_the_work", crate::send_comments::each_window_sends_to_the_terminal_of_the_work),
+    #[cfg(unix)]
+    Test::headless_only("a_second_send_while_one_is_on_its_way_does_nothing", crate::send_comments::a_second_send_while_one_is_on_its_way_does_nothing),
     Test::headless_only("the_list_tells_what_became_of_each_comment", crate::comment_list::the_list_tells_what_became_of_each_comment),
     Test::headless_only("the_menu_counts_the_comments_as_they_come_and_go", crate::comment_list::the_menu_counts_the_comments_as_they_come_and_go),
     Test::headless_only("the_line_of_a_comment_is_whole_in_a_narrow_panel", crate::comment_list::the_line_of_a_comment_is_whole_in_a_narrow_panel),

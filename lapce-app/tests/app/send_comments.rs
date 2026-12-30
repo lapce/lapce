@@ -1,0 +1,601 @@
+//! The comments of a review sent into a terminal, and the way back.
+
+use std::{
+    fs,
+    io::{Read, Write as _},
+    os::fd::FromRawFd as _,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+use lapce_app::{
+    app::AppCommand,
+    caret_note::Why,
+    command::{LapceWorkbenchCommand, WindowCommand},
+    editor::{diff_rows::Side, unified::DiffView},
+    panel::kind::PanelKind,
+    review::send_to::NotSent,
+    window_tab::{Focus, WindowTabData},
+    workspace::LapceWorkspace,
+};
+use lapce_core::mode::Mode;
+use lapce_rpc::terminal::TermId;
+
+use crate::{
+    comment_box::{in_review, is_open, press, put},
+    comment_list::{caret, wait_for_numbers, write},
+    driver::{Lapce, has_node, nodes},
+    edit_menu::{clipboard, set_clipboard},
+    review_files::{files, go_to, wait_for_kind},
+};
+
+/// The argument that has this program be an agent.
+pub const AGENT: &str = "--as-an-agent";
+
+/// What ends the agent, as ctrl-d does.
+const END: u8 = 4;
+
+/// Writes all that comes from its terminal into `out`, byte by byte.
+pub fn agent(out: &Path) -> ! {
+    // SAFETY: `modes` is filled before it is read, and 0 is the terminal.
+    let before = unsafe {
+        let mut modes = std::mem::zeroed::<libc::termios>();
+        assert_eq!(libc::tcgetattr(0, &mut modes), 0);
+        let before = modes;
+        libc::cfmakeraw(&mut modes);
+        assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &modes), 0);
+        before
+    };
+    // SAFETY: 0 is open, and it stays so.
+    let mut terminal =
+        std::mem::ManuallyDrop::new(unsafe { fs::File::from_raw_fd(0) });
+    let mut file = fs::File::create(out).unwrap();
+    if !out.ends_with("takes-none") {
+        terminal.write_all(b"\x1b[?2004h").unwrap();
+    }
+    terminal.write_all(b"it reads").unwrap();
+    let mut byte = [0];
+    while terminal.read_exact(&mut byte).is_ok() && byte[0] != END {
+        file.write_all(&byte).unwrap();
+    }
+    let _ = terminal.write_all(b"\x1b[?2004l");
+    // SAFETY: these are the modes from before.
+    unsafe { libc::tcsetattr(0, libc::TCSANOW, &before) };
+    std::process::exit(0)
+}
+
+/// The window tab `index`, those of the first window first.
+fn in_tab<T: Send + 'static>(
+    lapce: &Lapce,
+    index: usize,
+    act: impl FnOnce(&Rc<WindowTabData>) -> T + Send + 'static,
+) -> T {
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let mut windows: Vec<_> = windows.iter().collect();
+        windows.sort_by_key(|(id, _)| id.into_raw());
+        let tabs = windows
+            .iter()
+            .flat_map(|(_, window)| window.window_tabs.get_untracked());
+        let tabs: Vec<_> = tabs.map(|(_, tab)| tab).collect();
+        act(&tabs[index])
+    })
+}
+
+fn terminals(lapce: &Lapce, tab: usize) -> Vec<TermId> {
+    in_tab(lapce, tab, |tab| {
+        tab.terminal.tab_info.with_untracked(|info| {
+            let groups = info.tabs.iter();
+            let all = groups.flat_map(|(_, of)| of.terminals.get_untracked());
+            all.map(|(_, terminal)| terminal.term_id).collect()
+        })
+    })
+}
+
+fn type_into(lapce: &Lapce, tab: usize, id: TermId, text: &str) {
+    let text = text.to_string();
+    in_tab(lapce, tab, move |tab| {
+        tab.common.proxy.terminal_write(id, text)
+    });
+}
+
+/// Starts an agent in the terminal `id` of a window tab, and gives the file of what it gets.
+fn start_agent(lapce: &mut Lapce, tab: usize, id: TermId, name: &str) -> PathBuf {
+    let folder = lapce.fixture.profile().to_path_buf();
+    let agent = folder.join("agent");
+    if !agent.exists() {
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &agent)
+            .unwrap();
+    }
+    let out = folder.join(name);
+    let line = format!("{} {AGENT} {}\r", agent.display(), out.display());
+    type_into(lapce, tab, id, &line);
+    lapce.wait_until_app("the agent reads", move |lapce| {
+        in_tab(lapce, tab, move |tab| {
+            let terminal = tab.terminal.get_terminal(&id).unwrap();
+            let raw = terminal.raw.get_untracked();
+            let raw = raw.read();
+            let cells = raw.term.renderable_content().display_iter;
+            let text: String = cells.map(|cell| cell.cell.c).collect();
+            text.contains("it reads")
+        })
+    });
+    lapce.settle();
+    out
+}
+
+fn got(out: &Path) -> String {
+    fs::read_to_string(out).unwrap()
+}
+
+/// What it got since `before` as one paste.
+#[track_caller]
+fn one_paste(lapce: &mut Lapce, out: &Path, before: &str) -> String {
+    let file = out.to_path_buf();
+    lapce.wait_until("the end of a paste", move || {
+        got(&file).ends_with("\x1b[201~")
+    });
+    let all = got(out);
+    let paste = all.strip_prefix(before).unwrap();
+    let text = paste.strip_prefix("\x1b[200~").unwrap();
+    let text = text.strip_suffix("\x1b[201~").unwrap();
+    assert!(!text.contains(char::is_control), "{text:?}");
+    assert!(text.starts_with("Review comments. "), "{text:?}");
+    text.to_string()
+}
+
+fn send(lapce: &mut Lapce, tab: usize, command: LapceWorkbenchCommand) {
+    in_tab(lapce, tab, |tab| tab.common.workbench_command.send(command));
+    lapce.settle();
+}
+
+fn shift_p(lapce: &mut Lapce) {
+    lapce.press_key("p", &["shift"]);
+    lapce.settle();
+}
+
+fn back(lapce: &mut Lapce) {
+    lapce.press_key("`", &["ctrl"]);
+    lapce.settle();
+}
+
+/// The rows of the palette, with "-" before one that cannot be chosen, and ">" before the one that
+/// the keys are at.
+fn choices(lapce: &mut Lapce) -> Vec<String> {
+    let o = lapce.wait_for("the palette", |o| {
+        has_node(o, &format!("ListBoxOption \"{}", std::env::consts::OS))
+    });
+    let row = |node: &str| {
+        let name = node.strip_prefix("ListBoxOption \"")?.split('"').next()?;
+        // The title of each terminal of the tests, which is not in the other lists.
+        if !name.starts_with(std::env::consts::OS) {
+            return None;
+        }
+        let sign = match (node.contains(" disabled"), node.contains(" selected")) {
+            (true, _) => "-",
+            (_, true) => ">",
+            _ => " ",
+        };
+        Some(format!("{sign} {name}"))
+    };
+    nodes(&o).filter_map(row).collect()
+}
+
+fn note(lapce: &Lapce, tab: usize) -> Option<Why> {
+    in_tab(lapce, tab, |tab| {
+        let note = tab.common.caret_note.get_untracked();
+        note.map(|note| note.why)
+    })
+}
+
+fn focus(lapce: &Lapce, tab: usize) -> Focus {
+    in_tab(lapce, tab, |tab| tab.common.focus.get_untracked())
+}
+
+const IN_TERMINAL: Focus = Focus::Panel(PanelKind::Terminal);
+
+fn has_terminal_panel(lapce: &Lapce, tab: usize) -> bool {
+    in_tab(lapce, tab, |tab| {
+        tab.panel.is_panel_visible(&PanelKind::Terminal)
+    })
+}
+
+fn split(lapce: &mut Lapce, tab: usize, of: TermId) {
+    in_tab(lapce, tab, move |tab| tab.terminal.split(of));
+    lapce.settle();
+}
+
+/// a.txt in Review with a comment on line 18, and the caret there.
+fn with_a_comment() -> Lapce {
+    let mut lapce = in_review(files(&["a.txt"], &["b.txt"]));
+    write(&mut lapce, Side::Right, 18, "Why?");
+    assert!(!is_open(&lapce));
+    wait_for_numbers(&mut lapce);
+    bring_forward(&lapce, 0);
+    lapce
+}
+
+/// As the system tells it of the window that gets the keys, the first one or another.
+fn bring_forward(lapce: &Lapce, index: usize) {
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let mut ids: Vec<_> = windows.keys().copied().collect();
+        ids.sort_by_key(|id| id.into_raw());
+        app.active_window.set(ids[index]);
+    });
+}
+
+/// One paste and no Enter, and the way back once.
+pub fn comments_go_to_an_agent_and_ctrl_backtick_leads_back() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    set_clipboard(&lapce, "as it was");
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 20);
+    let was_shown = has_terminal_panel(&lapce, 0);
+    assert!(has_node(&lapce.snapshot(), "Button \"Send\""));
+
+    shift_p(&mut lapce);
+    let rows = choices(&mut lapce);
+    assert_eq!(rows.len(), 1, "it asks with one too: {rows:?}");
+    assert!(
+        rows[0].starts_with("> ") && rows[0].contains("agent"),
+        "{rows:?}"
+    );
+    assert_eq!(got(&out), "");
+    press(&mut lapce, "Enter");
+    let text = one_paste(&mut lapce, &out, "");
+    assert!(text.contains(" 1) a.txt:18 “"), "{text}");
+    assert!(
+        text.ends_with("” Why? End of 1 comment, the last is 1)."),
+        "{text}"
+    );
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    assert_eq!(clipboard(&lapce), "as it was");
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Button \"Send Again\""), "{o}");
+
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert_eq!(caret(&lapce), (Side::Right, 20));
+    assert!(!has_terminal_panel(&lapce, 0), "it was shown: {was_shown}");
+
+    // It is not asked again, and the new one goes alone.
+    write(&mut lapce, Side::Right, 22, "And this?");
+    wait_for_numbers(&mut lapce);
+    let o = lapce.wait_for("one is new", |o| has_node(o, "Button \"Send 1 New\""));
+    assert!(!has_node(&o, "ListBoxOption \"agent"));
+    let before = got(&out);
+    shift_p(&mut lapce);
+    let file = out.clone();
+    let len = before.len();
+    lapce.wait_until("more", move || got(&file).len() > len);
+    let text = one_paste(&mut lapce, &out, &before);
+    assert!(
+        text.contains("And this?") && !text.contains("Why?"),
+        "{text}"
+    );
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    // The keys are the agent's.
+    let before = got(&out);
+    lapce.type_keys("x");
+    let file = out.clone();
+    lapce.wait_until("the letter", move || got(&file) == format!("{before}x"));
+}
+
+/// What was the agent's terminal a moment ago is a shell's.
+pub fn a_shell_gets_none_of_the_comments() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let not_sent =
+        |name: &str| Some(Why::NotSent(NotSent::RunsLines(name.to_string())));
+    let assert_copied = |lapce: &mut Lapce, after: &str| {
+        lapce.wait_until_app(after, move |lapce| note(lapce, 0) == not_sent("sh"));
+        let copied = clipboard(lapce);
+        assert!(copied.contains("Why?") && copied.contains('\n'), "{copied}");
+        assert_eq!(focus(lapce, 0), Focus::Workbench, "{after}");
+        assert_eq!(
+            note(lapce, 0).unwrap().words(),
+            "Copied, not sent: sh would run the lines."
+        );
+        let shown = crate::terminal::text(lapce, id);
+        assert!(!shown.contains("Why?"), "{shown}");
+        press(lapce, "Escape");
+        set_clipboard(lapce, "nothing of it");
+    };
+    shift_p(&mut lapce);
+    assert_copied(&mut lapce, "a shell alone");
+
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    back(&mut lapce);
+    let before = got(&out);
+    type_into(&lapce, 0, id, "\x04");
+    // A shell that waits for a line carries one out.
+    let marker = lapce.fixture.profile().join("marker");
+    type_into(&lapce, 0, id, &format!(": > {}\r", marker.display()));
+    lapce.wait_until("the shell is back", move || marker.exists());
+    shift_p(&mut lapce);
+    assert_copied(&mut lapce, "the agent has ended");
+    assert_eq!(got(&out), before);
+
+    // One that has not asked for pastes in one piece could take a line for an answer.
+    let out = start_agent(&mut lapce, 0, id, "takes-none");
+    shift_p(&mut lapce);
+    let why = Why::NotSent(NotSent::NoPastes("agent".to_string()));
+    lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
+    assert_eq!(got(&out), "");
+}
+
+pub fn a_terminal_that_gets_none_is_dim_and_last_and_passed_over() {
+    let mut lapce = with_a_comment();
+    let first = terminals(&lapce, 0)[0];
+    split(&mut lapce, 0, first);
+    split(&mut lapce, 0, first);
+    let ids = terminals(&lapce, 0);
+    let outs =
+        [1, 2].map(|at| start_agent(&mut lapce, 0, ids[at], &format!("got-{at}")));
+    shift_p(&mut lapce);
+    let rows = choices(&mut lapce);
+    let signs: Vec<_> = rows.iter().map(|row| &row[..2]).collect();
+    assert_eq!(signs, ["> ", "  ", "- "], "{rows:?}");
+    assert!(rows[2].ends_with("sh would run the lines"), "{rows:?}");
+    let at = |lapce: &mut Lapce| {
+        choices(lapce).iter().position(|row| row.starts_with('>'))
+    };
+    for expected in [1, 0, 1] {
+        press(&mut lapce, "ArrowDown");
+        assert_eq!(at(&mut lapce), Some(expected));
+    }
+    press(&mut lapce, "ArrowUp");
+    press(&mut lapce, "ArrowUp");
+    assert_eq!(at(&mut lapce), Some(1));
+    // A shell alone fits, and Enter on it does nothing.
+    lapce.type_text("sh would");
+    lapce.wait_until_app("one row", |lapce| {
+        in_tab(lapce, 0, |tab| {
+            tab.palette.filtered_items.with_untracked(|all| all.len()) == 1
+        })
+    });
+    lapce.settle();
+    press(&mut lapce, "Enter");
+    assert_eq!(focus(&lapce, 0), Focus::Palette);
+    press(&mut lapce, "Escape");
+    assert_eq!(note(&lapce, 0), None);
+
+    // The second, and then it goes there unasked.
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &outs[1], "");
+    lapce.wait_until_app("its split has the keys", |lapce| {
+        in_tab(lapce, 0, |tab| {
+            let active = tab.terminal.active_tab(false).unwrap();
+            let active = active.active.get_untracked();
+            active == 2 && tab.common.focus.get_untracked() == IN_TERMINAL
+        })
+    });
+    back(&mut lapce);
+    // It is asked if a person wants to, and the last one is first.
+    send(&mut lapce, 0, LapceWorkbenchCommand::SendCommentsTo);
+    choices(&mut lapce);
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &outs[0], "");
+}
+
+pub fn without_a_terminal_the_button_copies() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    in_tab(&lapce, 0, move |tab| tab.terminal.close_terminal(&id));
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Button \"Copy\"") && !has_node(&o, "Button \"Send\""));
+    lapce.focus_editor();
+    shift_p(&mut lapce);
+    assert_eq!(note(&lapce, 0), Some(Why::NoTerminal));
+    let o = lapce.snapshot();
+    assert!(o.contains("No terminal is open."), "{o}");
+    // Where the panel has the keys, its list says it.
+    in_tab(&lapce, 0, |tab| tab.show_panel(PanelKind::Review));
+    lapce.settle();
+    press(&mut lapce, "Escape");
+    let said = |lapce: &mut Lapce| lapce.snapshot().contains("No terminal is open.");
+    assert!(!said(&mut lapce));
+    shift_p(&mut lapce);
+    assert!(said(&mut lapce));
+    press(&mut lapce, "Escape");
+    assert!(!said(&mut lapce));
+}
+
+fn new_tab(lapce: &mut Lapce) {
+    let workspace = LapceWorkspace {
+        path: Some(lapce.fixture.workspace().to_path_buf()),
+        ..Default::default()
+    };
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let end = true;
+        window.run_window_command(WindowCommand::NewWorkspaceTab { workspace, end });
+        window.active.set(0);
+    });
+    lapce.settle();
+}
+
+fn active_tab(lapce: &Lapce) -> usize {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        windows.values().next().unwrap().active.get_untracked()
+    })
+}
+
+/// Its panel is hidden and it is in vim's normal mode. It leads back though the file was closed.
+pub fn a_terminal_of_another_window_tab_comes_to_the_front() {
+    let mut lapce = with_a_comment();
+    new_tab(&mut lapce);
+    let id = terminals(&lapce, 1)[0];
+    let out = start_agent(&mut lapce, 1, id, "got");
+    in_tab(&lapce, 1, move |tab| {
+        let terminal = tab.terminal.get_terminal(&id).unwrap();
+        terminal.mode.set(Mode::Normal);
+        tab.panel.hide_panel(&PanelKind::Terminal);
+    });
+    lapce.settle();
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 20);
+    shift_p(&mut lapce);
+    let rows = choices(&mut lapce);
+    assert!(rows[0].contains("agent"), "{rows:?}");
+    assert!(rows[0].ends_with("another window tab"), "{rows:?}");
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the other tab", |lapce| active_tab(lapce) == 1);
+    lapce.settle();
+    assert_eq!(focus(&lapce, 1), IN_TERMINAL);
+    assert!(has_terminal_panel(&lapce, 1));
+    in_tab(&lapce, 1, move |tab| {
+        let terminal = tab.terminal.get_terminal(&id).unwrap();
+        assert_eq!(terminal.mode.get_untracked(), Mode::Terminal);
+    });
+    in_tab(&lapce, 0, |tab| {
+        tab.main_split.editor_tab_child_close_active();
+    });
+    lapce.settle();
+    back(&mut lapce);
+    assert_eq!(active_tab(&lapce), 0);
+    lapce.wait_until_app("the file is open again", |lapce| {
+        in_tab(lapce, 0, |tab| tab.main_split.active_diff().is_some())
+    });
+    lapce.settle();
+    assert_eq!(caret(&lapce), (Side::Right, 20));
+    assert!(has_terminal_panel(&lapce, 1), "it stays there");
+
+    // It leads back once: then it hides, as it always did.
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        windows.values().next().unwrap().active.set(1);
+    });
+    lapce.settle();
+    back(&mut lapce);
+    assert_eq!(active_tab(&lapce), 1);
+    assert!(!has_terminal_panel(&lapce, 1));
+}
+
+pub fn a_terminal_that_was_left_leads_back_no_more() {
+    let mut lapce = with_a_comment();
+    go_to(&mut lapce, "b.txt", Some(5), true);
+    wait_for_kind(&mut lapce, "b.txt", false);
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    in_tab(&lapce, 0, |tab| tab.show_panel(PanelKind::Review));
+    lapce.settle();
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    lapce.settle();
+    // From the panel it leads to the panel.
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Panel(PanelKind::Review));
+    let before = got(&out);
+    shift_p(&mut lapce);
+    let (file, len) = (out.clone(), before.len());
+    lapce.wait_until("more", move || got(&file).len() > len);
+    one_paste(&mut lapce, &out, &before);
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    lapce.settle();
+    lapce.focus_editor();
+    lapce.settle();
+    in_tab(&lapce, 0, |tab| tab.show_panel(PanelKind::Terminal));
+    lapce.settle();
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+}
+
+/// The other window has the same work, and knows where it went.
+pub fn each_window_sends_to_the_terminal_of_the_work() {
+    let mut lapce = with_a_comment();
+    let first = lapce.windows()[0];
+    let folder = Some(lapce.fixture.workspace().to_path_buf());
+    lapce.with_app(|app| app.run_app_command(AppCommand::NewWindow { folder }));
+    lapce.wait_until_app("the window", |lapce| {
+        lapce.with_app(|app| app.windows.with_untracked(|all| all.len())) == 2
+    });
+    lapce.settle();
+    let windows = lapce.windows();
+    let other = *windows.iter().find(|of| **of != first).unwrap();
+    lapce.wait_until_app("its work", |lapce| {
+        in_tab(lapce, 1, |tab| tab.review.work().is_some())
+    });
+    lapce.settle();
+    let id = terminals(&lapce, 1)[0];
+    let out = start_agent(&mut lapce, 1, id, "got");
+    lapce.switch_to_window(first);
+    lapce.focus_editor();
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 1) == IN_TERMINAL
+    });
+    bring_forward(&lapce, 1);
+    in_tab(&lapce, 0, |tab| tab.show_panel(PanelKind::FileExplorer));
+    lapce.settle();
+    lapce.switch_to_window(other);
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert_eq!(focus(&lapce, 1), IN_TERMINAL);
+
+    let before = got(&out);
+    in_tab(&lapce, 1, |tab| {
+        tab.common.focus.set(Focus::Workbench);
+        tab.common
+            .workbench_command
+            .send(LapceWorkbenchCommand::SendAllComments);
+    });
+    let (file, len) = (out.clone(), before.len());
+    lapce.wait_until("more", move || got(&file).len() > len);
+    one_paste(&mut lapce, &out, &before);
+}
+
+/// Two in one go are one.
+pub fn a_second_send_while_one_is_on_its_way_does_nothing() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.settle();
+    let before = got(&out);
+    in_tab(&lapce, 0, |tab| {
+        for _ in 0..3 {
+            tab.review.send_comments(true, false);
+        }
+    });
+    let (file, len) = (out.clone(), before.len());
+    lapce.wait_until("more", move || got(&file).len() > len);
+    lapce.settle();
+    let more = got(&out)[before.len()..].matches("\x1b[200~").count();
+    assert_eq!(more, 1);
+}

@@ -71,7 +71,7 @@ fn button(lapce: &mut Lapce) -> Option<String> {
     })
 }
 
-fn write(lapce: &mut Lapce, side: Side, line: usize, text: &str) {
+pub fn write(lapce: &mut Lapce, side: Side, line: usize, text: &str) {
     put(lapce, DiffView::SideBySide, side, line);
     press(lapce, "c");
     assert!(is_open(lapce), "line {line}");
@@ -94,7 +94,7 @@ fn press_shift(lapce: &mut Lapce, key: &str) {
 }
 
 /// The side that the caret is on and its line, from 1.
-fn caret(lapce: &Lapce) -> (Side, usize) {
+pub fn caret(lapce: &Lapce) -> (Side, usize) {
     read_first_tab(lapce, |tab| match tab.main_split.active_diff() {
         Some(diff) => {
             let (side, line) = diff.line_of_caret();
@@ -108,7 +108,7 @@ fn caret(lapce: &Lapce) -> (Side, usize) {
     })
 }
 
-fn wait_for_numbers(lapce: &mut Lapce) {
+pub fn wait_for_numbers(lapce: &mut Lapce) {
     lapce.wait_until_app("the numbers", |lapce| {
         kept(lapce).iter().all(|of| of.number.is_some())
     });
