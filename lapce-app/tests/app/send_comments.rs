@@ -25,7 +25,7 @@ use lapce_core::mode::Mode;
 use lapce_rpc::{buffer::BufferId, terminal::TermId};
 
 use crate::{
-    comment_box::{in_review, is_open, press, put},
+    comment_box::{in_review, is_open, press, put, wait_for_the_work},
     comment_list::{caret, menu, wait_for_numbers, write},
     driver::{Lapce, has_node, nodes},
     edit_menu::{clipboard, set_clipboard},
@@ -921,6 +921,7 @@ pub fn the_comments_of_another_branch_are_asked_for() {
         let work = in_tab(lapce, 0, |tab| format!("{:?}", tab.review.work()));
         work.contains("elsewhere")
     });
+    wait_for_the_work(&mut lapce);
     lapce.settle();
     write(&mut lapce, Side::Right, 22, "And this?");
     wait_for_numbers(&mut lapce);
@@ -955,6 +956,17 @@ pub fn the_tab_of_the_terminal_closes_while_it_gets_the_comments() {
     assert!(got(&out).matches("\x1b[200~").count() <= 1);
 }
 
+/// Each terminal, whether it is dim, and whether the keys are at it.
+fn signs(lapce: &Lapce) -> Vec<(TermId, bool, bool)> {
+    in_tab(lapce, 0, |tab| {
+        let index = tab.palette.index.get_untracked();
+        let all = tab.palette.filtered_items.get_untracked();
+        let all = all.iter().enumerate();
+        all.map(|(at, of)| (of.terminal().unwrap(), of.is_out(), at == index))
+            .collect()
+    })
+}
+
 /// Only the program in the terminal that had them last is asked for.
 pub fn a_proxy_that_does_not_answer_holds_up_no_other_terminal() {
     let mut lapce = with_two_tabs();
@@ -970,15 +982,6 @@ pub fn a_proxy_that_does_not_answer_holds_up_no_other_terminal() {
     assert_ne!(focus(&lapce, 0), Focus::Palette);
     pass_held(&mut lapce, 150);
     assert_eq!(focus(&lapce, 0), Focus::Palette);
-    let signs = |lapce: &Lapce| {
-        in_tab(lapce, 0, |tab| {
-            let index = tab.palette.index.get_untracked();
-            let all = tab.palette.filtered_items.get_untracked();
-            let all = all.iter().enumerate();
-            all.map(|(at, of)| (of.terminal().unwrap(), of.is_out(), at == index))
-                .collect::<Vec<_>>()
-        })
-    };
     assert_eq!(signs(&lapce), [(id, false, true), (other, true, false)]);
     held.let_go();
     lapce.wait_until_app("the other row", move |lapce| {
@@ -1111,4 +1114,59 @@ pub fn an_agent_that_takes_pastes_no_longer_gets_none() {
     lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
     assert_eq!(got(&out), "");
     assert!(clipboard(&lapce).contains("Why?"));
+}
+
+/// The one of last time answers late, and comes over it.
+pub fn the_row_that_the_keys_are_at_stays_at_its_terminal() {
+    let mut lapce = with_two_tabs();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    let last = terminals(&lapce, 1)[0];
+    let other = start_agent(&mut lapce, 1, last, "other");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &other, "");
+    lapce.wait_until_app("the other tab", |lapce| active_tab(lapce) == 1);
+    lapce.settle();
+    back(&mut lapce);
+
+    let held = Held::new(&lapce, 1);
+    in_tab(&lapce, 0, |tab| tab.review.send_comments(true, true));
+    pass_held(&mut lapce, 250);
+    assert_eq!(signs(&lapce), [(id, false, true), (last, true, false)]);
+    held.let_go();
+    lapce.wait_until_app("the other row", move |lapce| {
+        signs(lapce) == [(last, false, false), (id, false, true)]
+    });
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+}
+
+pub fn a_shell_where_the_agent_was_has_another_agent_asked_for() {
+    let mut lapce = with_a_comment();
+    let first = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, first, "first");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    back(&mut lapce);
+    split(&mut lapce, 0, first);
+    let second = terminals(&lapce, 0)[1];
+    start_agent(&mut lapce, 0, second, "second");
+    type_into(&lapce, 0, first, "\x04");
+    let marker = lapce.fixture.profile().join("marker");
+    type_into(&lapce, 0, first, &format!(": > {}\r", marker.display()));
+    lapce.wait_until("the shell is back", move || marker.exists());
+    set_clipboard(&lapce, "as it was");
+    lapce.focus_editor();
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    assert_eq!(signs(&lapce), [(second, false, true), (first, true, false)]);
+    assert_eq!(clipboard(&lapce), "as it was");
 }

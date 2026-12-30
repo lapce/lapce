@@ -2052,6 +2052,7 @@ mod tests {
         settle::PendingWork,
         views::Empty,
     };
+    use lapce_rpc::terminal::{InFront, ProgramKind, TermId, TerminalProgram};
 
     use super::{
         FilterRequest, PaletteFilter, PaletteInput, PaletteRuns, PaletteStatus,
@@ -2059,6 +2060,7 @@ mod tests {
         kind::PaletteKind,
         receive_batch, watch_input,
     };
+    use crate::review::send_to::Terminal;
 
     fn item(name: &str) -> PaletteItem {
         PaletteItem {
@@ -2103,6 +2105,44 @@ mod tests {
             let found: Vec<_> = found.into_iter().map(Some).collect();
             assert_eq!(letters, found, "{input:?} in {name:?}");
         }
+    }
+
+    #[test]
+    fn a_terminal_that_cannot_be_chosen_is_last_though_it_fits_better() {
+        let terminal = |title: &str, kind| {
+            let program = TerminalProgram {
+                process: 1,
+                started: 1,
+                name: title.into(),
+                kind,
+                folder: None,
+                branch: None,
+            };
+            let terminal = Terminal {
+                term_id: TermId::next(),
+                title: title.into(),
+                in_front: InFront::Program(program),
+                takes_pastes: true,
+                is_in_this_tab: true,
+                other_machine: None,
+            };
+            let content = PaletteItemContent::SendTo { terminal };
+            let of = item(title);
+            PaletteItem { content, ..of }
+        };
+        let shell = terminal("fish", ProgramKind::RunsLines);
+        let agent = terminal("fix this house", ProgramKind::TakesText);
+        let filtered = super::PaletteData::filter_items(
+            Default::default(),
+            0,
+            "fish",
+            [shell, agent].into_iter().collect(),
+            &mut nucleo::Matcher::new(nucleo::Config::DEFAULT),
+        );
+        let filtered = filtered.unwrap();
+        let names = filtered.iter().map(|of| of.filter_text.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["fix this house", "fish"]);
+        assert!(filtered[0].score < filtered[1].score);
     }
 
     #[test]

@@ -1451,6 +1451,10 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("an_agent_that_takes_pastes_no_longer_gets_none", crate::send_comments::an_agent_that_takes_pastes_no_longer_gets_none),
     #[cfg(unix)]
+    Test::headless_only("the_row_that_the_keys_are_at_stays_at_its_terminal", crate::send_comments::the_row_that_the_keys_are_at_stays_at_its_terminal),
+    #[cfg(unix)]
+    Test::headless_only("a_shell_where_the_agent_was_has_another_agent_asked_for", crate::send_comments::a_shell_where_the_agent_was_has_another_agent_asked_for),
+    #[cfg(unix)]
     Test::headless_only("without_a_terminal_the_button_copies", crate::send_comments::without_a_terminal_the_button_copies),
     #[cfg(unix)]
     Test::headless_only("a_terminal_of_another_window_tab_comes_to_the_front", crate::send_comments::a_terminal_of_another_window_tab_comes_to_the_front),
