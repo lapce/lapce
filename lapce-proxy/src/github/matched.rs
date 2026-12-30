@@ -290,6 +290,8 @@ mod tests {
         assert_eq!(found(&repo, &told(&other)), ["work #1 Some(1)"]);
         repo.git(&format!("update-ref refs/remotes/origin/work {other}"));
         assert_eq!(found(&repo, &told(NONE)), ["work #1 Some(1)"], "fetched");
+        repo.git("branch -q -m work another");
+        assert!(found(&repo, &told(NONE)).is_empty(), "by its name alone");
     }
 
     #[test]
