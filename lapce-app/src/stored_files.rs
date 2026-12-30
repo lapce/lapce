@@ -170,7 +170,7 @@ impl List {
         match what {
             ForList::RemoveText(path) => {
                 if is_last {
-                    self.of_no_use.pop();
+                    take_off(&mut self.of_no_use, &path);
                 }
                 match is_done {
                     true => _ = self.there.remove(&path),
@@ -179,10 +179,10 @@ impl List {
             }
             _ if !is_done => self.has_failed = true,
             ForList::WriteText(path, _) => {
-                self.there.insert(path);
                 if is_last {
-                    self.missing.pop();
+                    take_off(&mut self.missing, &path);
                 }
+                self.there.insert(path);
             }
             ForList::Write(_, named) => self.is_on_the_disk(named, turn),
             ForList::Remove => self.is_on_the_disk(HashSet::new(), turn),
@@ -198,6 +198,13 @@ impl List {
             self.wanted = None;
             self.go_through();
         }
+    }
+}
+
+/// It is nearly always the last. The list can have been gone through since, and be in another order.
+fn take_off(paths: &mut Vec<PathBuf>, path: &Path) {
+    if let Some(at) = paths.iter().rposition(|of| of == path) {
+        paths.remove(at);
     }
 }
 
@@ -1196,5 +1203,62 @@ mod tests {
         let queue = files.files.waiting.lock();
         // As each is wanted, and as each is there.
         assert_eq!(queue.lists[0].went_through, 4);
+    }
+
+    fn texts(names: std::ops::Range<usize>) -> Option<ListOfTexts> {
+        let texts = names.map(|name| (name.to_string().into(), "typed".into()));
+        let contents = Arc::new(Json(1));
+        let texts = texts.collect();
+        Some(ListOfTexts { contents, texts })
+    }
+
+    #[test]
+    fn a_text_that_is_wanted_again_while_it_is_removed_is_written_before_its_list() {
+        let mut queue = Queue::default();
+        let do_all = |queue: &mut Queue| {
+            let list = &mut queue.lists[0];
+            while let Some(what) = list.next() {
+                if let ForList::Write(_, names) = &what {
+                    assert!(names.is_subset(&list.there), "{names:?}");
+                }
+                list.has_done(what, list.turn, true);
+            }
+        };
+        queue.want_list("list".into(), texts(1..3));
+        do_all(&mut queue);
+        queue.want_list("list".into(), texts(1..2));
+        let list = &mut queue.lists[0];
+        let removed = loop {
+            match list.next().unwrap() {
+                what @ ForList::RemoveText(_) => break what,
+                what => list.has_done(what, list.turn, true),
+            }
+        };
+        let turn = list.turn;
+        queue.want_list("list".into(), texts(1..3));
+        queue.lists[0].has_done(removed, turn, true);
+        do_all(&mut queue);
+        assert_eq!(queue.lists[0].there.len(), 2);
+    }
+
+    /// All is tried again then, so the list is gone through while the text is on its way out.
+    #[test]
+    fn a_step_that_is_given_while_a_text_is_removed_leaves_none_there() {
+        let mut queue = Queue::default();
+        let mut removals = 0;
+        for names in [0..9, 9..10] {
+            queue.want_list("list".into(), texts(names));
+            while let Some(what) = queue.lists[0].next() {
+                let turn = queue.lists[0].turn;
+                if matches!(what, ForList::RemoveText(_)) {
+                    removals += 1;
+                    if removals == 2 {
+                        queue.try_all_again();
+                    }
+                }
+                queue.lists[0].has_done(what, turn, removals != 1);
+            }
+        }
+        assert_eq!(queue.lists[0].there, queue.lists[0].named);
     }
 }
