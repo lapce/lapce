@@ -20,6 +20,7 @@ pub mod place;
 pub mod places;
 pub mod reviewed;
 pub mod seen;
+pub mod send_to;
 pub mod sent_text;
 
 use std::{
