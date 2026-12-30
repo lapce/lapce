@@ -144,6 +144,11 @@ pub enum CoreNotification {
         gone: Vec<WorkId>,
         now: i64,
     },
+    /// How many bytes the folder of a worktree takes on the disk.
+    WorktreeAddedUp {
+        folder: PathBuf,
+        size: u64,
+    },
     /// What GitHub has told of the repositories that this one has remotes of, all of them each time.
     FromGithub {
         repositories: Vec<FromGithub>,

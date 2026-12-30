@@ -330,6 +330,25 @@ struct Row {
     is_by_github: bool,
 }
 
+/// What is found of a local branch for who would delete it.
+pub(crate) struct Branch {
+    pub(crate) id: WorkId,
+    pub(crate) tip: Oid,
+    pub(crate) is_default: bool,
+    pub(crate) in_default: InDefault,
+    /// The names of those that stand on it.
+    pub(crate) below: Vec<String>,
+}
+
+pub(crate) enum InDefault {
+    /// It has commits of its own, which came in by a merge.
+    Merged,
+    /// It has none, or they are on the default branch's own line.
+    OnLine,
+    /// The branch of this name lacks some of them.
+    Lacks(String),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Merged {
     No,
@@ -746,6 +765,45 @@ impl Looker {
             #[cfg(test)]
             reads: None,
         }
+    }
+
+    /// The local branches as they are now, with the bases that a person chose.
+    pub(crate) fn branches(
+        workspace: &Path,
+        bases: HashMap<WorkId, ReviewBase>,
+        at_github: Bases,
+    ) -> Result<Vec<Branch>> {
+        let mut looker = Self {
+            bases,
+            at_github,
+            ..Self::new(workspace)
+        };
+        looker.look_at_branches()?;
+        let Self { rows, refs, .. } = &looker;
+        let refs = refs.as_ref().expect("they were looked at");
+        let found = refs.branches.iter().filter_map(|(name, tip)| {
+            let id = WorkId::Branch(name.clone());
+            let row = rows.iter().find(|row| row.id == id)?;
+            let in_default = match row.merged {
+                Merged::By(_) => InDefault::Merged,
+                Merged::No => InDefault::OnLine,
+                Merged::ByContentOf(of) => {
+                    let mut all = refs.defaults.iter();
+                    let default = all.find(|(.., tip)| *tip == of)?;
+                    InDefault::Lacks(default.1.clone())
+                }
+            };
+            let on_it = ReviewBase::Named(name.clone());
+            let below = rows.iter().filter(|row| row.base == on_it);
+            Some(Branch {
+                id,
+                tip: *tip,
+                is_default: row.is_default,
+                in_default,
+                below: below.map(|row| row.short.clone()).collect(),
+            })
+        });
+        Ok(found.collect())
     }
 
     /// The answer to the app, with all that is known by now.

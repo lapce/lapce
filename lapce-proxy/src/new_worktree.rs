@@ -291,14 +291,14 @@ fn is_in_no_other(folder: &Path, within: &Path) -> Result<()> {
 }
 
 /// What git keeps of a worktree beside it.
-struct Known {
+pub(crate) struct Known {
     /// Its folder in the one of the repository.
-    own: PathBuf,
-    folder: PathBuf,
+    pub(crate) own: PathBuf,
+    pub(crate) folder: PathBuf,
 }
 
 impl Known {
-    fn all(common: &Path) -> Vec<Self> {
+    pub(crate) fn all(common: &Path) -> Vec<Self> {
         let entries = fs::read_dir(common.join("worktrees")).into_iter().flatten();
         let own = entries.flatten().map(|entry| entry.path());
         own.filter_map(|own| {
@@ -310,7 +310,7 @@ impl Known {
         .collect()
     }
 
-    fn is_locked(&self) -> bool {
+    pub(crate) fn is_locked(&self) -> bool {
         is_locked(&self.own)
     }
 }
@@ -326,7 +326,7 @@ pub(crate) fn is_being_made(own: &Path) -> bool {
 }
 
 /// Whether the branch is checked out where git's own files are in `own`, or is rebased there.
-fn holds(own: &Path, branch: &str) -> bool {
+pub(crate) fn holds(own: &Path, branch: &str) -> bool {
     let is_it = |file: &str, before: &str| {
         let text = fs::read_to_string(own.join(file)).unwrap_or_default();
         text.trim_end().strip_prefix(before) == Some(branch)
@@ -389,7 +389,7 @@ fn is_whole(common: &Path, branch: &str, folder: &Path, has_made_it: bool) -> bo
 }
 
 /// By the real path of as much of it as is there.
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     for above in path.ancestors() {
         if let Ok(real) = above.canonicalize() {
             let rest = path.strip_prefix(above).unwrap_or(Path::new(""));

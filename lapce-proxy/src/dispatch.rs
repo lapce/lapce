@@ -49,6 +49,7 @@ use parking_lot::Mutex;
 use crate::{
     all_work::TellsAllWork,
     buffer::{Buffer, Saved, get_mod_time},
+    clean_up::{self, AddsUpWorktrees},
     disk,
     github::{self, AsksGithub},
     new_worktree,
@@ -64,6 +65,7 @@ const WORKSPACE_EVENT_TOKEN: WatchToken = WatchToken(2);
 const GIT_EVENT_TOKEN: WatchToken = WatchToken(3);
 
 pub struct Dispatcher {
+    adds_up: AddsUpWorktrees,
     workspace: Option<PathBuf>,
     pub proxy_rpc: ProxyRpcHandler,
     core_rpc: CoreRpcHandler,
@@ -426,6 +428,9 @@ impl ProxyHandler for Dispatcher {
                 }
             }
             LookSeldom { is_seldom } => self.all_work.look_seldom(is_seldom),
+            AddUpWorktrees { folders } => {
+                self.adds_up.want(folders, &self.core_rpc);
+            }
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
                     match git_init(workspace) {
@@ -655,6 +660,14 @@ impl ProxyHandler for Dispatcher {
                 self.answer_beside(id, move |_| {
                     let answer = github::open_ones(&repository, after.as_deref());
                     Ok(ProxyResponse::OpenPullRequests { answer })
+                });
+            }
+            WhatCanGo { of } => {
+                let at_github = self.github.bases().clone();
+                self.answer_beside(id, move |workspace| {
+                    let at_github = at_github.now_or_kept(workspace);
+                    let can_go = clean_up::what_can_go(workspace, &of, at_github)?;
+                    Ok(ProxyResponse::WhatCanGo { can_go })
                 });
             }
             MakeWorktree { of, new } => {
@@ -1497,6 +1510,7 @@ impl Dispatcher {
             last_diff: Default::default(),
             reviews: Arc::new(Reviews::new(github.bases().clone())),
             all_work: Arc::new(TellsAllWork::new(github.bases().clone())),
+            adds_up: AddsUpWorktrees::default(),
             github,
             window_id: 1,
             tab_id: 1,
