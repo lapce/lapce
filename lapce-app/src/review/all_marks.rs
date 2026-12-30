@@ -84,7 +84,7 @@ impl MarkChange {
         let way_back = match &self.act {
             Act::Mark(shown, lines) => {
                 let given = marks.mark(shown, lines, self.at, &texts);
-                (!given.is_empty()).then(|| Act::TakeBack(given))
+                (!given.is_empty()).then_some(Act::TakeBack(given))
             }
             Act::TakeOff(shown, lines) => {
                 let taken = marks.take_off(&shown.texts, lines, self.at, &texts);
