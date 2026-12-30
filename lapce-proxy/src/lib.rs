@@ -2,6 +2,7 @@
 
 mod all_work;
 pub mod buffer;
+mod clean_up;
 pub mod cli;
 pub mod disk;
 pub mod dispatch;

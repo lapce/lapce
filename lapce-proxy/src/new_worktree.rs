@@ -378,8 +378,15 @@ impl Known {
         .collect()
     }
 
-    fn is_locked(&self) -> bool {
+    pub(crate) fn is_locked(&self) -> bool {
         is_locked(&self.own)
+    }
+
+    /// Whether what stands at its place is this worktree still. It can have been moved by hand, and
+    /// something else put there.
+    pub(crate) fn is_there(&self) -> bool {
+        Repository::open(&self.folder)
+            .is_ok_and(|found| real(found.path()) == real(&self.own))
     }
 }
 
@@ -457,7 +464,7 @@ fn is_whole(common: &Path, branch: &str, folder: &Path, has_made_it: bool) -> bo
 }
 
 /// By the real path of as much of it as is there.
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     for above in path.ancestors() {
         if let Ok(real) = above.canonicalize() {
             let rest = path.strip_prefix(above).unwrap_or(Path::new(""));

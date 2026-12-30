@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     RequestId, RpcError, RpcMessage,
+    clean_up::Walked,
     dap_types::{
         self, DapId, RunDebugConfig, Scope, StackFrame, Stopped, ThreadId, Variable,
     },
@@ -143,6 +144,9 @@ pub enum CoreNotification {
         changed: Vec<ListedWork>,
         gone: Vec<WorkId>,
         now: i64,
+    },
+    WorktreeWalked {
+        walked: Walked,
     },
     /// What GitHub has told of the repositories that this one has remotes of, all of them each time.
     FromGithub {

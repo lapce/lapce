@@ -1,6 +1,7 @@
 #![allow(clippy::manual_clamp)]
 
 pub mod buffer;
+pub mod clean_up;
 pub mod core;
 pub mod counter;
 pub mod dap_types;

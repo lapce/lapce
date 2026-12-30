@@ -5,6 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use crossbeam_channel::{Receiver, Sender};
@@ -27,6 +28,7 @@ use super::plugin::VoltID;
 use crate::{
     RequestId, RpcError, RpcMessage,
     buffer::BufferId,
+    clean_up::{CanGo, WhatCanGo},
     dap_types::{self, DapId, RunDebugConfig, SourceBreakpoint, ThreadId},
     disk::{DiskStamp, Overwrite},
     file::{FileNodeItem, PathObject},
@@ -143,6 +145,10 @@ pub enum ProxyRequest {
     MakeWorktree {
         of: WorktreeOf,
         new: NewWorktree,
+    },
+    /// Asks what of the work that is done can be deleted, by what git and the disk have now.
+    WhatCanGo {
+        of: WhatCanGo,
     },
     /// The program that a terminal's keys go to.
     TerminalInFront {
@@ -413,6 +419,12 @@ pub enum ProxyNotification {
     LookSeldom {
         is_seldom: bool,
     },
+    /// Asks for a walk through each of these, in this order, and through no others any more. One
+    /// that began less than `within` ago will do.
+    WalkWorktrees {
+        folders: Vec<PathBuf>,
+        within: Duration,
+    },
     LspCancel {
         id: i32,
     },
@@ -496,6 +508,9 @@ pub enum ProxyResponse {
     },
     MakeWorktree {
         made: Result<MadeWorktree, NotMade>,
+    },
+    WhatCanGo {
+        can_go: Vec<CanGo>,
     },
     OpenPullRequests {
         answer: Result<OpenPullRequests, GithubError>,
@@ -822,6 +837,11 @@ impl ProxyRpcHandler {
 
     pub fn ask_github(&self) {
         self.notification(ProxyNotification::AskGithub {});
+    }
+
+    pub fn walk_worktrees(&self, folders: Vec<PathBuf>, within: Duration) {
+        let it = ProxyNotification::WalkWorktrees { folders, within };
+        self.notification(it);
     }
 
     pub fn look_seldom(&self, is_seldom: bool) {
@@ -1379,6 +1399,10 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::PlaceWorktree { of, folder }, f);
+    }
+
+    pub fn what_can_go(&self, of: WhatCanGo, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::WhatCanGo { of }, f);
     }
 
     pub fn open_pull_requests(

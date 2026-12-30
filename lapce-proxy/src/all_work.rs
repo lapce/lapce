@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
     github::{Base, Bases, LastBases},
-    new_worktree::is_being_made,
+    new_worktree::{Known, is_being_made},
     piece_of_work::{Entry, log_of, name_of},
     review::{
         COUNTED_AT_MOST, LARGEST_COUNTED, Seen, all_default_branches, changed_files,
@@ -328,6 +328,29 @@ struct Row {
     commit: Option<Oid>,
     /// Whether that is the base of its pull request, so that git's logs are not asked for another.
     is_by_github: bool,
+}
+
+/// What is found of a local branch for who would delete it.
+pub(crate) struct Branch {
+    pub(crate) id: WorkId,
+    pub(crate) tip: Oid,
+    pub(crate) is_default: bool,
+    pub(crate) in_default: InDefault,
+    /// The names of those that stand on it.
+    pub(crate) below: Vec<String>,
+}
+
+pub(crate) enum InDefault {
+    /// It has commits of its own, which came in by a merge.
+    Merged,
+    /// The default branch has its last commit, and not by a merge.
+    OnLine,
+    /// It has nothing in common with a default branch, or none is known.
+    Apart,
+    /// It has what they change, in other commits.
+    ByContent,
+    /// The branch of this name lacks some of them, and what they change if that was asked for.
+    Lacks(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -748,6 +771,69 @@ impl Looker {
         }
     }
 
+    /// The local branches as they are now, with the bases that a person chose.
+    pub(crate) fn branches(
+        workspace: &Path,
+        bases: HashMap<WorkId, ReviewBase>,
+        at_github: Bases,
+        by_content: &HashSet<WorkId>,
+    ) -> Result<Vec<Branch>> {
+        let mut looker = Self {
+            bases,
+            at_github,
+            ..Self::new(workspace)
+        };
+        looker.look_at_branches()?;
+        let repo = WorkspaceRepository::of(workspace)?.repo;
+        let mut is_in = HashSet::new();
+        for n in 0..looker.rows.len() {
+            let row = &looker.rows[n];
+            if by_content.contains(&row.id)
+                && let (Merged::ByContentOf(tip), Some(head)) =
+                    (row.merged, row.head)
+                && looker.is_in_by_content(&repo, head, tip, &|| false)?
+                    == Some(true)
+            {
+                is_in.insert(head);
+            }
+        }
+        let Self { rows, refs, .. } = &looker;
+        let refs = refs.as_ref().expect("they were looked at");
+        let is_in_another = |name: &str, tip: Oid| {
+            refs.defaults.iter().any(|(other, _, of)| {
+                let has = || repo.graph_descendant_of(*of, tip).unwrap_or(false);
+                other != name && (*of == tip || has())
+            })
+        };
+        let found = refs.branches.iter().filter_map(|(name, tip)| {
+            let id = WorkId::Branch(name.clone());
+            let row = rows.iter().find(|row| row.id == id)?;
+            let in_default = match row.merged {
+                Merged::By(_) => InDefault::Merged,
+                Merged::No if is_in_another(name, *tip) => InDefault::OnLine,
+                Merged::No => InDefault::Apart,
+                Merged::ByContentOf(_) if is_in.contains(tip) => {
+                    InDefault::ByContent
+                }
+                Merged::ByContentOf(of) => {
+                    let mut all = refs.defaults.iter();
+                    let default = all.find(|(.., tip)| *tip == of)?;
+                    InDefault::Lacks(default.1.clone())
+                }
+            };
+            let on_it = ReviewBase::Named(name.clone());
+            let below = rows.iter().filter(|row| row.base == on_it);
+            Some(Branch {
+                id,
+                tip: *tip,
+                is_default: row.is_default,
+                in_default,
+                below: below.map(|row| row.short.clone()).collect(),
+            })
+        });
+        Ok(found.collect())
+    }
+
     /// The answer to the app, with all that is known by now.
     fn all(&mut self) -> CoreNotification {
         let mut list = self.list();
@@ -1091,14 +1177,10 @@ impl Looker {
         {
             add_other(main);
         }
-        let names = repo.worktrees()?;
-        for name in names.iter().flatten().flatten() {
-            let open = || {
-                let worktree = repo.find_worktree(name).ok()?;
-                worktree.validate().ok()?;
-                Repository::open(worktree.path()).ok()
-            };
-            if let Some(other) = open() {
+        for known in Known::all(repo.commondir()) {
+            if known.is_there()
+                && let Ok(other) = Repository::open(&known.folder)
+            {
                 add_other(other);
             }
         }
@@ -1119,7 +1201,33 @@ impl Looker {
         }
     }
 
+    /// Without what cannot be read, if that is not all.
     fn arrange(&mut self, repo: &Repository, refs: &Refs) -> Result<()> {
+        let Err(err) = self.arrange_all(repo, refs) else {
+            return Ok(());
+        };
+        let can_be_read = |head: Oid| -> Result<bool> {
+            let mut walk = repo.revwalk()?;
+            walk.push(head)?;
+            for (.., tip) in &refs.defaults {
+                walk.hide(*tip)?;
+            }
+            Ok(walk.all(|commit| commit.is_ok()))
+        };
+        let can_be_read = |head: Oid| can_be_read(head).unwrap_or(false);
+        let mut rest = refs.clone();
+        rest.branches.retain(|(_, tip)| can_be_read(*tip));
+        rest.worktrees
+            .retain(|tree| tree.head.is_none_or(can_be_read));
+        let count = |refs: &Refs| refs.branches.len() + refs.worktrees.len();
+        if count(&rest) == count(refs) {
+            return Err(err);
+        }
+        tracing::debug!("{err:?}");
+        self.arrange_all(repo, &rest)
+    }
+
+    fn arrange_all(&mut self, repo: &Repository, refs: &Refs) -> Result<()> {
         self.is_to_arrange = false;
         let mut heads: HashSet<Oid> =
             refs.branches.iter().map(|(_, tip)| *tip).collect();
@@ -3195,6 +3303,62 @@ mod tests {
         let work = now(&repo).unwrap();
         assert_eq!(work.worktree, None, "its folder is gone");
         assert_eq!(told(&repo), ["work on main +2 -0"]);
+    }
+
+    #[test]
+    fn what_stands_at_the_place_of_a_worktree_is_not_taken_for_it() {
+        let mut repo = Repo::new();
+        for name in ["work", "other"] {
+            repo.git(&format!("worktree add -q ../{name} -b {name}"));
+            let folder = repo.root.with_file_name(name);
+            fs::write(folder.join(name), "1\n").unwrap();
+            repo.git_in(&folder, "add -A");
+            repo.git_in(&folder, "commit -q -m its");
+        }
+        let place = |name: &str| repo.root.with_file_name(name);
+        let [work, other, away] = ["work", "other", "away"].map(place);
+        let is_none = |repo: &Repo| {
+            let all = ["other on main +1 -0", "work on main +1 -0"];
+            assert_eq!(told(repo), all);
+            let work = seen(repo, &repo.root).remove("work").unwrap();
+            assert_eq!(work.worktree, None);
+        };
+        fs::rename(&work, &away).unwrap();
+        // A clone on the same branch, and then with a commit that is nowhere else.
+        repo.git("clone -q -b work . ../work");
+        fs::write(work.join("new"), "1\n").unwrap();
+        is_none(&repo);
+        repo.git_in(&work, "add -A");
+        repo.git_in(&work, "commit -q -m new");
+        is_none(&repo);
+        repo.git_in(&work, "checkout -q --detach");
+        is_none(&repo);
+        fs::remove_dir_all(&work).unwrap();
+        fs::rename(&other, &work).unwrap();
+        fs::write(work.join("new"), "1\n").unwrap();
+        is_none(&repo);
+        fs::rename(&work, &other).unwrap();
+        fs::rename(&away, &work).unwrap();
+        let folder = seen(&repo, &repo.root).remove("work").unwrap().worktree;
+        assert_eq!(real(&folder.unwrap()), real(&work));
+    }
+
+    #[test]
+    fn work_that_cannot_be_read_empties_no_list() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b good");
+        repo.add("good", 1);
+        for name in ["bad", "loose"] {
+            repo.git(&format!("checkout -q -b {name} main"));
+            let lost = repo.add(name, 1);
+            repo.add("last", 1);
+            let lost = format!(".git/objects/{}/{}", &lost[..2], &lost[2..]);
+            fs::remove_file(repo.root.join(lost)).unwrap();
+        }
+        repo.git("checkout -q good");
+        repo.git("worktree add -q --detach ../loose loose");
+        repo.git("branch -q -D loose");
+        assert_eq!(told(&repo), ["good on main +1 -0"]);
     }
 
     /// While git writes its files, each that is not there yet would count as a deleted one.

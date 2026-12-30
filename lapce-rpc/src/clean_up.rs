@@ -1,0 +1,299 @@
+//! What of the work that is merged or closed can be deleted without losing any of it.
+
+use std::{cmp::Reverse, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    github::PullRequestState,
+    source_control::{ReviewBase, WorkId},
+};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WhatCanGo {
+    pub work: Vec<DoneWork>,
+    /// The bases that a person chose.
+    pub bases: Vec<(WorkId, ReviewBase)>,
+    /// The folders of all window tabs on the machine of the repository.
+    pub open: Vec<PathBuf>,
+    /// What a review shows.
+    pub shown: Vec<WorkId>,
+    /// Each text that is not saved, in a tab or kept for the next start: by its file, or by the
+    /// folder it was written for if it has none.
+    pub not_saved: Vec<PathBuf>,
+    /// The folders in which a commit message is begun.
+    pub messages: Vec<PathBuf>,
+    /// Whether what git leaves out can go to a trash. Another machine has none that anybody would
+    /// look into.
+    pub has_trash: bool,
+}
+
+/// One that the list has as merged or closed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoneWork {
+    pub id: WorkId,
+    pub pull_request: Option<ItsPullRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ItsPullRequest {
+    pub number: u64,
+    pub state: PullRequestState,
+    pub head_commit: String,
+}
+
+/// The answer for one by git and by what runs. There is none for work that is never deleted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanGo {
+    pub id: WorkId,
+    /// The branch's last commit as this was found out.
+    pub commit: String,
+    pub worktree: Option<PathBuf>,
+    pub reasons: Vec<Reason>,
+}
+
+/// What a walk through the folder of a worktree has found. It can take minutes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Walked {
+    pub folder: PathBuf,
+    /// How many bytes it takes on the disk.
+    pub size: u64,
+    pub reasons: Vec<Reason>,
+}
+
+/// From what goes at once to what stays, so that the last of some is what counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tick {
+    Ticked,
+    NotAtFirst,
+    Never,
+}
+
+impl CanGo {
+    /// What stands against it, the most important first.
+    pub fn against<'a>(&'a self, walked: Option<&'a Walked>) -> Vec<&'a Reason> {
+        let of_walk = walked.into_iter().flat_map(|walked| &walked.reasons);
+        let mut all: Vec<_> = self.reasons.iter().chain(of_walk).collect();
+        all.sort_by_key(|reason| Reverse(reason.tick()));
+        all
+    }
+
+    /// None while it hangs on a walk through its folder that has not ended.
+    pub fn tick(&self, walked: Option<&Walked>) -> Option<Tick> {
+        let all = self.against(walked);
+        let tick = all.first().map_or(Tick::Ticked, |reason| reason.tick());
+        let is_known = self.worktree.is_none() || walked.is_some();
+        (is_known || tick == Tick::Never).then_some(tick)
+    }
+}
+
+/// What git has begun and not ended.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Stopped {
+    Rebase,
+    Merge,
+    Bisect,
+    CherryPick,
+    Revert,
+    Am,
+}
+
+impl Stopped {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rebase => "rebase",
+            Self::Merge => "merge",
+            Self::Bisect => "bisect",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+            Self::Am => "am",
+        }
+    }
+}
+
+/// Names are as a person reads them, and are to be cleaned before they are shown.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Reason {
+    /// It could not be looked at, by the words of what failed.
+    NotKnown(String),
+    /// Files that are changed or new.
+    NotCommitted(usize),
+    /// Files that git was told to skip, so that it does not tell of changes.
+    Skipped(Vec<String>),
+    HasStopped(Stopped),
+    /// One in another worktree goes back to the branch as it ends.
+    GoesBack(Stopped),
+    /// How many commits the pull request does not have.
+    NotInPullRequest {
+        count: usize,
+        number: u64,
+    },
+    /// Which commits it has cannot be told, as its last one is not here.
+    NotAtPullRequest {
+        number: u64,
+    },
+    /// The default branch of this name does not have all of it, and no pull request is known.
+    NotInBase(String),
+    /// The default branch has what it changes, but not its commits.
+    MergedAsOthers,
+    /// In how many files.
+    NotSaved(usize),
+    HasMessage,
+    /// By this name one that is deleted would be the branch itself.
+    HasOtherName(String),
+    HasSubmodule,
+    /// A repository of its own, with its place in the folder.
+    HasClone(String),
+    /// A folder in it that cannot be read or written.
+    NoAccess(String),
+    /// A file or folder in it that nobody can delete until it is unlocked.
+    Locked(String),
+    HasWorktree,
+    /// Another disk is mounted in the folder.
+    HasDisk,
+    /// The folder of the worktree is not there.
+    NoFolder,
+    /// A program that runs in the folder.
+    Runs(String),
+    /// Files that git says are not changed, as the filter of this name takes the difference out.
+    Filtered {
+        filter: String,
+        names: Vec<String>,
+    },
+    /// What git leaves out, where there is no trash for it.
+    NoTrash(Vec<String>),
+    /// What git leaves out and is no build folder.
+    LeftOut(Vec<String>),
+    Closed,
+    /// Another branch that stands on it.
+    StoodOnBy(String),
+    ChangedToday,
+    /// Whether a program runs in the folder cannot be told.
+    ProgramsNotSeen,
+}
+
+impl Reason {
+    pub fn tick(&self) -> Tick {
+        match self {
+            Self::LeftOut(_)
+            | Self::Filtered { .. }
+            | Self::MergedAsOthers
+            | Self::Closed
+            | Self::StoodOnBy(_)
+            | Self::ChangedToday
+            | Self::ProgramsNotSeen => Tick::NotAtFirst,
+            _ => Tick::Never,
+        }
+    }
+
+    /// Short enough for a row.
+    pub fn words(&self) -> String {
+        match self {
+            Self::NotKnown(_) => "git can't read it".to_string(),
+            Self::NotCommitted(count) => format!("{} not committed", files(*count)),
+            Self::NotSaved(count) => format!("text not saved in {}", files(*count)),
+            Self::HasMessage => "commit message begun".to_string(),
+            Self::Skipped(names) => format!("git skips {}", some_of(names)),
+            Self::HasStopped(what) => format!("unfinished {}", what.name()),
+            Self::GoesBack(what) => format!("a {} stands on it", what.name()),
+            Self::NotInPullRequest { count: 1, number } => {
+                format!("1 commit not in #{number}")
+            }
+            Self::NotInPullRequest { count, number } => {
+                format!("{count} commits not in #{number}")
+            }
+            Self::NotAtPullRequest { number } => format!("differs from #{number}"),
+            Self::NotInBase(base) => format!("commits not in {base}"),
+            Self::MergedAsOthers => "merged as other commits".to_string(),
+            Self::HasOtherName(name) => format!("{name} is another name of it"),
+            Self::HasSubmodule => "has a submodule".to_string(),
+            Self::HasWorktree => "has a worktree in it".to_string(),
+            Self::HasClone(_) => "has a repository in it".to_string(),
+            Self::HasDisk => "has a mounted disk in it".to_string(),
+            Self::NoAccess(_) => "can't read all of it".to_string(),
+            Self::Locked(_) => "has a locked file in it".to_string(),
+            Self::NoFolder => "folder not found".to_string(),
+            Self::Runs(program) => format!("{program} runs in it"),
+            Self::Filtered { .. } => "a filter hides changes".to_string(),
+            Self::NoTrash(names) => format!("no trash here for {}", some_of(names)),
+            Self::LeftOut(names) if names.len() == 1 => {
+                format!("{} is not in git", names[0])
+            }
+            Self::LeftOut(names) => format!("{} not in git", some_of(names)),
+            Self::Closed => "closed without a merge".to_string(),
+            Self::StoodOnBy(branch) => format!("{branch} stands on it"),
+            Self::ChangedToday => "changed in the last day".to_string(),
+            Self::ProgramsNotSeen => "can't see what runs in it".to_string(),
+        }
+    }
+}
+
+fn files(count: usize) -> String {
+    match count {
+        1 => "1 file".to_string(),
+        _ => format!("{count} files"),
+    }
+}
+
+/// The first of them, and how many more there are.
+fn some_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, others @ ..] => format!("{first} and {} more", others.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CanGo, Reason, Tick, Walked};
+    use crate::source_control::WorkId;
+
+    #[test]
+    fn the_strictest_reason_counts() {
+        let mut work = CanGo {
+            id: WorkId::Branch("refs/heads/a".to_string()),
+            commit: String::new(),
+            worktree: None,
+            reasons: Vec::new(),
+        };
+        assert_eq!(work.tick(None), Some(Tick::Ticked));
+        work.reasons = vec![Reason::Closed];
+        assert_eq!(work.tick(None), Some(Tick::NotAtFirst));
+        work.reasons.push(Reason::HasWorktree);
+        assert_eq!(work.tick(None), Some(Tick::Never));
+        let sorted = [&Reason::HasWorktree, &Reason::Closed];
+        assert_eq!(work.against(None), sorted);
+
+        // Not before its folder was walked through, unless it stays whatever is found.
+        work.worktree = Some("a".into());
+        assert_eq!(work.tick(None), Some(Tick::Never));
+        work.reasons = vec![Reason::Closed];
+        assert_eq!(work.tick(None), None);
+        let mut walked = Walked::default();
+        assert_eq!(work.tick(Some(&walked)), Some(Tick::NotAtFirst));
+        walked.reasons.push(Reason::NoAccess("b".to_string()));
+        assert_eq!(work.tick(Some(&walked)), Some(Tick::Never));
+        let all = [&walked.reasons[0], &Reason::Closed];
+        assert_eq!(work.against(Some(&walked)), all);
+    }
+
+    #[test]
+    fn names_and_counts_are_said_as_one_does() {
+        let names = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let words = |reason: Reason| reason.words();
+        let one = names(&[".env"]);
+        assert_eq!(words(Reason::LeftOut(one.clone())), ".env is not in git");
+        assert_eq!(words(Reason::NoTrash(one)), "no trash here for .env");
+        let more = names(&[".env", "a", "b"]);
+        assert_eq!(words(Reason::LeftOut(more)), ".env and 2 more not in git");
+        assert_eq!(words(Reason::NotCommitted(1)), "1 file not committed");
+        assert_eq!(words(Reason::NotCommitted(2)), "2 files not committed");
+        assert_eq!(words(Reason::NotSaved(2)), "text not saved in 2 files");
+        let lacks = |count| Reason::NotInPullRequest { count, number: 7 };
+        assert_eq!(words(lacks(1)), "1 commit not in #7");
+        assert_eq!(words(lacks(3)), "3 commits not in #7");
+    }
+}
