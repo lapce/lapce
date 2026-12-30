@@ -54,6 +54,9 @@ struct Known {
     default_branch: Option<String>,
     parent: Option<GithubRepository>,
     open: Option<usize>,
+    /// What GitHub said of a part that it did not give, of the lists and of the branches.
+    #[serde(default)]
+    said: [Option<GithubError>; 2],
     /// The numbers of those in the lists of the first question.
     listed: Vec<u64>,
     heads: BTreeMap<String, OfHead>,
@@ -101,7 +104,7 @@ impl Kept {
     ) -> Option<FromGithub> {
         let on_disk = self.read(&found.repository);
         let known = on_disk.by_login.get(&on_disk.last)?;
-        Some(known.told(found, branches, &on_disk.last, None))
+        Some(known.told(found, branches, &on_disk.last, known.said()))
     }
 
     /// Without a login there is no question, only what is kept.
@@ -126,13 +129,16 @@ impl Kept {
         gh: &Gh,
         found: &Found,
         branches: &[Branch],
-    ) -> Result<FromGithub> {
+    ) -> FromGithub {
         let of = &found.repository;
-        let _lock = self.lock(of)?;
+        // Without it two windows can ask at once, and nothing worse.
+        let lock = self.lock(of);
+        if let Err(err) = &lock {
+            tracing::error!("{}: {err:#}", self.folder.display());
+        }
         let mut on_disk = self.read(of);
         let mut login = on_disk.last.clone();
         let mut known = on_disk.by_login.remove(&login).unwrap_or_default();
-        let mut error = None;
         if !is_younger(known.asked, self.young) {
             let answer = gh.ask(&of.host, &about(of));
             match answer.and_then(|answer| About::of(&of.host, answer)) {
@@ -145,17 +151,20 @@ impl Kept {
                         known = on_disk.by_login.remove(&login).unwrap_or_default();
                     }
                     let is_seen = about.repository.is_some();
-                    error = known.take(about);
+                    let error = known.take(about);
                     if !is_seen {
-                        return Ok(known.told(found, branches, &login, error));
+                        return known.told(found, branches, &login, error);
                     }
+                    known.said = [error, None];
                 }
                 Err(err) => {
-                    return Ok(known.told(found, branches, &login, Some(err)));
+                    return known.told(found, branches, &login, Some(err));
                 }
             }
         }
         let wanted = known.wanted(of, branches, self.young);
+        let [_, of_branches] = &mut known.said;
+        let mut error = of_branches.take().filter(|_| wanted.is_empty());
         let mut asked = Vec::new();
         let mut ask = |heads: &[String], is_worked_out: bool| {
             let answer = gh.ask(&of.host, &of_heads(of, heads, is_worked_out));
@@ -192,12 +201,15 @@ impl Kept {
                 known.put(of);
             }
         }
+        known.said[1] = error;
         known.forget(of, branches);
-        let told = known.told(found, branches, &login, error);
+        let told = known.told(found, branches, &login, known.said());
         on_disk.last = login.clone();
         on_disk.by_login.insert(login, known);
-        self.write(of, &on_disk)?;
-        Ok(told)
+        if let Err(err) = self.write(of, &on_disk) {
+            tracing::error!("{}: {err:#}", self.folder.display());
+        }
+        told
     }
 
     fn path(&self, of: &GithubRepository, ending: &str) -> PathBuf {
@@ -290,6 +302,10 @@ impl Known {
             }
             None => self.pull_requests.push(new),
         }
+    }
+
+    fn said(&self) -> Option<GithubError> {
+        self.said.iter().flatten().next().cloned()
     }
 
     /// Gives what GitHub says of a part that it did not give. That part stays as it was known.

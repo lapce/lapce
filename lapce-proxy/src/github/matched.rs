@@ -256,9 +256,9 @@ mod tests {
         let mut merged = of(9, "work", &tip, "lapce");
         merged.state = PullRequestState::Merged;
         let mut all = vec![
-            of(3, "work", &tip, "lapce"),
-            merged.clone(),
             of(7, "work", &tip, "lapce"),
+            merged.clone(),
+            of(3, "work", &tip, "lapce"),
         ];
         let origin = [("origin", "lapce")];
         let of_all = |all: &Vec<PullRequest>| told(&origin, all.clone());

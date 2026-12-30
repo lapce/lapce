@@ -530,6 +530,19 @@ mod tests {
     }
 
     #[test]
+    fn rows_of_one_time_keep_their_places() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        data.receive(&all(vec![work(2), work(1)]), 1);
+        assert_eq!(shown(&data), ["b1", "b2"]);
+        let mut later = work(2);
+        later.changed = work(1).changed;
+        data.receive_changes(&[later], &[], 2);
+        assert_eq!(shown(&data), ["b1", "b2"]);
+        cx.dispose();
+    }
+
+    #[test]
     fn what_is_merged_or_closed_is_done_unless_something_came_after() {
         let row = |state, is_merged, has_changes, not_pushed| {
             let mut git = work(1);

@@ -7,7 +7,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
-    github::{FromGithub, GithubError, OfBranch},
+    github::{FromGithub, OfBranch},
 };
 use parking_lot::Mutex;
 
@@ -175,10 +175,7 @@ fn ask(
         let of = &found[n];
         let from = match &logins[&of.repository.host] {
             Err(err) => kept.told_with(of, &branches, err.clone()),
-            Ok(()) => kept.ask(gh, of, &branches).unwrap_or_else(|err| {
-                let error = GithubError::Other(format!("{err:#}"));
-                kept.told_with(of, &branches, error)
-            }),
+            Ok(()) => kept.ask(gh, of, &branches),
         };
         if let Some(parent) = &from.parent
             && !of.remotes.is_empty()
@@ -228,7 +225,7 @@ mod tests {
         fs,
         io::Write,
         os::unix::fs::PermissionsExt,
-        path::Path,
+        path::{Path, PathBuf},
         process::{Command, Stdio},
         thread,
         time::Duration,
@@ -265,6 +262,7 @@ while ! mkdir "asked-$n" 2>/dev/null; do n=$((n + 1)); done
 cat > "asked-$n/question"
 [ -e slow ] && sleep 0.5
 [ -e hangs ] && exec sleep 100
+[ -e floods ] && . ./floods
 answer="answer-$n"
 [ -e "$answer" ] || answer=answer
 cat "$answer"
@@ -878,5 +876,94 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         let told = setup.ask_with(&gh).pop().unwrap();
         assert_eq!(told[0].error, Some(GithubError::NotReached));
         assert!(begun.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn one_that_writes_without_end_is_ended_long_before_its_time() {
+        for floods in [
+            "exec cat /dev/zero",
+            "exec cat /dev/zero >&2",
+            "head -c 20000000 /dev/zero; exit 0",
+        ] {
+            let setup = Setup::of_lapce();
+            setup.put("floods", floods);
+            let program = setup.folder.path().join("gh").into_os_string();
+            let gh = Gh::of_tests(program, Duration::from_secs(100));
+            let begun = std::time::Instant::now();
+            let told = setup.ask_with(&gh).pop().unwrap();
+            let words = "gh writes more than an answer can have.";
+            assert_eq!(told[0].error, Some(GithubError::Other(words.to_string())));
+            assert!(begun.elapsed() < Duration::from_secs(50), "by its time");
+        }
+    }
+
+    #[test]
+    fn a_word_on_a_part_of_an_answer_stays_with_it() {
+        let mut setup = Setup::of_lapce();
+        setup.repo.git("branch work");
+        setup.pushed("work");
+        let with_a_word = |answer: &str, words: &str| {
+            let mut answer: Value = serde_json::from_str(answer).unwrap();
+            answer["errors"] = json!([{"type": "FORBIDDEN", "message": words}]);
+            answer.to_string()
+        };
+        let no_branch = r#"{"data":{"repository":{"h0":{"nodes":[]}}}}"#;
+        let other = |words: &str| Some(GithubError::Other(words.to_string()));
+        setup.answers(1, &with_a_word(&about(&[]), "Of the parent."));
+        setup.answers(2, no_branch);
+        let first = setup.ask_one();
+        assert_eq!(first.error, other("Of the parent."));
+        setup.young = Duration::from_secs(1000);
+        for _ in 0..2 {
+            assert_eq!(setup.ask_one(), first);
+        }
+        assert_eq!(setup.questions().len(), 2);
+        // One of the branches' own.
+        setup.young = Duration::ZERO;
+        setup.answers(3, &about(&[]));
+        setup.answers(4, &with_a_word(no_branch, "Of the branches."));
+        assert_eq!(setup.ask_one().error, other("Of the branches."));
+        setup.young = Duration::from_secs(1000);
+        assert_eq!(setup.ask_one().error, other("Of the branches."));
+        assert_eq!(setup.questions().len(), 4);
+        setup.repo.git("branch another");
+        setup.pushed("another");
+        setup.answers(5, no_branch);
+        assert_eq!(setup.ask_one().error, None, "they were asked for anew");
+        setup.young = Duration::ZERO;
+        setup.answers(6, &about(&[]));
+        let of_two =
+            r#"{"data":{"repository":{"h0":{"nodes":[]},"h1":{"nodes":[]}}}}"#;
+        setup.answers(7, &with_a_word(of_two, "Of the branches."));
+        assert_eq!(setup.ask_one().error, other("Of the branches."));
+        for name in ["work", "another"] {
+            setup.repo.git(&format!("branch -q -D {name}"));
+        }
+        setup.answers(8, &about(&[]));
+        assert_eq!(setup.ask_one().error, None, "there are none any more");
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_kept_is_told() {
+        let setup = Setup::of_lapce();
+        let kept = setup.folder.path().join("kept/github");
+        let first = setup.ask_one();
+        assert_eq!(first.pull_requests.len(), 4);
+        let mut files = files_below(&kept).into_iter();
+        let is_json = |file: &PathBuf| file.extension() == Some("json".as_ref());
+        let file = files.find(is_json).unwrap();
+        // In the way of the file, and then of the folder.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(file.join("within")).unwrap();
+        for n in 2..4 {
+            if n == 3 {
+                fs::remove_dir_all(&kept).unwrap();
+                fs::write(&kept, "").unwrap();
+            }
+            setup.answers(n, include_str!("github/recorded/about.json"));
+            let told = setup.ask_one();
+            assert_eq!(told.error, None);
+            assert_eq!(told.pull_requests, first.pull_requests);
+        }
     }
 }
