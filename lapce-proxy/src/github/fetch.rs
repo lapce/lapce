@@ -36,6 +36,16 @@ fn can_be(name: &str) -> bool {
     !name.starts_with('-') && name != "@" && Reference::is_valid_name(&full(name))
 }
 
+/// Those that the branch of `pr` can have here, and the one for where none of them can be: a branch
+/// by the name of the author is in the way of all of theirs.
+fn names_for(pr: &PullRequest) -> (Vec<String>, String) {
+    let author = pr.author.as_ref().or(pr.head_owner.as_ref());
+    let with_author = author.map(|author| format!("{author}/{}", pr.head));
+    let names = [Some(pr.head.clone()), with_author].into_iter().flatten();
+    let names = names.filter(|name| can_be(name)).collect();
+    (names, format!("pull-{}", pr.number))
+}
+
 /// The full name of the branch that `pr` would have here: that of its head, or if that is taken with
 /// its author before it, or that with a number after it.
 pub(crate) fn branch_for(repo: &Repository, pr: &PullRequest) -> Result<String> {
@@ -60,13 +70,8 @@ pub(crate) fn branch_for(repo: &Repository, pr: &PullRequest) -> Result<String> 
             .iter()
             .all(|taken| !is_over(taken, &name) && !is_over(&name, taken))
     };
-    let author = pr.author.as_ref().or(pr.head_owner.as_ref());
-    let with_author = author.map(|author| format!("{author}/{}", pr.head));
-    let names = [Some(pr.head.clone()), with_author].into_iter().flatten();
-    let names: Vec<_> = names.filter(|name| can_be(name)).collect();
+    let (names, last) = names_for(pr);
     let with_number = |name: String| (2..1_000).map(move |n| format!("{name}-{n}"));
-    // A branch by the name of the author is in the way of all of theirs.
-    let last = format!("pull-{}", pr.number);
     let mut all = names
         .iter()
         .cloned()
@@ -125,7 +130,7 @@ impl Source {
     }
 }
 
-/// The worktree of a branch that follows what that of `pr` would follow.
+/// The worktree of a branch that has the name and follows what that of `pr` would.
 pub(crate) fn worktree_of(
     repo: &Repository,
     to: &GithubRepository,
@@ -134,6 +139,14 @@ pub(crate) fn worktree_of(
     let source = Source::of(repo, to, pr)?;
     let config = repo.config()?.snapshot()?;
     let worktrees = Known::all(repo.commondir());
+    let (names, last) = names_for(pr);
+    // One that was begun from the branch of `pr` can follow the same.
+    let is_its_name = |name: &str| {
+        let is = |name: &str| name == last || names.iter().any(|of| of == name);
+        let is_number = |n: &str| n.bytes().all(|of| of.is_ascii_digit());
+        let without = name.rsplit_once('-').filter(|(_, n)| is_number(n));
+        is(name) || without.is_some_and(|(name, _)| is(name))
+    };
     for branch in repo.branches(Some(BranchType::Local))? {
         let (branch, _) = branch?;
         let Ok(Some(name)) = branch.name() else {
@@ -143,7 +156,10 @@ pub(crate) fn worktree_of(
             let key = format!("branch.{name}.{key}");
             config.get_str(&key).is_ok_and(|of| of == value)
         };
-        if !is("merge", &source.name) || !is("remote", &source.from) {
+        if !is_its_name(name)
+            || !is("merge", &source.name)
+            || !is("remote", &source.from)
+        {
             continue;
         }
         let its = |of: &&Known| holds(&of.own, &full(name)) && of.folder.is_dir();
@@ -242,8 +258,11 @@ fn fetch_by<'a>(
     let fetch_from = |mut command: Command, from: &str| {
         command
             .current_dir(repo.path())
+            // Without an index git tells no progress of a pack that is small in number.
+            .args(["-c", "fetch.unpackLimit=1"])
             .args(["fetch", "--progress", "--no-tags"])
-            .args(["--no-recurse-submodules", "--"])
+            // Its upkeep would be quiet too, where a person has it wait for that.
+            .args(["--no-auto-gc", "--no-recurse-submodules", "--"])
             .args([from, &format!("+{}:{place}", source.name)]);
         let Some((status, words)) = run_git(&mut command, Some(stalls_after))?
         else {
@@ -648,8 +667,10 @@ mod tests {
         setup.repo.git(&ssh);
         let git = setup.git("http://127.0.0.1:1/");
         let pr = pull_request(7, "patch-1");
+        let of_a_killed_one = format!("update-ref {FETCHED}1000-7-0 HEAD");
+        setup.repo.git(&of_a_killed_one);
         assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
-        assert_eq!(setup.read("env"), "0 force lapce-has-nobody-to-ask\n");
+        assert_eq!(setup.read("env"), "0 never lapce-has-nobody-to-ask\n");
         assert_eq!(setup.follows("patch-1"), ["origin", "refs/pull/7/head"]);
     }
 
@@ -753,7 +774,10 @@ mod tests {
         let folder = setup.beside.path().display().to_string();
         setup.program(
             "ssh",
-            &format!("ps -o pgid= -p $$ > {folder}/group\nsleep 300 &\nsleep 300"),
+            &format!(
+                "trap 'echo > {folder}/told' TERM\n\
+                 ps -o pgid= -p $$ > {folder}/group\nsleep 300 &\nsleep 300"
+            ),
         );
         setup
             .repo
@@ -768,6 +792,7 @@ mod tests {
         assert_eq!(host, None, "a login is not what is missing");
         assert_eq!(words, "GitHub has not answered for two minutes.");
         assert!(begun.elapsed() < Duration::from_secs(30));
+        assert_eq!(setup.read("told"), "\n", "it can take its files away");
         let group = setup.read("group").trim().to_string();
         assert!(!group.is_empty());
         let left = Command::new("ps")
@@ -789,19 +814,43 @@ mod tests {
     fn a_fetch_that_goes_on_is_waited_for() {
         let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
         let folder = setup.beside.path().display().to_string();
-        let steps = "for n in 1 2 3 4 5 6; do echo \"$n\" >&2; sleep 0.4; done";
+        // Few objects, which git unpacks without a word if it is let.
+        let mut random = 1_u64;
+        let big = std::iter::repeat_with(|| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random.to_le_bytes()
+        });
+        let big: Vec<u8> = big.take(300_000).flatten().collect();
+        let tree = setup.beside.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("big"), big).unwrap();
+        let github = setup.beside.path().join("lapce/lapce.git");
+        let mut git_there = |words: &str| setup.repo.git_in(&github, words);
+        git_there(&format!("--work-tree={} add big", tree.display()));
+        let tree = git_there("write-tree");
+        let commit = git_there(&format!("commit-tree -p main -m x {tree}"));
+        git_there(&format!("update-ref refs/pull/7/head {commit}"));
         setup.program(
             "ssh",
-            &format!("{steps}\ngit-upload-pack {folder}/lapce/lapce.git"),
+            &format!(
+                "git-upload-pack {folder}/lapce/lapce.git | while\n\
+                 dd bs=65536 count=1 of={folder}/some 2>/dev/null\n\
+                 [ -s {folder}/some ]\n\
+                 do cat {folder}/some; sleep 0.25; done"
+            ),
         );
         setup
             .repo
             .git(&format!("config core.sshCommand {folder}/ssh"));
         setup.repo.git("config ssh.variant simple");
-        setup.stalls_after = Duration::from_secs(2);
+        setup.stalls_after = Duration::from_secs(4);
         let git = setup.git("http://127.0.0.1:1/");
         let pr = pull_request(7, "patch-1");
+        let begun = Instant::now();
         assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+        assert!(begun.elapsed() > setup.stalls_after * 2);
     }
 
     #[test]
@@ -868,7 +917,20 @@ mod tests {
             assert!(matches!(place(), PlaceOfWorktree::New(_)), "{key}");
             setup.repo.git(&format!("config {key} {}", before.trim()));
         }
+        // One that was begun from it.
+        setup.repo.git("branch -m patch-1 child");
+        assert!(matches!(place(), PlaceOfWorktree::New(_)));
+        for own in ["mossy/patch-1", "mossy/patch-1-2", "pull-7", "patch-1"] {
+            let before = setup.repo.git_in(&new.folder, "branch --show-current");
+            setup.repo.git(&format!("branch -m {before} {own}"));
+            assert!(matches!(place(), PlaceOfWorktree::There(_)), "{own}");
+        }
+        setup.repo.git_in(&new.folder, "switch -q --detach");
+        assert!(matches!(place(), PlaceOfWorktree::New(_)), "elsewhere");
+        setup.repo.git_in(&new.folder, "switch -q patch-1");
         assert!(matches!(place(), PlaceOfWorktree::There(_)));
+        fs::remove_dir_all(&new.folder).unwrap();
+        assert!(matches!(place(), PlaceOfWorktree::New(_)), "gone");
     }
 
     #[test]

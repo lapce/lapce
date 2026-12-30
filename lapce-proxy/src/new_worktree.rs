@@ -195,11 +195,12 @@ pub(crate) fn run_git(
 ) -> Result<Option<(ExitStatus, String)>> {
     // Nobody is there to answer, neither at a terminal nor in a window of its own. On Windows ssh
     // would ask at the hidden console of git, so it is to ask a program, and there is none.
+    let ask_by_program = if cfg!(windows) { "force" } else { "never" };
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")
-        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("SSH_ASKPASS_REQUIRE", ask_by_program)
         .env("SSH_ASKPASS", "lapce-has-nobody-to-ask");
     of_no_repository(command);
     outlive_lapce(command);
