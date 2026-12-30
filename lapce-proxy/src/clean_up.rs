@@ -108,6 +108,9 @@ struct Looks<'a> {
     worktrees: Vec<Place>,
     /// Names that stand for another branch, each with that one.
     aliases: Vec<(String, String)>,
+    /// Names in use that no branch has by letter, in lower case, each with the commit that it leads
+    /// to. Where the disk does not tell cases or accents apart one can be a branch all the same.
+    other_names: Vec<(String, Option<Oid>)>,
     /// The folders of the window tabs.
     open: Vec<PathBuf>,
     not_saved: Vec<PathBuf>,
@@ -127,13 +130,25 @@ impl<'a> Looks<'a> {
             let folder = real(&known.folder);
             Place { known, folder }
         });
-        let aliases = repo.references_glob("refs/heads/*")?.filter_map(|branch| {
-            let branch = branch.ok()?;
-            let name = |name: Result<&str, _>| Some(name.ok()?.to_string());
-            let target = branch.symbolic_target().ok()??.to_string();
-            Some((name(branch.name())?, target))
-        });
-        let aliases = aliases.collect();
+        let worktrees: Vec<_> = worktrees.collect();
+        let mut names = HashSet::new();
+        let mut aliases = Vec::new();
+        for branch in repo.references_glob("refs/heads/*")?.flatten() {
+            let Ok(name) = branch.name() else {
+                continue;
+            };
+            names.insert(name.to_string());
+            if let Ok(Some(target)) = branch.symbolic_target() {
+                aliases.push((name.to_string(), target.to_string()));
+            }
+        }
+        let all_own = worktrees.iter().map(|place| place.known.own.as_path());
+        let all_own = all_own.chain([repo.commondir()]);
+        let other_names = all_own
+            .flat_map(folder::names)
+            .filter(|name| !names.contains(name))
+            .map(|name| (name.to_lowercase(), repo.refname_to_id(&name).ok()));
+        let other_names = other_names.collect();
         let open = of.open.iter().map(PathBuf::as_path).chain([workspace]);
         let all_real = |all: &[PathBuf]| all.iter().map(|path| real(path)).collect();
         Ok(Self {
@@ -141,9 +156,10 @@ impl<'a> Looks<'a> {
             messages: all_real(&of.messages),
             machine,
             main: main.workdir().map(real),
-            worktrees: worktrees.collect(),
+            worktrees,
             open: open.map(real).collect(),
             aliases,
+            other_names,
             repo,
             of,
         })
@@ -154,7 +170,12 @@ impl<'a> Looks<'a> {
         let WorkId::Branch(name) = &branch.id else {
             return None;
         };
+        let lower = name.to_lowercase();
+        let is_it = |(other, commit): &(String, Option<Oid>)| {
+            *other == lower || *commit == Some(branch.tip)
+        };
         if branch.is_default
+            || self.other_names.iter().any(is_it)
             || self.of.shown.contains(&branch.id)
             || self.aliases.iter().any(|(alias, _)| alias == name)
             || is_checked_out(self.repo.commondir(), name)
@@ -400,7 +421,7 @@ mod tests {
         fn merged(&mut self, name: &str) -> PathBuf {
             let folder = self.branch(name);
             self.merge(name);
-            folder
+            folder.canonicalize().unwrap()
         }
 
         fn merge(&mut self, name: &str) {
@@ -674,6 +695,67 @@ mod tests {
         }
     }
 
+    /// By a setting that is right on the disk that the clone was copied from.
+    #[test]
+    fn a_new_file_by_a_known_name_in_another_case_stays() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        setup.repo.git("config core.ignorecase true");
+        if folder.join(".GIT").exists() {
+            // There the rule for "target" is one for this folder too.
+            fs::create_dir(folder.join("Target")).unwrap();
+            tag(&folder.join("Target"));
+            assert_eq!(setup.told("in", None), ticked());
+            return;
+        }
+        fs::write(folder.join("Config.toml"), "mine\n").unwrap();
+        let seen = setup.repo.git_in(&folder, "status --porcelain");
+        assert_eq!(seen, "", "it is hidden from git");
+        assert_eq!(setup.told("in", None), never("1 file not committed"));
+    }
+
+    /// Where the disk does not tell cases or accents apart, git goes to a branch by any of its names
+    /// and notes the one that was typed.
+    #[test]
+    fn a_branch_in_hand_by_another_writing_of_its_name_stays() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        setup.merged("free");
+        let root = setup.repo.root.clone();
+        let own = Repository::open(&folder).unwrap().path().to_path_buf();
+        for own in [&own, &root.join(".git")] {
+            let head = fs::read(own.join("HEAD")).unwrap();
+            fs::write(own.join("HEAD"), "ref: refs/heads/IN\n").unwrap();
+            assert_eq!(setup.ask("in", None), None, "{own:?}");
+            assert!(setup.ask("free", None).is_some());
+            // A name that is in no list, and has the commit.
+            setup.repo.git("update-ref refs/other/in in");
+            fs::write(own.join("HEAD"), "ref: refs/other/in\n").unwrap();
+            assert_eq!(setup.ask("in", None), None, "{own:?}");
+            assert!(setup.ask("free", None).is_some());
+            setup.repo.git("update-ref -d refs/other/in");
+            fs::write(own.join("HEAD"), head).unwrap();
+            assert_eq!(setup.told("in", None), ticked());
+
+            for (file, name) in [
+                ("rebase-merge/head-name", "refs/heads/IN"),
+                ("rebase-apply/head-name", "refs/heads/IN"),
+                ("BISECT_START", "IN"),
+            ] {
+                let file = own.join(file);
+                let begun = file.parent().unwrap().to_path_buf();
+                fs::create_dir_all(&begun).unwrap();
+                fs::write(&file, format!("{name}\n")).unwrap();
+                assert_eq!(setup.ask("in", None), None, "{file:?}");
+                fs::remove_file(&file).unwrap();
+                if begun != *own {
+                    fs::remove_dir(&begun).unwrap();
+                }
+                assert_eq!(setup.told("in", None), ticked());
+            }
+        }
+    }
+
     #[test]
     fn what_a_filter_hides_from_git_is_told() {
         let mut setup = Setup::new();
@@ -715,8 +797,10 @@ mod tests {
         setup.merge("in");
         assert_eq!(setup.told("in", None), ticked());
 
-        for name in ["a b.note", "a/b.note", "c.other"] {
-            fs::write(folder.join(name), "text\noutput 1\n").unwrap();
+        for name in ["a b.note", "a/b.note", "c.other", "same.note"] {
+            if name != "same.note" {
+                fs::write(folder.join(name), "text\noutput 1\n").unwrap();
+            }
             // git reads one again, through its filter, that is as young as the index.
             let file = fs::File::options().write(true).open(folder.join(name));
             let old = SystemTime::now() - Duration::from_secs(60 * 60);
@@ -1035,6 +1119,52 @@ mod tests {
         let mut names = names.clone();
         names.sort();
         assert_eq!(Reason::LeftOut(names).words(), words);
+    }
+
+    #[test]
+    fn what_finder_writes_into_each_folder_does_not_count() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        fs::create_dir(folder.join("a")).unwrap();
+        let finders = b"\0\0\0\x01Bud1\0\0\x10\0";
+        let today = setup.now;
+        let write = |name: &str, text: &[u8]| {
+            let mut file = fs::File::create(folder.join(name)).unwrap();
+            std::io::Write::write_all(&mut file, text).unwrap();
+            file.set_modified(today).unwrap();
+        };
+        let both = [".DS_Store", "a/.DS_Store"];
+        let exclude = setup.repo.root.join(".git/info/exclude");
+        for (rules, told) in [
+            ("", never("2 files not committed")),
+            (
+                ".DS_Store\n",
+                not_at_first(".DS_Store and 1 more not in git"),
+            ),
+        ] {
+            fs::write(&exclude, rules).unwrap();
+            for name in both {
+                write(name, finders);
+            }
+            assert_eq!(setup.told("in", None), ticked());
+            // Another's of that name.
+            for text in [&b""[..], b"\0\0\0\x01Bud", b"\0\0\0\x01Bud2"] {
+                for name in both {
+                    write(name, text);
+                }
+                let mut told = told.clone();
+                told.1.push("changed in the last day".to_string());
+                assert_eq!(setup.told("in", None), told);
+            }
+        }
+        fs::remove_dir_all(folder.join("a")).unwrap();
+        fs::write(&exclude, "").unwrap();
+        // One that git has is as any other.
+        setup.repo.git_in(&folder, "add -A");
+        setup.repo.git_in(&folder, "commit -q -m its");
+        setup.merge("in");
+        write(".DS_Store", finders);
+        assert_eq!(setup.told("in", None), never("1 file not committed"));
     }
 
     #[cfg(unix)]

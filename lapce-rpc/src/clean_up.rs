@@ -146,6 +146,8 @@ pub enum Reason {
     HasClone(String),
     /// A folder in it that cannot be read or written.
     NoAccess(String),
+    /// A file or folder in it that nobody can delete until it is unlocked.
+    Locked(String),
     HasWorktree,
     /// Another disk is mounted in the folder.
     HasDisk,
@@ -209,6 +211,7 @@ impl Reason {
             Self::HasClone(_) => "has a repository in it".to_string(),
             Self::HasDisk => "has a mounted disk in it".to_string(),
             Self::NoAccess(_) => "can't read all of it".to_string(),
+            Self::Locked(_) => "has a locked file in it".to_string(),
             Self::NoFolder => "folder not found".to_string(),
             Self::Runs(program) => format!("{program} runs in it"),
             Self::Filtered { .. } => "a filter hides changes".to_string(),
