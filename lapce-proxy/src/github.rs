@@ -615,7 +615,10 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
             "checks",
             &whole(include_str!("github/recorded/checks.json")),
         );
-        setup.answers(3, &about(&[]));
+        let counts = "/data/own/nodes/0/commits/nodes/0/commit/statusCheckRollup\
+            /contexts/checkRunCountsByState";
+        let one_failed = json!([{"state": "FAILURE", "count": 1}]);
+        setup.answers(3, &about(&[(counts, one_failed)]));
         assert_eq!(of(&setup, 4304), passed);
         let questions = setup.questions_of("checks");
         assert_eq!(questions.len(), 3);
