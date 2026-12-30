@@ -151,26 +151,44 @@ fn own_name(host: &str) -> String {
     }
 }
 
+/// What a branch is called where it was pushed to.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Head {
+    pub host: String,
+    /// As "refs/heads/work" or "refs/pull/5/head".
+    pub name: String,
+}
+
 /// A branch that is here.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Branch {
-    /// What it is asked by: "refs/pull/5/head", or the names that it can have where it was pushed
-    /// to, as "refs/heads/work". That can be its own though it follows another one.
-    pub heads: Vec<String>,
+    /// What it is asked by where it is known already. One that was never pushed has none: its name
+    /// can say what nobody is to hear yet.
+    pub heads: Vec<Head>,
     /// The only repository that they are of.
     pub of: Option<GithubRepository>,
     pub commit: String,
 }
 
 impl Branch {
-    pub(super) fn is_asked_at(&self, repository: &GithubRepository) -> bool {
-        self.of.as_ref().is_none_or(|only| only == repository)
+    /// The names that it is asked by there.
+    pub(super) fn heads_at(
+        &self,
+        repository: &GithubRepository,
+    ) -> impl Iterator<Item = &String> {
+        let is_one = self.of.as_ref().is_none_or(|only| only == repository);
+        let heads = self.heads.iter().filter(move |_| is_one);
+        heads
+            .filter(|head| head.host == repository.host)
+            .map(|head| &head.name)
     }
 }
 
-/// All but the default ones, that with the latest commit first.
+/// Those that a host has, but for the default ones, that with the latest commit first. `found` are
+/// the repositories of the remotes.
 pub(super) fn branches(
     repo: &Repository,
+    found: &[Found],
     ssh: &mut SshHosts,
 ) -> Result<Vec<Branch>> {
     let config = repo.config()?.snapshot()?;
@@ -193,9 +211,9 @@ pub(super) fn branches(
         let Ok(commit) = branch.get().peel_to_commit() else {
             continue;
         };
-        let (mut heads, of) = heads(repo, &config, own, ssh);
+        let (mut heads, of) = heads(repo, found, &config, own, ssh);
         heads.retain(|head| {
-            let name = head.strip_prefix("refs/heads/");
+            let name = head.name.strip_prefix("refs/heads/");
             !name.is_some_and(is_default)
         });
         if heads.is_empty() {
@@ -209,33 +227,50 @@ pub(super) fn branches(
     Ok(all.into_iter().map(|(_, branch)| branch).collect())
 }
 
-/// By the config: the pull request that the branch `own` follows, or else the names that it can have
-/// where it was pushed to.
+/// The pull request or the branch that the branch `own` follows by the config, whose own ref can be
+/// pruned, and its own name at the hosts of remotes that have it, as one pushed without `-u`.
 fn heads(
     repo: &Repository,
+    found: &[Found],
     config: &Config,
     own: &str,
     ssh: &mut SshHosts,
-) -> (Vec<String>, Option<GithubRepository>) {
+) -> (Vec<Head>, Option<GithubRepository>) {
     let of_branch = |key: &str| {
         let found = config.get_string(&format!("branch.{own}.{key}"));
         found.unwrap_or_default()
     };
     let (remote, merge) = (of_branch("remote"), of_branch("merge"));
-    if number_of(&merge).is_some()
+    let mut heads: Vec<Head> = Vec::new();
+    let is_number = number_of(&merge).is_some();
+    // By "." it follows another branch of this repository.
+    if (is_number || merge.starts_with("refs/heads/"))
+        && remote != "."
         && let Some(of) = of_remote(repo, &remote, ssh)
     {
-        return (vec![merge], Some(of));
+        heads.push(Head {
+            host: of.host.clone(),
+            name: merge,
+        });
+        if is_number {
+            return (heads, Some(of));
+        }
     }
-    // By "." it follows another branch of this repository.
-    let followed = merge
-        .strip_prefix("refs/heads/")
-        .filter(|name| remote != "." && *name != own);
-    let names = followed.into_iter().chain([own]);
-    (
-        names.map(|name| format!("refs/heads/{name}")).collect(),
-        None,
-    )
+    for of in found {
+        let mut remotes = of.remotes.iter();
+        let is_there = remotes.any(|remote| {
+            let name = format!("refs/remotes/{remote}/{own}");
+            repo.find_reference(&name).is_ok()
+        });
+        let head = Head {
+            host: of.repository.host.clone(),
+            name: format!("refs/heads/{own}"),
+        };
+        if is_there && !heads.contains(&head) {
+            heads.push(head);
+        }
+    }
+    (heads, None)
 }
 
 /// Of "refs/pull/5/head".
@@ -247,6 +282,7 @@ pub(super) fn number_of(head: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use git2::Repository;
+    use lapce_rpc::github::GithubRepository;
 
     use super::{SshHosts, branches, of_url, repositories};
     use crate::piece_of_work::tests::Repo;
@@ -368,12 +404,35 @@ mod tests {
         follow(&mut repo, "mine", "origin", "refs/heads/theirs");
         follow(&mut repo, "from-main", "origin", "refs/heads/main");
         follow(&mut repo, "on-top", ".", "refs/heads/mine");
+        follow(&mut repo, "never-pushed", "", "");
+        follow(&mut repo, "of-lab", "lab", "refs/heads/of-lab");
+        for (name, remote) in [
+            ("main", "origin"),
+            ("from-main", "origin"),
+            ("on-top", "origin"),
+            ("never-pushed", "disk"),
+            ("of-lab", "lab"),
+        ] {
+            repo.git(&format!("update-ref refs/remotes/{remote}/{name} {name}"));
+        }
+        repo.git("remote add lab https://gitlab.example/lapce/lapce");
+        repo.git("remote add disk /srv/lapce");
         repo.git("branch master main");
         let git = Repository::open(&repo.root).unwrap();
-        let all = branches(&git, &mut ssh(&[])).unwrap();
-        let all = all.iter().map(|of| {
+        let found = repositories(&git, &mut ssh(&[])).unwrap();
+        let all = branches(&git, &found, &mut ssh(&[])).unwrap();
+        let lab = GithubRepository {
+            host: "gitlab.example".to_string(),
+            owner: "lapce".to_string(),
+            name: "lapce".to_string(),
+        };
+        let at_lab: Vec<_> = all.iter().flat_map(|of| of.heads_at(&lab)).collect();
+        assert_eq!(at_lab, ["refs/heads/of-lab"]);
+        let origin = &found[0].repository;
+        let all = all.iter().filter_map(|of| {
+            let heads: Vec<_> = of.heads_at(origin).map(String::as_str).collect();
             let of_one = of.of.as_ref().map(|of| of.key());
-            (of.heads.join(" "), of_one)
+            (!heads.is_empty()).then(|| (heads.join(" "), of_one))
         });
         let named = |heads: &str| (heads.to_string(), None);
         let numbered = |head: &str| {
@@ -384,8 +443,8 @@ mod tests {
             [
                 named("refs/heads/on-top"),
                 named("refs/heads/from-main"),
-                named("refs/heads/theirs refs/heads/mine"),
-                named("refs/heads/of-disk"),
+                // It was pushed, and its ref here was pruned.
+                named("refs/heads/theirs"),
                 numbered("refs/pull/6/head"),
                 numbered("refs/pull/5/head"),
             ]
