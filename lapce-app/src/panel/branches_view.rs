@@ -1010,7 +1010,8 @@ struct Words {
     name: String,
     /// The pull request's, or that of the last commit.
     title: Option<String>,
-    has_no_commit: bool,
+    /// What is said without one.
+    no_title: &'static str,
     /// Who has made the pull request, in the place of the branch, if that is another person.
     by: Option<String>,
     has_no_branch: bool,
@@ -1060,13 +1061,19 @@ impl Words {
             &stands_on.base,
             ReviewBase::Named(name) if name.starts_with("refs/heads/")
         );
+        let has_no_branch = matches!(work.name, WorkName::Commit(_));
+        let is_new = !work.has_commits && !work.is_default && !has_no_branch;
         Self {
             pr: None,
             name: short.clone(),
             title,
-            has_no_commit: !work.has_commits,
+            no_title: match () {
+                () if is_new => "no commit yet",
+                () if !work.has_commits && work.has_changes => "uncommitted changes",
+                () => "",
+            },
             by: None,
-            has_no_branch: matches!(work.name, WorkName::Commit(_)),
+            has_no_branch,
             place: match work.worktree {
                 Some(_) => Place::Worktree,
                 None => Place::Branch,
@@ -1104,7 +1111,7 @@ impl Words {
             (None, _, Some(title)) => of(title),
             (None, ..) => Line {
                 is_dim: true,
-                ..of(if self.has_no_commit { NO_COMMIT } else { "" })
+                ..of(self.no_title)
             },
         }
     }
@@ -1195,7 +1202,6 @@ impl Words {
 }
 
 const MAKING: &str = "Making a worktree...";
-const NO_COMMIT: &str = "no commit yet";
 
 /// What one of the two lines of a row says before what is at its end.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1726,6 +1732,7 @@ mod tests {
             worktree: None,
             is_this_windows: false,
             has_commits: true,
+            is_default: false,
             title: Some(format!("Title of {name}")),
             stands_on: StandsOn {
                 base: ReviewBase::Automatic,
@@ -1912,6 +1919,29 @@ mod tests {
             git.has_commits = false;
         });
         assert_eq!(no_commit, none);
+        fn changed(git: &mut ListedWork) {
+            git.title = None;
+            git.has_commits = false;
+            git.has_changes = true;
+        }
+        let words = "uncommitted changes";
+        let of_default = of(|_, git| {
+            changed(git);
+            git.is_default = true;
+        });
+        assert_eq!(of_default, ["b", words, &format!("{words}, {lines}")]);
+        let of_none = of(|_, git| {
+            changed(git);
+            git.name = WorkName::Commit("12".into());
+        });
+        let told = format!("no branch, {words}, {lines}");
+        assert_eq!(of_none, ["b no branch", words, &told]);
+        let of_empty = of(|_, git| {
+            git.title = None;
+            git.has_commits = false;
+            git.is_default = true;
+        });
+        assert_eq!(of_empty, ["b", "", lines]);
         // Merges alone, or a commit without words.
         assert_eq!(of(|_, git| git.title = None), ["b", "", lines]);
         assert_eq!(of(|_, git| git.title = Some(" ".into())), ["b", "", lines]);

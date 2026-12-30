@@ -711,6 +711,15 @@ pub(crate) fn all_default_branches(
     Ok(found)
 }
 
+/// A branch of [`all_default_branches`] as its repository calls it.
+pub(crate) fn name_of_default(full: &str) -> &str {
+    let of_remote = full.strip_prefix("refs/remotes/");
+    match of_remote.and_then(|name| name.split_once('/')) {
+        Some((_, name)) => name,
+        None => full.strip_prefix("refs/heads/").unwrap_or(full),
+    }
+}
+
 /// What earlier looks found of files that are the same since.
 #[derive(Default)]
 pub(crate) struct Seen {

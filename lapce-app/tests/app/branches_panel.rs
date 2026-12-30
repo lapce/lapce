@@ -99,7 +99,8 @@ pub fn work_of_each_kind() -> Fixture {
     fixture
 }
 
-pub const LOOSE: &str = "loose: no branch, no commit yet, 1 added, 0 removed, now";
+pub const LOOSE: &str =
+    "loose: no branch, uncommitted changes, 1 added, 0 removed, now";
 pub const KEYS: &str = "review-keys: on review-panel, Go through the list by keys, \
                     1 added, 0 removed, 12 minutes ago";
 pub const PANEL: &str =
@@ -186,7 +187,7 @@ pub fn the_panel_lists_branches_and_worktrees() {
     for (name, under) in [
         ("review-keys", "Go through the list by keys"),
         ("work", "Work of the window"),
-        ("loose", "no commit yet"),
+        ("loose", "uncommitted changes"),
     ] {
         let ((x, y), (under_x, under_y)) = (place(name), place(under));
         assert_eq!((x, under_x), (38.0, 38.0), "{name}");
@@ -415,8 +416,9 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     git_in(&folder, &["checkout", "-q", "work"]);
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    let is_loose =
-        |row: &String| row.starts_with("loose: no branch, no commit yet, 61 added");
+    let is_loose = |row: &String| {
+        row.starts_with("loose: no branch, uncommitted changes, 61 added")
+    };
     let o = lapce.wait_for("all", |o| rows(o).get(2).is_some_and(is_loose));
     let row = nodes(&o).find(|node| node.starts_with("ListBoxOption \"loose\""));
     let (x, y, w, h) = bounds(row.unwrap()).unwrap();
