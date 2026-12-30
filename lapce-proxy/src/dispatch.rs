@@ -723,8 +723,9 @@ impl ProxyHandler for Dispatcher {
             CleanUps {} => {
                 let cleans_up = self.cleans_up.clone();
                 let core_rpc = self.core_rpc.clone();
+                let has_news = self.has_news_of_work();
                 self.answer_beside(id, move |workspace| {
-                    let open = cleans_up.start(workspace, &core_rpc)?;
+                    let open = cleans_up.start(workspace, &core_rpc, has_news)?;
                     Ok(ProxyResponse::CleanUps { open })
                 });
             }

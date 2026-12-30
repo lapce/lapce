@@ -86,7 +86,11 @@ pub struct ToGo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CleanedUp {
     pub number: u64,
+    /// How often it was other than before: news can come after what is newer.
+    pub changes: u64,
     pub pieces: Vec<Piece>,
+    /// Why nothing is known of its pieces, and where all of them is.
+    pub unread: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,8 +100,10 @@ pub struct Piece {
     /// How many bytes the worktree took.
     pub size: u64,
     pub how: How,
-    /// Where all that git had left out is, until the line is closed.
+    /// Where all that git had left out is, until the line is closed: then it goes to the trash.
     pub left_out: Option<PathBuf>,
+    /// By what names git leaves out what is in there.
+    pub left_out_names: Vec<String>,
     /// What could not be deleted of the worktree. It has nothing that is not in a commit, or that is
     /// no build file.
     pub left_over: Option<PathBuf>,
@@ -111,7 +117,7 @@ pub enum How {
     Stays(Why),
     /// It was made again.
     CameBack,
-    /// It could not be, or not all of it, by the words.
+    /// It could not be, or not all of it, by the words. It can be tried again.
     CannotComeBack(String),
 }
 
