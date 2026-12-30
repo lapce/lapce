@@ -276,7 +276,10 @@ pub fn panel_container_view(
             let view = Empty::new();
             let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
             view.on_event(listener::PointerDown, move |cx, event| {
-                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                if event
+                    .button
+                    .is_some_and(|button| button != PointerButton::Primary)
+                {
                     return EventPropagation::Continue;
                 }
                 crate::pointer::capture_pointer(cx, event);
@@ -350,7 +353,10 @@ pub fn panel_container_view(
                 }
             })
             .on_event(listener::PointerUp, move |_, event| {
-                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                if event
+                    .button
+                    .is_some_and(|button| button != PointerButton::Primary)
+                {
                     return EventPropagation::Continue;
                 }
                 drag_start.set(None);

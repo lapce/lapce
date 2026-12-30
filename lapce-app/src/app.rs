@@ -2343,7 +2343,10 @@ fn split_resize_border(
             let drag_start: RwSignal<Option<Point>> = RwSignal::new(None);
             let view = Empty::new();
             view.on_event(listener::PointerDown, move |cx, event| {
-                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                if event
+                    .button
+                    .is_some_and(|button| button != PointerButton::Primary)
+                {
                     return EventPropagation::Continue;
                 }
                 crate::pointer::capture_pointer(cx, event);
@@ -2351,7 +2354,10 @@ fn split_resize_border(
                 EventPropagation::Stop
             })
             .on_event(listener::PointerUp, move |_, event| {
-                if event.button.is_some_and(|button| button != PointerButton::Primary) {
+                if event
+                    .button
+                    .is_some_and(|button| button != PointerButton::Primary)
+                {
                     return EventPropagation::Continue;
                 }
                 drag_start.set(None);
