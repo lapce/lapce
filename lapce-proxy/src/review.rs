@@ -214,10 +214,13 @@ impl Reviews {
         // It is told before, as this can take a while. Whoever waits comes first.
         let is_waited_for = || self.waiting.load(Ordering::SeqCst) > 0;
         loop {
-            match work.settle(&is_waited_for) {
-                Some(false) => return,
-                Some(true) => break,
-                None => {}
+            // Who waits can be not at the lock yet as it is let go of, and each step reads something.
+            if !is_waited_for() {
+                match work.settle(&is_waited_for) {
+                    Some(false) => return,
+                    Some(true) => break,
+                    None => {}
+                }
             }
             MutexGuard::unlock_fair(work);
             if self.looks.load(Ordering::SeqCst) != look {

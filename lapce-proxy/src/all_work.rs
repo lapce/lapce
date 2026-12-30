@@ -8,6 +8,7 @@ use std::{
     rc::Rc,
     thread,
     time::{Duration, Instant, SystemTime},
+    vec,
 };
 
 use anyhow::Result;
@@ -255,8 +256,9 @@ pub(crate) struct Looker {
     contents: HashMap<Oid, Option<Content>>,
     /// Of merges, whether they have work of their own.
     own_merges: HashMap<Oid, bool>,
-    /// The commits of the default branch with this last one, by what they change.
-    changed_by: Option<(Oid, HashMap<Content, Vec<Oid>>)>,
+    changed_by: Option<ChangedBy>,
+    /// The branch that is compared with it now.
+    compared: Option<Compared>,
     /// By the two commits.
     counts: HashMap<(Option<Oid>, Oid), Option<ChangedLines>>,
     /// Which the app has. None till it was answered.
@@ -362,6 +364,22 @@ struct Content {
     patch: Oid,
     /// libgit2 tells neither the bytes of binary files apart nor the modes.
     others: Vec<(PathBuf, Oid, Oid, u32, u32)>,
+}
+
+/// The commits of a default branch by what they change, as far as it is read.
+struct ChangedBy {
+    tip: Oid,
+    left: vec::IntoIter<Oid>,
+    by_content: HashMap<Content, Vec<Oid>>,
+}
+
+/// How far the commits of a branch are looked for in a default one.
+struct Compared {
+    /// Its head, and the tip of the default one.
+    is_of: (Oid, Oid),
+    left: vec::IntoIter<Oid>,
+    has_any: bool,
+    without_content: Vec<Oid>,
 }
 
 /// The commits that a default branch lacks, with their parents.
@@ -711,6 +729,7 @@ impl Looker {
             contents: HashMap::new(),
             own_merges: HashMap::new(),
             changed_by: None,
+            compared: None,
             counts: HashMap::new(),
             told: None,
             told_error: None,
@@ -1751,7 +1770,7 @@ impl Looker {
     }
 
     /// Whether each commit that `head` has and `tip` lacks is in `tip` by what it changes. None if it
-    /// stopped, with what it has read kept.
+    /// stopped. It has got on by then, and what it has found is kept.
     fn is_in_by_content(
         &mut self,
         repo: &Repository,
@@ -1759,62 +1778,94 @@ impl Looker {
         tip: Oid,
         is_to_stop: &dyn Fn() -> bool,
     ) -> Result<Option<bool>> {
-        #[cfg(test)]
-        {
-            self.walked += 1;
-        }
-        let mut own = Vec::new();
-        for commit in walk(repo, head, tip)?.take(LOOKED_THROUGH + 1) {
-            own.push(commit?);
-        }
-        if own.len() > LOOKED_THROUGH {
-            return Ok(Some(false));
-        }
-        if self.changed_by.as_ref().is_none_or(|(of, _)| *of != tip) {
-            let mut changed_by: HashMap<_, Vec<_>> = HashMap::new();
-            let mut walk = repo.revwalk()?;
-            walk.push(tip)?;
-            for commit in walk.take(LOOKED_THROUGH) {
-                if is_to_stop() {
-                    return Ok(None);
+        let begun = self.compared.take().filter(|of| of.is_of == (head, tip));
+        let mut compared = match begun {
+            Some(begun) => begun,
+            None => {
+                #[cfg(test)]
+                {
+                    self.walked += 1;
                 }
-                let commit = commit?;
-                if let Some(content) = self.content_of(repo, commit)? {
-                    changed_by.entry(content).or_default().push(commit);
+                let own = walk(repo, head, tip)?.take(LOOKED_THROUGH + 1);
+                let own = own.collect::<Result<Vec<_>, _>>()?;
+                if own.len() > LOOKED_THROUGH {
+                    return Ok(Some(false));
+                }
+                Compared {
+                    is_of: (head, tip),
+                    left: own.into_iter(),
+                    has_any: false,
+                    without_content: Vec::new(),
                 }
             }
-            self.changed_by = Some((tip, changed_by));
+        };
+        let read = self.changed_by.take().filter(|read| read.tip == tip);
+        let mut read = match read {
+            Some(read) => read,
+            None => {
+                let mut walk = repo.revwalk()?;
+                walk.push(tip)?;
+                let all = walk.take(LOOKED_THROUGH);
+                ChangedBy {
+                    tip,
+                    left: all.collect::<Result<Vec<_>, _>>()?.into_iter(),
+                    by_content: HashMap::new(),
+                }
+            }
+        };
+        let is_in = self.compare(repo, &mut compared, &mut read, is_to_stop)?;
+        self.changed_by = Some(read);
+        if is_in.is_none() {
+            self.compared = Some(compared);
         }
-        let mut has_any = false;
-        let mut without_content = Vec::new();
-        for commit in own {
+        Ok(is_in)
+    }
+
+    /// Goes on with it. It asks whether to stop only once it has got on: what was before this can
+    /// have taken all of the time, and would again.
+    fn compare(
+        &mut self,
+        repo: &Repository,
+        compared: &mut Compared,
+        read: &mut ChangedBy,
+        is_to_stop: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>> {
+        let (head, tip) = compared.is_of;
+        while let Some(commit) = read.left.next() {
+            if let Some(content) = self.content_of(repo, commit)? {
+                read.by_content.entry(content).or_default().push(commit);
+            }
             if is_to_stop() {
                 return Ok(None);
             }
-            let Some(content) = self.content_of(repo, commit)? else {
-                without_content.push(commit);
-                continue;
-            };
-            has_any = true;
-            let changed_by = self.changed_by.as_ref().map(|(_, all)| all);
-            let changed_by = changed_by.and_then(|all| all.get(&content));
-            // What both have can have been taken back in the default branch since.
-            let is_there = changed_by.into_iter().flatten().any(|commit| {
-                !repo.graph_descendant_of(head, *commit).unwrap_or(true)
-            });
-            if !is_there {
-                return Ok(Some(false));
+        }
+        while let Some(commit) = compared.left.next() {
+            if let Some(content) = self.content_of(repo, commit)? {
+                compared.has_any = true;
+                let changed_by = read.by_content.get(&content);
+                // What both have can have been taken back in the default branch since.
+                let is_there = changed_by.into_iter().flatten().any(|commit| {
+                    !repo.graph_descendant_of(head, *commit).unwrap_or(true)
+                });
+                if !is_there {
+                    return Ok(Some(false));
+                }
+            } else {
+                compared.without_content.push(commit);
             }
-        }
-        if !has_any {
-            return Ok(Some(false));
-        }
-        for commit in without_content {
             if is_to_stop() {
                 return Ok(None);
             }
+        }
+        if !compared.has_any {
+            return Ok(Some(false));
+        }
+        while let Some(commit) = compared.without_content.pop() {
             if self.has_work_of_its_own(repo, commit)? {
                 return changes_nothing(repo, head, tip).map(Some);
+            }
+            if is_to_stop() {
+                return Ok(None);
             }
         }
         Ok(Some(true))
