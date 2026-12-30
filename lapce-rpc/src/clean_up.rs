@@ -153,6 +153,11 @@ pub enum Reason {
     NoFolder,
     /// A program that runs in the folder.
     Runs(String),
+    /// Files that git says are not changed, as the filter of this name takes the difference out.
+    Filtered {
+        filter: String,
+        names: Vec<String>,
+    },
     /// What git leaves out, where there is no trash for it.
     NoTrash(Vec<String>),
     /// What git leaves out and is no build folder.
@@ -169,6 +174,7 @@ impl Reason {
     pub fn tick(&self) -> Tick {
         match self {
             Self::LeftOut(_)
+            | Self::Filtered { .. }
             | Self::MergedAsOthers
             | Self::Closed
             | Self::StoodOnBy(_)
@@ -195,7 +201,7 @@ impl Reason {
                 format!("{count} commits not in #{number}")
             }
             Self::NotAtPullRequest { number } => format!("differs from #{number}"),
-            Self::NotInBase(base) => format!("its commits are not in {base}"),
+            Self::NotInBase(base) => format!("commits not in {base}"),
             Self::MergedAsOthers => "merged as other commits".to_string(),
             Self::HasOtherName(name) => format!("{name} is another name of it"),
             Self::HasSubmodule => "has a submodule".to_string(),
@@ -203,8 +209,9 @@ impl Reason {
             Self::HasClone(_) => "has a repository in it".to_string(),
             Self::HasDisk => "has a mounted disk in it".to_string(),
             Self::NoAccess(_) => "can't read all of it".to_string(),
-            Self::NoFolder => "its folder is not there".to_string(),
+            Self::NoFolder => "folder not found".to_string(),
             Self::Runs(program) => format!("{program} runs in it"),
+            Self::Filtered { .. } => "a filter hides changes".to_string(),
             Self::NoTrash(names) => format!("no trash here for {}", some_of(names)),
             Self::LeftOut(names) if names.len() == 1 => {
                 format!("{} is not in git", names[0])

@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use git2::{ObjectType, Oid};
 use lapce_core::process::Start;
 use lapce_rpc::clean_up::Stopped;
 
@@ -144,6 +145,53 @@ pub(super) fn index(folder: &Path) -> Result<Index> {
         }
     }
     Ok(index)
+}
+
+/// Tracked files that are not the ones of the commit although git has them for unchanged, by the
+/// filter that they go through on their way into one. git's own for large files is left out: it
+/// keeps each in the clone.
+pub(super) fn filtered(folder: &Path) -> Result<Vec<(String, Vec<PathBuf>)>> {
+    let config = git(folder, &["config", "-z", "--list"])?;
+    let mut filters: Vec<_> = parts(&config)
+        .filter_map(|set| {
+            let set = String::from_utf8_lossy(set);
+            let (key, command) = set.split_once('\n')?;
+            let name = key.strip_prefix("filter.")?;
+            let name = name
+                .strip_suffix(".clean")
+                .or_else(|| name.strip_suffix(".process"))?;
+            (!command.is_empty() && name != "lfs").then(|| name.to_string())
+        })
+        .collect();
+    filters.sort();
+    filters.dedup();
+    let mut found = Vec::new();
+    for filter in filters {
+        let its = format!(":(top,attr:filter={filter})");
+        let output = git(folder, &["ls-files", "-s", "-z", "--", &its])?;
+        let mut names = Vec::new();
+        for part in parts(&output) {
+            // "100644 <id> 0\t<path>"
+            let tab = part.iter().position(|byte| *byte == b'\t');
+            let Some(tab) = tab.filter(|_| part.starts_with(b"100")) else {
+                continue;
+            };
+            let about = String::from_utf8_lossy(&part[..tab]);
+            let id = about.split(' ').nth(1).unwrap_or_default();
+            let path = path_of(&part[tab + 1..]);
+            let file = folder.join(&path);
+            if !fs::symlink_metadata(&file).is_ok_and(|of| of.is_file()) {
+                continue;
+            }
+            if Oid::hash_file(ObjectType::Blob, &file)?.to_string() != id {
+                names.push(path);
+            }
+        }
+        if !names.is_empty() {
+            found.push((filter, names));
+        }
+    }
+    Ok(found)
 }
 
 /// What has begun at `branch` and goes back to it as it ends, by git's own files of a worktree.

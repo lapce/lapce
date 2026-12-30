@@ -300,6 +300,10 @@ impl<'a> Looks<'a> {
         if files.not_committed > 0 {
             reasons.push(Reason::NotCommitted(files.not_committed));
         }
+        for (filter, files) in folder::filtered(folder)? {
+            let names = names(files);
+            reasons.push(Reason::Filtered { filter, names });
+        }
         if !files.left_out.is_empty() {
             let names = names(files.left_out);
             reasons.push(match self.of.has_trash {
@@ -500,7 +504,7 @@ mod tests {
         assert_eq!(setup.ask("squashed", Some((Open, &first))), None);
         let closed = not_at_first("closed without a merge");
         assert_eq!(setup.told("squashed", Some((Closed, &first))), closed);
-        let not_in = never("its commits are not in main");
+        let not_in = never("commits not in main");
         assert_eq!(setup.told("squashed", None), not_in);
         // By its content alone, whatever came after.
         setup.branch("copied");
@@ -593,7 +597,7 @@ mod tests {
         setup.repo.git_in(&into, "merge -q --no-ff --no-edit low");
         let tip = setup.tip("into");
         assert_eq!(setup.told("into", Some((Merged, &tip))), ticked());
-        let stays = never("its commits are not in main");
+        let stays = never("commits not in main");
         assert_eq!(setup.told("low", None), stays);
     }
 
@@ -668,6 +672,72 @@ mod tests {
             setup.repo.git_in(&folder, &set);
             assert_eq!(setup.told("in", None), never("1 file not committed"));
         }
+    }
+
+    #[test]
+    fn what_a_filter_hides_from_git_is_told() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        fs::create_dir(folder.join("a")).unwrap();
+        for name in ["a b.note", "a/b.note", "c.other", "same.note"] {
+            fs::write(folder.join(name), "text\n").unwrap();
+        }
+        let attributes =
+            "*.note filter=strip\n*.other filter=lfs\n*.txt filter=none\n";
+        fs::write(folder.join(".gitattributes"), attributes).unwrap();
+        for filter in ["strip", "lfs"] {
+            let clean = setup
+                .beside("clean")
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            let set = format!("config filter.{filter}.clean {clean}");
+            setup.repo.git(&set);
+        }
+        // Not run to find it out.
+        let ran = setup.beside("ran");
+        let with = |ran: Option<&Path>| {
+            let ran = ran.map(|ran| ran.display().to_string().replace('\\', "/"));
+            let ran = ran
+                .map(|ran| format!("echo > '{ran}'\n"))
+                .unwrap_or_default();
+            format!("#!/bin/sh\n{ran}sed '/^output/d'\n")
+        };
+        let clean = setup.beside("clean");
+        fs::write(&clean, with(None)).unwrap();
+        #[cfg(unix)]
+        {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(&clean, mode).unwrap();
+        }
+        setup.repo.git_in(&folder, "add -A");
+        setup.repo.git_in(&folder, "commit -q -m notes");
+        setup.merge("in");
+        assert_eq!(setup.told("in", None), ticked());
+
+        for name in ["a b.note", "a/b.note", "c.other"] {
+            fs::write(folder.join(name), "text\noutput 1\n").unwrap();
+            // git reads one again, through its filter, that is as young as the index.
+            let file = fs::File::options().write(true).open(folder.join(name));
+            let old = SystemTime::now() - Duration::from_secs(60 * 60);
+            file.unwrap().set_modified(old).unwrap();
+        }
+        // git looks at the length alone until they are added.
+        let changed = never("3 files not committed").1.remove(0);
+        assert_eq!(setup.told("in", None).1[0], changed);
+        setup.repo.git_in(&folder, "add -A");
+        assert_eq!(setup.repo.git_in(&folder, "status --porcelain"), "");
+        fs::write(&clean, with(Some(&ran))).unwrap();
+        let hides = not_at_first("a filter hides changes");
+        assert_eq!(setup.told("in", None), hides);
+        assert!(!ran.exists());
+        let nested = Path::new("a").join("b.note").display().to_string();
+        let found = setup.ask("in", None).unwrap().reasons;
+        let strip = Reason::Filtered {
+            filter: "strip".to_string(),
+            names: vec!["a b.note".to_string(), nested],
+        };
+        assert_eq!(found, [strip]);
     }
 
     #[test]
@@ -1063,10 +1133,10 @@ mod tests {
         assert_eq!(setup.told("in", None), words);
         setup.machine.disks.clear();
         fs::rename(&folder, setup.beside("away")).unwrap();
-        assert_eq!(setup.told("in", None), never("its folder is not there"));
+        assert_eq!(setup.told("in", None), never("folder not found"));
         // git has none there.
         fs::create_dir(&folder).unwrap();
-        assert_eq!(setup.told("in", None), never("its folder is not there"));
+        assert_eq!(setup.told("in", None), never("folder not found"));
     }
 
     #[test]
