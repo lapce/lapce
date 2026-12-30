@@ -106,6 +106,8 @@ struct Looks<'a> {
     /// The clone's own folder, if it has one.
     main: Option<PathBuf>,
     worktrees: Vec<Place>,
+    /// Names that stand for another branch, each with that one.
+    aliases: Vec<(String, String)>,
     /// The folders of the window tabs.
     open: Vec<PathBuf>,
     not_saved: Vec<PathBuf>,
@@ -125,6 +127,13 @@ impl<'a> Looks<'a> {
             let folder = real(&known.folder);
             Place { known, folder }
         });
+        let aliases = repo.references_glob("refs/heads/*")?.filter_map(|branch| {
+            let branch = branch.ok()?;
+            let name = |name: Result<&str, _>| Some(name.ok()?.to_string());
+            let target = branch.symbolic_target().ok()??.to_string();
+            Some((name(branch.name())?, target))
+        });
+        let aliases = aliases.collect();
         let open = of.open.iter().map(PathBuf::as_path).chain([workspace]);
         let all_real = |all: &[PathBuf]| all.iter().map(|path| real(path)).collect();
         Ok(Self {
@@ -134,6 +143,7 @@ impl<'a> Looks<'a> {
             main: main.workdir().map(real),
             worktrees: worktrees.collect(),
             open: open.map(real).collect(),
+            aliases,
             repo,
             of,
         })
@@ -146,6 +156,7 @@ impl<'a> Looks<'a> {
         };
         if branch.is_default
             || self.of.shown.contains(&branch.id)
+            || self.aliases.iter().any(|(alias, _)| alias == name)
             || is_checked_out(self.repo.commondir(), name)
         {
             return None;
@@ -176,6 +187,11 @@ impl<'a> Looks<'a> {
             Ok(None) => return None,
             Err(err) => vec![Reason::NotKnown(git_message(&err))],
         };
+        let alias = self.aliases.iter().find(|(_, of)| of == name);
+        reasons.extend(alias.map(|(alias, _)| {
+            let short = alias.strip_prefix("refs/heads/").unwrap_or(alias);
+            Reason::HasOtherName(short.to_string())
+        }));
         reasons.extend(branch.below.first().cloned().map(Reason::StoodOnBy));
         let own = place.map(|place| &place.known.own);
         let others = self.worktrees.iter().map(|place| &place.known.own);
@@ -716,6 +732,23 @@ mod tests {
                 }
                 assert_eq!(setup.told("in", None), ticked());
             }
+        }
+    }
+
+    /// Whatever deletes it by its name can delete the other one.
+    #[test]
+    fn a_second_name_for_a_branch_is_never_there() {
+        let mut setup = Setup::new();
+        setup.merged("in");
+        setup.repo.git("worktree remove ../in");
+        setup
+            .repo
+            .git("symbolic-ref refs/heads/alias refs/heads/in");
+        let tip = setup.tip("in");
+        for pull_request in [None, Some((Merged, &tip[..]))] {
+            assert_eq!(setup.ask("alias", pull_request), None);
+            let told = setup.told("in", pull_request);
+            assert_eq!(told, never("alias is another name of it"));
         }
     }
 

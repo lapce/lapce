@@ -139,6 +139,8 @@ pub enum Reason {
     /// In how many files.
     NotSaved(usize),
     HasMessage,
+    /// By this name one that is deleted would be the branch itself.
+    HasOtherName(String),
     HasSubmodule,
     /// A repository of its own, with its place in the folder.
     HasClone(String),
@@ -195,6 +197,7 @@ impl Reason {
             Self::NotAtPullRequest { number } => format!("differs from #{number}"),
             Self::NotInBase(base) => format!("its commits are not in {base}"),
             Self::MergedAsOthers => "merged as other commits".to_string(),
+            Self::HasOtherName(name) => format!("{name} is another name of it"),
             Self::HasSubmodule => "has a submodule".to_string(),
             Self::HasWorktree => "has a worktree in it".to_string(),
             Self::HasClone(_) => "has a repository in it".to_string(),
