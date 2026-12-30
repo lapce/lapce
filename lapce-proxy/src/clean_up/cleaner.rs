@@ -23,7 +23,7 @@ use lapce_rpc::{
 
 use super::{
     Machine,
-    folder::{self, LOOKS, is_finders},
+    folder::{self, git_program, is_finders},
     is_checked_out, look,
     note::{Note, Noted, Notes, Step, Tree},
     walk::walk,
@@ -31,7 +31,7 @@ use super::{
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
     github::Bases,
-    new_worktree::{Known, of_no_repository, outlive_lapce, real},
+    new_worktree::{Known, outlive_lapce, real},
 };
 
 /// As long as git keeps in its logs what nothing else leads to.
@@ -89,15 +89,23 @@ impl Drop for Cleaner<'_> {
 }
 
 /// A git that writes. It goes on if Lapce ends, so that it is not killed halfway with it.
-fn git(folder: &Path, args: &[&str]) -> Result<()> {
-    let mut command = Command::new("git");
-    of_no_repository(&mut command);
+fn git(common: &Path, args: &[&str]) -> Result<()> {
+    let mut command = git_program();
+    command.current_dir(common).args(args);
+    done(command)
+}
+
+/// One that writes into a worktree.
+fn git_at(at: folder::At, args: &[&str]) -> Result<()> {
+    let mut command = git_program();
+    at.tell(&mut command);
+    command.args(args);
+    done(command)
+}
+
+fn done(mut command: Command) -> Result<()> {
     outlive_lapce(&mut command);
-    let output = command
-        .current_dir(folder)
-        .args(LOOKS)
-        .args(args)
-        .start_for_output()?;
+    let output = command.start_for_output()?;
     if !output.status.success() {
         let words = String::from_utf8_lossy(&output.stderr);
         bail!("{}", words.trim());
@@ -404,7 +412,11 @@ impl<'a> Cleaner<'a> {
         });
         let names = names.unwrap_or_default();
         loop {
-            let files = folder::files(&tree.aside).map_err(failed)?;
+            let at = folder::At {
+                own: &tree.own,
+                folder: &tree.aside,
+            };
+            let files = folder::files(at).map_err(failed)?;
             let is_new =
                 |path: &PathBuf| !names.contains(&path.display().to_string());
             if files.not_committed > 0 || files.left_out.iter().any(is_new) {
@@ -551,7 +563,7 @@ impl<'a> Cleaner<'a> {
         let args = ["worktree", "add", "-q", "--no-checkout", "--", place];
         let args = [&args[..], &[short_of(&noted.branch)]].concat();
         git(&self.common, &args)?;
-        let own = Repository::open(&tree.place)?.path().to_path_buf();
+        let own = own_of(&tree.place)?;
         if let Some(sparse) = &tree.sparse {
             fs::create_dir_all(own.join("info"))?;
             fs::write(own.join("info/sparse-checkout"), sparse)?;
@@ -859,16 +871,30 @@ fn ids_in(file: &Path) -> Vec<Oid> {
 
 /// Gives a worktree without an index that of its commit, and writes no file.
 fn read_index(worktree: &Path) -> Result<()> {
-    git(worktree, &["read-tree", "HEAD"])?;
+    let own = own_of(worktree)?;
+    let at = folder::At {
+        own: &own,
+        folder: worktree,
+    };
+    git_at(at, &["read-tree", "HEAD"])?;
     // Marks what a sparse checkout leaves out, which the first does not.
-    git(worktree, &["read-tree", "-m", "-u", "HEAD"])
+    git_at(at, &["read-tree", "-m", "-u", "HEAD"])
+}
+
+fn own_of(worktree: &Path) -> Result<PathBuf> {
+    Ok(Repository::open(worktree)?.path().to_path_buf())
 }
 
 /// Writes those from the index that are not there.
 fn write_missing_files(worktree: &Path) -> Result<()> {
+    let own = own_of(worktree)?;
+    let at = folder::At {
+        own: &own,
+        folder: worktree,
+    };
     // git ends with an error if one is there already.
-    let written = git(worktree, &["checkout-index", "-a", "-q", "-u"]);
-    if folder::has_missing_files(worktree)? {
+    let written = git_at(at, &["checkout-index", "-a", "-q", "-u"]);
+    if folder::has_missing_files(at)? {
         return Err(written
             .err()
             .unwrap_or_else(|| anyhow!("git has not written all files")));
@@ -1842,6 +1868,24 @@ mod tests {
             assert_eq!(git("config its.own"), "yes");
             assert_eq!(git("sparse-checkout list"), "/in.txt\n/.gitignore");
         }
+    }
+
+    #[test]
+    fn no_other_folder_is_written_into_for_a_worktree() {
+        let mut test = two();
+        let folder = test.setup.beside("in");
+        let copy = test.setup.beside("copy");
+        fs::create_dir(&copy).unwrap();
+        let to = copy.display().to_string().replace('\\', "/");
+        test.git("config extensions.worktreeConfig true");
+        let set = format!("config --worktree core.worktree {to}");
+        test.setup.repo.git_in(&folder, &set);
+        let files = test.files();
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        assert_eq!(test.files(), files);
+        assert_eq!(fs::read_dir(&copy).unwrap().count(), 0);
     }
 
     #[test]

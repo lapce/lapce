@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use lapce_rpc::{
     clean_up::{Reason, Walked},
     core::{CoreNotification, CoreRpcHandler},
@@ -93,23 +93,37 @@ fn run(news: &Receiver<Wanted>, tell: &mut dyn FnMut(&Walked)) {
             tell(walked);
             continue;
         }
-        // What is asked for meanwhile does not begin it anew.
-        let goes_on = &mut || match news.try_iter().last() {
-            None => true,
-            Some(last) => {
-                wanted = last;
-                let is_it = |of: &PathBuf| *of == folder;
-                let is_wanted = wanted.folders.iter().any(is_it);
-                wanted.folders.retain(|of| !is_it(of));
-                is_wanted
-            }
-        };
+        let goes_on = &mut || is_wanted(news, &folder, &mut wanted);
         let begun = Instant::now();
         if let Some(walked) = walk(&folder, SystemTime::now(), goes_on) {
             tell(&walked);
             known.insert(folder, (begun, walked));
         }
     }
+}
+
+/// Whether the walk through `folder` goes on, by what was asked for since it began. It does not begin
+/// anew after it.
+fn is_wanted(news: &Receiver<Wanted>, folder: &Path, wanted: &mut Wanted) -> bool {
+    let mut last = None;
+    loop {
+        match news.try_recv() {
+            Ok(next) => last = Some(next),
+            Err(TryRecvError::Empty) => break,
+            // Nobody is there any more.
+            Err(TryRecvError::Disconnected) => {
+                wanted.folders.clear();
+                return false;
+            }
+        }
+    }
+    let Some(last) = last else {
+        return true;
+    };
+    *wanted = last;
+    let count = wanted.folders.len();
+    wanted.folders.retain(|of| of != folder);
+    wanted.folders.len() < count
 }
 
 /// None if it was stopped. Of each kind of reason it has the first alone.
@@ -450,11 +464,58 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_ends_once_it_is_not_wanted() {
+    fn what_is_asked_for_meanwhile_ends_a_walk_or_not() {
+        let [a, b, c] = ["a", "b", "c"].map(PathBuf::from);
+        let (sender, news) = unbounded();
+        let of = |folders: &[&PathBuf], seconds| Wanted {
+            folders: folders.iter().map(|of| of.to_path_buf()).collect(),
+            within: Duration::from_secs(seconds),
+        };
+        let mut wanted = of(&[&b], 1);
+        let mut goes_on = |wanted: &mut Wanted| super::is_wanted(&news, &a, wanted);
+        assert!(goes_on(&mut wanted));
+        assert_eq!(wanted.folders, [b.clone()]);
+        // What is asked for last counts, and it is not walked through again after it.
+        sender.send(of(&[&b], 2)).unwrap();
+        sender.send(of(&[&c, &a], 3)).unwrap();
+        assert!(goes_on(&mut wanted));
+        assert_eq!(
+            (&wanted.folders[..], wanted.within.as_secs()),
+            (&[c][..], 3)
+        );
+        sender.send(of(&[&a], 1)).unwrap();
+        sender.send(of(&[&b], 4)).unwrap();
+        assert!(!goes_on(&mut wanted));
+        assert_eq!(wanted.folders, [b.clone()]);
+        sender.send(of(&[&a, &b], 4)).unwrap();
+        drop(sender);
+        goes_on(&mut wanted);
+        assert!(!goes_on(&mut wanted));
+        assert!(wanted.folders.is_empty(), "nobody hears of it");
+    }
+
+    fn with_many() -> tempfile::TempDir {
         let folder = tempfile::tempdir().unwrap();
         for n in 0..AT_ONCE * 2 {
             fs::write(folder.path().join(n.to_string()), "").unwrap();
         }
+        folder
+    }
+
+    #[test]
+    fn walks_end_with_the_window_tab() {
+        let folder = with_many();
+        let (sender, news) = unbounded();
+        let folders = vec![folder.path().to_path_buf(); 2];
+        let within = Duration::ZERO;
+        sender.send(Wanted { folders, within }).unwrap();
+        drop(sender);
+        run(&news, &mut |walked| panic!("{walked:?}"));
+    }
+
+    #[test]
+    fn a_walk_ends_once_it_is_not_wanted() {
+        let folder = with_many();
         let mut looks = 0;
         let mut goes_on = |goes_on: bool| {
             looks = 0;

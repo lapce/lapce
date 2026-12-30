@@ -12,7 +12,7 @@ use anyhow::Result;
 use git2::{Oid, Repository};
 use lapce_core::directory::Directory;
 use lapce_rpc::{
-    clean_up::{CanGo, DoneWork, ItsPullRequest, Reason, WhatCanGo},
+    clean_up::{CanGo, DoneWork, ItsPullRequest, Reason, Stopped, WhatCanGo},
     github::PullRequestState,
     source_control::WorkId,
 };
@@ -227,8 +227,12 @@ impl<'a> Looks<'a> {
         let own = place.map(|place| &place.known.own);
         let others = self.worktrees.iter().map(|place| &place.known.own);
         let others = others.filter(|of| Some(*of) != own).map(PathBuf::as_path);
-        let mut others = others.chain([self.repo.commondir()]);
-        reasons.extend(others.find_map(goes_back).map(Reason::GoesBack));
+        let others: Vec<_> = others.chain([self.repo.commondir()]).collect();
+        let is_moved = |own: &&&Path| folder::moved_by_a_rebase(own).contains(name);
+        let goes_back = others.iter().find_map(|own| goes_back(own));
+        let goes_back = goes_back
+            .or_else(|| others.iter().find(is_moved).map(|_| Stopped::Rebase));
+        reasons.extend(goes_back.map(Reason::GoesBack));
         if let Some(place) = place
             && let Err(err) = self.look_into(place, &mut reasons)
         {
@@ -270,6 +274,10 @@ impl<'a> Looks<'a> {
         if !matches!(pr.state, PullRequestState::Merged) {
             reasons.push(Reason::Closed);
         }
+        // Whatever its pull request had.
+        if matches!(branch.in_default, InDefault::OnLine) {
+            return Ok(Some(reasons));
+        }
         let last = Oid::from_str(&pr.head_commit).ok();
         let has = |last: &Oid| self.repo.find_commit(*last).is_ok();
         match last {
@@ -290,7 +298,7 @@ impl<'a> Looks<'a> {
 
     fn look_into(&self, place: &Place, reasons: &mut Vec<Reason>) -> Result<()> {
         let Place { known, folder } = place;
-        if !folder.join(".git").exists() {
+        if !known.is_there() {
             reasons.push(Reason::NoFolder);
             return Ok(());
         }
@@ -320,18 +328,22 @@ impl<'a> Looks<'a> {
             let names = paths.iter().map(|path| path.display().to_string());
             names.collect()
         };
-        let index = folder::index(folder)?;
+        let at = folder::At {
+            own: &known.own,
+            folder,
+        };
+        let index = folder::index(at)?;
         if index.has_submodule || known.own.join("modules").exists() {
             reasons.push(Reason::HasSubmodule);
         }
         if !index.skipped.is_empty() {
             reasons.push(Reason::Skipped(names(index.skipped)));
         }
-        let files = folder::files(folder)?;
+        let files = folder::files(at)?;
         if files.not_committed > 0 {
             reasons.push(Reason::NotCommitted(files.not_committed));
         }
-        for (filter, files) in folder::filtered(folder)? {
+        for (filter, files) in folder::filtered(at)? {
             let names = names(files);
             reasons.push(Reason::Filtered { filter, names });
         }
@@ -372,6 +384,7 @@ mod tests {
     use super::{Machine, look, programs::Programs, walk::walk};
     use crate::{
         github::Bases,
+        new_worktree::real,
         piece_of_work::tests::{Repo, assert_is_as_before, contents},
     };
 
@@ -436,7 +449,7 @@ mod tests {
         pub(super) fn merged(&mut self, name: &str) -> PathBuf {
             let folder = self.branch(name);
             self.merge(name);
-            folder.canonicalize().unwrap()
+            folder
         }
 
         pub(super) fn merge(&mut self, name: &str) {
@@ -510,7 +523,7 @@ mod tests {
         let mut setup = Setup::new();
         let folder = setup.merged("in");
         let answer = setup.ask("in", None).unwrap();
-        assert_eq!(answer.worktree, Some(folder));
+        assert_eq!(answer.worktree.map(|of| real(&of)), Some(real(&folder)));
         assert_eq!(setup.told("in", None), ticked());
         // Without a worktree.
         setup.repo.git("worktree remove ../in");
@@ -529,6 +542,87 @@ mod tests {
         let tip = setup.tip("forward");
         assert_eq!(setup.told("forward", Some((Merged, &tip))), ticked());
         assert_eq!(setup.ask("gone", None), None);
+    }
+
+    #[test]
+    fn a_merged_branch_that_went_on_with_the_default_one_can_go() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("on");
+        let tip = setup.tip("on");
+        for name in ["one", "two"] {
+            setup.repo.write(name, "");
+            setup.repo.git("add -A");
+            setup.repo.commit();
+        }
+        setup.repo.git_in(&folder, "merge -q --ff-only main");
+        assert_eq!(setup.told("on", Some((Merged, &tip))), ticked());
+        let elsewhere = "0123456789012345678901234567890123456789";
+        assert_eq!(setup.told("on", Some((Merged, elsewhere))), ticked());
+        let closed = not_at_first("closed without a merge");
+        assert_eq!(setup.told("on", Some((Closed, &tip))), closed);
+        assert_eq!(setup.ask("on", Some((Open, &tip))), None);
+        assert_eq!(setup.ask("on", None), None, "as a new one");
+    }
+
+    #[test]
+    fn what_stands_at_the_place_of_a_worktree_is_not_asked_for_it() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        let other = setup.merged("other");
+        let away = setup.beside("away");
+        let none = never("folder not found");
+        fs::rename(&folder, &away).unwrap();
+        assert_eq!(setup.told("in", None), none);
+        setup.repo.git("clone -q . ../in");
+        setup.commit_in(&folder, "nowhere-else");
+        assert_eq!(setup.told("in", None), none);
+        setup
+            .repo
+            .git_in(&folder, "worktree add -q ../in-of-that -b in-of-that");
+        let theirs = setup.beside("in-of-that");
+        fs::rename(&folder, setup.beside("clone")).unwrap();
+        fs::rename(&theirs, &folder).unwrap();
+        assert_eq!(setup.told("in", None), none);
+        fs::rename(&folder, &theirs).unwrap();
+        fs::rename(&other, &folder).unwrap();
+        for name in ["in", "other"] {
+            assert_eq!(setup.told(name, None), none);
+        }
+        fs::rename(&folder, &other).unwrap();
+        fs::rename(&away, &folder).unwrap();
+        for name in ["in", "other"] {
+            assert_eq!(setup.told(name, None), ticked());
+        }
+        // git would look at another folder for it.
+        let copy = setup.beside("copy").display().to_string();
+        let copy = copy.replace('\\', "/");
+        setup.repo.git("clone -q -b in . ../copy");
+        setup.repo.git("config extensions.worktreeConfig true");
+        let set = format!("config --worktree core.worktree {copy}");
+        setup.repo.git_in(&folder, &set);
+        assert_eq!(setup.told("in", None), ticked());
+        fs::write(folder.join("config.toml"), "mine\n").unwrap();
+        assert_eq!(setup.told("in", None), never("1 file not committed"));
+    }
+
+    #[test]
+    fn a_folder_with_the_clone_in_it_stays() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        let main = folder.join("target/repo");
+        let beside = folder.with_file_name("third");
+        fs::create_dir(folder.join("target")).unwrap();
+        tag(&folder.join("target"));
+        fs::rename(&setup.repo.root, &main).unwrap();
+        setup.repo.root = main;
+        let place = folder.display().to_string();
+        setup.repo.git(&format!("worktree repair {place}"));
+        // By a window tab on another worktree.
+        let add = format!("worktree add -q {}", beside.display());
+        setup.repo.git(&add);
+        setup.repo.root = beside;
+        let (tick, told) = setup.told("in", None);
+        assert_eq!((tick, &told[0][..]), (Tick::Never, "has a worktree in it"));
     }
 
     #[test]
@@ -619,6 +713,18 @@ mod tests {
         setup.repo.git("worktree add -q ../third main");
         setup.repo.root = setup.beside("third");
         assert_eq!(setup.ask("in", None), None);
+        setup.repo.root = main.clone();
+        // The window's own, whatever the app tells.
+        setup.repo.git("branch -q own HEAD~1");
+        setup.repo.git("worktree add -q ../own own");
+        let own = setup.beside("own");
+        setup.commit_in(&own, "own");
+        setup.repo.git("worktree remove ../third");
+        setup.repo.git("checkout -q main");
+        setup.merge("own");
+        assert_eq!(setup.told("own", None), ticked());
+        setup.repo.root = own;
+        assert_eq!(setup.ask("own", None), None);
         setup.repo.root = main;
         setup.repo.git("checkout -q --detach");
         assert_eq!(setup.told("in", None), ticked());
@@ -840,6 +946,80 @@ mod tests {
         assert_eq!(found, [strip]);
     }
 
+    /// As git-crypt does, whose files are never the ones of the commit.
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_that_writes_a_file_so_hides_nothing() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        let script = |setup: &Setup, name: &str, does: &str| {
+            let file = setup.beside(name);
+            fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(&file, mode).unwrap();
+            file.display().to_string()
+        };
+        let clean = "sed '/^output/d' | tr a-z b-za";
+        let clean = script(&setup, "clean", clean);
+        // Longer than what it reads.
+        let smudge = script(&setup, "smudge", "tr b-za a-z; echo 'output of it'");
+        // The name has a dot.
+        setup.repo.git(&format!("config filter.a.b.clean {clean}"));
+        setup
+            .repo
+            .git(&format!("config filter.a.b.smudge {smudge}"));
+        let attributes = "*.note filter=a.b\n*.txt filter\n*.toml -filter\n";
+        fs::write(folder.join(".gitattributes"), attributes).unwrap();
+        let names = ["1.note", "2 of it.note", "3.note", "4.note"];
+        let write = |text: &str| {
+            for name in names {
+                fs::write(folder.join(name), text).unwrap();
+            }
+        };
+        write("text\nabc\n");
+        setup.repo.git_in(&folder, "add -A");
+        setup.repo.git_in(&folder, "commit -q -m notes");
+        setup.merge("in");
+        for name in names {
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+        setup.repo.git_in(&folder, "checkout -q .");
+        let text = fs::read_to_string(folder.join(names[0])).unwrap();
+        assert_eq!(text, "text\nabc\noutput of it\n");
+        assert_eq!(setup.told("in", None), ticked());
+        // The ends of the lines too.
+        setup.repo.git("config core.autocrlf true");
+        for name in names {
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+        setup.repo.git_in(&folder, "checkout -q .");
+        let text = fs::read_to_string(folder.join(names[0])).unwrap();
+        assert!(text.contains("\r\n"), "{text:?}");
+        assert_eq!(setup.told("in", None), ticked());
+        setup.repo.git("config --unset core.autocrlf");
+        for name in names {
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+        setup.repo.git_in(&folder, "checkout -q .");
+
+        for name in ["1.note", "3.note"] {
+            fs::write(folder.join(name), "text\nabc\noutput 1\n").unwrap();
+        }
+        fs::write(folder.join("3.note"), "text\nabc\n").unwrap();
+        setup.repo.git_in(&folder, "add -A");
+        let hides = |names: &[&str]| Reason::Filtered {
+            filter: "a.b".to_string(),
+            names: names.iter().map(|name| name.to_string()).collect(),
+        };
+        let found = setup.ask("in", None).unwrap().reasons;
+        assert!(found.contains(&hides(&["1.note", "3.note"])), "{found:?}");
+        // Which cannot be told if it fails.
+        setup.repo.git("config filter.a.b.smudge false");
+        setup.repo.git("config filter.a.b.required true");
+        let found = setup.ask("in", None).unwrap().reasons;
+        assert!(found.contains(&hides(&names)), "{found:?}");
+    }
+
     #[test]
     fn a_repository_of_its_own_in_it_stays() {
         let mut setup = Setup::new();
@@ -905,6 +1085,36 @@ mod tests {
         }
     }
 
+    /// It could not be ended without the branch.
+    #[test]
+    fn a_branch_that_a_rebase_of_another_moves_stays() {
+        let mut setup = Setup::new();
+        setup.branch("low");
+        setup.repo.git("worktree remove ../low");
+        setup.repo.git("worktree add -q -b high ../high low");
+        let high = setup.beside("high");
+        setup.commit_in(&high, "high");
+        setup.repo.write("later.txt", "");
+        setup.repo.git("add -A");
+        setup.repo.commit();
+        let tip = setup.tip("low");
+        let on_it = not_at_first("high stands on it");
+        assert_eq!(setup.told("low", Some((Merged, &tip))), on_it);
+        let begin = "-c sequence.editor=true rebase -q -i --update-refs \
+                     --exec false main";
+        assert!(!setup.repo.run(&high, begin).0);
+        let (tick, told) = setup.told("low", Some((Merged, &tip)));
+        let words = "a rebase stands on it";
+        assert_eq!((tick, &told[0][..]), (Tick::Never, words), "{told:?}");
+        assert_eq!(setup.ask("low", None).unwrap().worktree, None);
+        // By another writing of its name.
+        let own = Repository::open(&high).unwrap().path().join("rebase-merge");
+        let names = fs::read_to_string(own.join("update-refs")).unwrap();
+        let names = names.replace("refs/heads/low", "refs/heads/LOW");
+        fs::write(own.join("update-refs"), names).unwrap();
+        assert_eq!(setup.ask("low", None), None);
+    }
+
     /// Whatever deletes it by its name can delete the other one.
     #[test]
     fn a_second_name_for_a_branch_is_never_there() {
@@ -961,6 +1171,9 @@ mod tests {
         assert_eq!(setup.told("in", None), never("1 file not committed"));
         setup.repo.git_in(&folder, "stash -q");
         assert_eq!(setup.told("in", None), ticked(), "a stash stays");
+        setup.repo.git("config status.showStash true");
+        setup.repo.git("config status.branch true");
+        assert_eq!(setup.told("in", None), ticked());
     }
 
     #[test]
@@ -1253,12 +1466,16 @@ mod tests {
         let target = folder.join("target");
         fs::create_dir(&target).unwrap();
         tag(&target);
-        setup.machine.programs.run(&target, "cargo");
-        let runs = never("cargo runs in it");
-        assert_eq!(setup.told("in", None), runs);
-        setup.machine.programs.are_hidden = true;
-        assert_eq!(setup.told("in", None), runs);
-        setup.machine.programs = Programs::default();
+        // Windows does not tell of any.
+        #[cfg(unix)]
+        {
+            setup.machine.programs.run(&target, "cargo");
+            let runs = never("cargo runs in it");
+            assert_eq!(setup.told("in", None), runs);
+            setup.machine.programs.are_hidden = true;
+            assert_eq!(setup.told("in", None), runs);
+            setup.machine.programs = Programs::default();
+        }
         setup.machine.programs.are_hidden = true;
         let words = "can't see what runs in it";
         assert_eq!(setup.told("in", None), not_at_first(words));

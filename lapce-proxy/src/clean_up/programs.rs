@@ -82,7 +82,12 @@ fn is_of_another_person(user: u32, persons: &RangeInclusive<u32>) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) fn all() -> Programs {
-    use std::{fs, io, io::ErrorKind, path::PathBuf};
+    those_of(Path::new("/"))
+}
+
+#[cfg(target_os = "linux")]
+fn those_of(root: &Path) -> Programs {
+    use std::{fs, io, io::ErrorKind, os::unix::fs::MetadataExt, path::PathBuf};
 
     /// By the system's own way up, as the name can be that of another folder here.
     fn with_those_above(folder: PathBuf) -> io::Result<Vec<Folder>> {
@@ -100,8 +105,13 @@ pub(super) fn all() -> Programs {
     }
 
     let persons = persons();
-    let mut programs = Programs::default();
-    let Ok(all) = fs::read_dir("/proc") else {
+    let mut programs = Programs {
+        // The first is there for all to see, unless each sees its own alone.
+        are_hidden: root.join(".flatpak-info").exists()
+            || !root.join("proc/1").exists(),
+        ..Programs::default()
+    };
+    let Ok(all) = fs::read_dir(root.join("proc")) else {
         programs.are_hidden = true;
         return programs;
     };
@@ -120,13 +130,10 @@ pub(super) fn all() -> Programs {
             // It has ended, or is the kernel's own.
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(_) => {
-                let status = fs::read_to_string(process.join("status"));
-                let user = status.unwrap_or_default().lines().find_map(|line| {
-                    let users = line.strip_prefix("Uid:")?;
-                    users.split_whitespace().next()?.parse().ok()
-                });
+                // What is in the folder is not for all to read, but whose it is.
+                let user = entry.metadata().map(|of| of.uid());
                 programs.are_hidden |=
-                    user.is_some_and(|of| is_of_another_person(of, &persons));
+                    user.is_ok_and(|of| is_of_another_person(of, &persons));
             }
         }
     }
@@ -239,6 +246,38 @@ mod tests {
         assert_eq!(persons_by(set), 500..=60_000);
         let twice = "UID_MAX 70000\nUID_MIN 2\nUID_MIN 3";
         assert_eq!(persons_by(twice), 3..=70_000);
+    }
+
+    /// As with "hidepid", and in a sandbox.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn programs_that_are_not_told_of_are_hidden() {
+        use std::{fs, os::unix::fs as unix};
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        assert!(super::those_of(root).are_hidden);
+        fs::create_dir_all(root.join("proc/1")).unwrap();
+        assert!(!super::those_of(root).are_hidden);
+        fs::write(root.join(".flatpak-info"), "").unwrap();
+        assert!(super::those_of(root).are_hidden);
+        fs::remove_file(root.join(".flatpak-info")).unwrap();
+
+        // It tells neither its folder nor its user.
+        let other = root.join("proc/77");
+        fs::create_dir(&other).unwrap();
+        unix::symlink("cwd", other.join("cwd")).unwrap();
+        assert!(!super::those_of(root).are_hidden, "one's own");
+        // SAFETY: it has no conditions.
+        if unsafe { libc::getuid() } != 0 {
+            // Root alone can give it to another.
+            return;
+        }
+        let person = *super::persons().start() + 1;
+        unix::chown(&other, Some(person), None).unwrap();
+        assert!(super::those_of(root).are_hidden);
+        unix::chown(&other, Some(1), None).unwrap();
+        assert!(!super::those_of(root).are_hidden, "of a service");
     }
 
     #[test]

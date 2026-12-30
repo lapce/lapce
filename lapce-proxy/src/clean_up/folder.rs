@@ -1,10 +1,12 @@
 //! What the folder of a worktree has that would be lost with it.
 
 use std::{
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::Read,
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
 };
 
 use anyhow::{Result, bail};
@@ -23,9 +25,11 @@ const FINDERS: &[u8] = b"\0\0\0\x01Bud1";
 
 /// How git looks at a worktree, whatever the person's settings and those of the worktree are: by the
 /// others a changed file can be hidden from it, and it would remove that.
-pub(super) const LOOKS: &[&str] = &[
+const LOOKS: &[&str] = &[
     "-c",
     "status.showUntrackedFiles=all",
+    "-c",
+    "status.showStash=false",
     "-c",
     "core.checkStat=default",
     "-c",
@@ -64,26 +68,76 @@ pub(super) fn by_its_cases(folder: &Path) -> &'static [&'static str] {
     }
 }
 
+/// Where git looks: at this folder, with its own files of the worktree in `own`.
+#[derive(Clone, Copy)]
+pub(super) struct At<'a> {
+    pub(super) own: &'a Path,
+    pub(super) folder: &'a Path,
+}
+
+impl At<'_> {
+    pub(super) fn tell(self, command: &mut Command) {
+        command
+            .current_dir(self.folder)
+            // Else `core.worktree` can lead it to another folder.
+            .env("GIT_DIR", self.own)
+            .env("GIT_WORK_TREE", ".");
+    }
+}
+
 /// A git that does not write down what it has found out of the files. It can still run a filter that
 /// the person has set, as any `git status` does, and that can write.
-fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
+fn command(at: At, args: &[&str]) -> Command {
+    let mut command = git_program();
+    at.tell(&mut command);
+    command.env("GIT_OPTIONAL_LOCKS", "0").args(args);
+    command
+}
+
+/// git by the settings of Lapce, and of no repository yet.
+pub(super) fn git_program() -> Command {
     let mut command = Command::new("git");
     of_no_repository(&mut command);
     #[cfg(test)]
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "none");
-    let output = command
-        .current_dir(folder)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(LOOKS)
-        .args(args)
-        .start_for_output()?;
+    command.args(LOOKS);
+    command
+}
+
+fn git(at: At, args: &[&str]) -> Result<Vec<u8>> {
+    let output = command(at, args).start_for_output()?;
     if !output.status.success() {
         let words = String::from_utf8_lossy(&output.stderr);
         bail!("{}", words.trim());
     }
     Ok(output.stdout)
+}
+
+/// What `read` makes of the answers to `input`. How git ends is for `read` to see by them.
+fn answers<T>(
+    at: At,
+    args: &[&str],
+    input: &[u8],
+    read: impl FnOnce(&mut dyn BufRead) -> io::Result<T>,
+) -> Result<T> {
+    let mut git = command(at, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .start()?;
+    let (asks, answers) = (git.stdin.take(), git.stdout.take());
+    let (Some(mut asks), Some(answers)) = (asks, answers) else {
+        bail!("git has no input or output");
+    };
+    let read = thread::scope(|scope| {
+        // It fails if git ends before.
+        scope.spawn(move || asks.write_all(input));
+        read(&mut BufReader::new(answers))
+    });
+    git.wait()?;
+    Ok(read?)
 }
 
 fn path_of(bytes: &[u8]) -> PathBuf {
@@ -92,8 +146,11 @@ fn path_of(bytes: &[u8]) -> PathBuf {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         OsStr::from_bytes(bytes).into()
     }
+    // As the system writes it.
     #[cfg(not(unix))]
-    String::from_utf8_lossy(bytes).into_owned().into()
+    Path::new(&*String::from_utf8_lossy(bytes))
+        .components()
+        .collect()
 }
 
 fn parts(output: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -112,7 +169,8 @@ pub(super) struct Files {
     pub(super) finders: Vec<PathBuf>,
 }
 
-pub(super) fn files(folder: &Path) -> Result<Files> {
+pub(super) fn files(at: At) -> Result<Files> {
+    let folder = at.folder;
     let status = [
         "status",
         "--porcelain=v2",
@@ -121,7 +179,7 @@ pub(super) fn files(folder: &Path) -> Result<Files> {
         "--ignore-submodules=none",
         "--no-renames",
     ];
-    let output = git(folder, &[by_its_cases(folder), &status].concat())?;
+    let output = git(at, &[by_its_cases(folder), &status].concat())?;
     let mut files = Files::default();
     for part in parts(&output) {
         let is_left_out = part.starts_with(b"! ");
@@ -145,11 +203,8 @@ pub(super) fn files(folder: &Path) -> Result<Files> {
 
 /// Whether files that git has in the index are not in the folder. Those that a sparse checkout
 /// leaves out do not count.
-pub(super) fn has_missing_files(folder: &Path) -> Result<bool> {
-    let output = git(
-        folder,
-        &["diff-files", "--name-only", "--diff-filter=D", "-z"],
-    )?;
+pub(super) fn has_missing_files(at: At) -> Result<bool> {
+    let output = git(at, &["diff-files", "--name-only", "--diff-filter=D", "-z"])?;
     Ok(!output.is_empty())
 }
 
@@ -160,8 +215,8 @@ pub(super) struct Index {
     pub(super) has_submodule: bool,
 }
 
-pub(super) fn index(folder: &Path) -> Result<Index> {
-    let output = git(folder, &["ls-files", "-v", "-s", "-z"])?;
+pub(super) fn index(at: At) -> Result<Index> {
+    let output = git(at, &["ls-files", "-v", "-s", "-z"])?;
     let mut index = Index::default();
     for part in parts(&output) {
         // "H 100644 <id> 0\t<path>", with a small letter for what is assumed to be unchanged.
@@ -173,7 +228,7 @@ pub(super) fn index(folder: &Path) -> Result<Index> {
         index.has_submodule |= mode.starts_with(b"160000 ");
         let path = path_of(&part[tab + 1..]);
         // A sparse checkout skips all that it leaves out, which is not there.
-        let is_left_out = || fs::symlink_metadata(folder.join(&path)).is_err();
+        let is_left_out = || fs::symlink_metadata(at.folder.join(&path)).is_err();
         if letter.is_ascii_lowercase() || letter == b'S' && !is_left_out() {
             index.skipped.push(path);
         }
@@ -184,9 +239,9 @@ pub(super) fn index(folder: &Path) -> Result<Index> {
 /// Tracked files that are not the ones of the commit although git has them for unchanged, by the
 /// filter that they go through on their way into one. git's own for large files is left out: it
 /// keeps each in the clone.
-pub(super) fn filtered(folder: &Path) -> Result<Vec<(String, Vec<PathBuf>)>> {
-    let config = git(folder, &["config", "-z", "--list"])?;
-    let mut filters: Vec<_> = parts(&config)
+pub(super) fn filtered(at: At) -> Result<BTreeMap<String, Vec<PathBuf>>> {
+    let config = git(at, &["config", "-z", "--list"])?;
+    let filters: HashSet<_> = parts(&config)
         .filter_map(|set| {
             let set = String::from_utf8_lossy(set);
             let (key, command) = set.split_once('\n')?;
@@ -197,35 +252,100 @@ pub(super) fn filtered(folder: &Path) -> Result<Vec<(String, Vec<PathBuf>)>> {
             (!command.is_empty() && name != "lfs").then(|| name.to_string())
         })
         .collect();
-    filters.sort();
-    filters.dedup();
-    let mut found = Vec::new();
-    for filter in filters {
-        let its = format!(":(top,attr:filter={filter})");
-        let output = git(folder, &["ls-files", "-s", "-z", "--", &its])?;
-        let mut names = Vec::new();
-        for part in parts(&output) {
-            // "100644 <id> 0\t<path>"
-            let tab = part.iter().position(|byte| *byte == b'\t');
-            let Some(tab) = tab.filter(|_| part.starts_with(b"100")) else {
-                continue;
-            };
-            let about = String::from_utf8_lossy(&part[..tab]);
-            let id = about.split(' ').nth(1).unwrap_or_default();
-            let path = path_of(&part[tab + 1..]);
-            let file = folder.join(&path);
-            if !fs::symlink_metadata(&file).is_ok_and(|of| of.is_file()) {
-                continue;
-            }
-            if Oid::hash_file(ObjectType::Blob, &file)?.to_string() != id {
-                names.push(path);
-            }
+    let mut found = BTreeMap::new();
+    if filters.is_empty() {
+        return Ok(found);
+    }
+    let index = git(at, &["ls-files", "-s", "-z"])?;
+    // "100644 <id> 0\t<path>"
+    let files = parts(&index).filter_map(|part| {
+        let tab = part.iter().position(|byte| *byte == b'\t')?;
+        let id = part.strip_prefix(b"100")?.get(4..44)?;
+        Some((id, &part[tab + 1..]))
+    });
+    let files: Vec<_> = files.collect();
+    let paths: Vec<_> = files.iter().flat_map(|(_, path)| [*path, b"\0"]).collect();
+    let args = ["check-attr", "-z", "--stdin", "filter"];
+    let attributes = answers(at, &args, &paths.concat(), |answers| {
+        let mut all = Vec::new();
+        answers.read_to_end(&mut all).map(|_| all)
+    })?;
+    // "<path>", "filter" and its value.
+    let attributes: Vec<_> = attributes.split(|byte| *byte == 0).collect();
+    let attributes = attributes.chunks_exact(3);
+    if attributes.len() != files.len() {
+        bail!("git check-attr has not told of all files");
+    }
+    let mut others = Vec::new();
+    for ((id, path), attribute) in files.into_iter().zip(attributes) {
+        let filter = String::from_utf8_lossy(attribute[2]);
+        let file = at.folder.join(path_of(path));
+        if filters.contains(&*filter)
+            && fs::symlink_metadata(&file).is_ok_and(|of| of.is_file())
+            && Oid::hash_file(ObjectType::Blob, &file)?
+                .to_string()
+                .as_bytes()
+                != id
+        {
+            others.push((filter, id, path));
         }
-        if !names.is_empty() {
-            found.push((filter, names));
+    }
+    let as_written: Vec<_> =
+        others.iter().map(|(_, id, path)| (*id, *path)).collect();
+    let are_as_written = are_as_written(at, &as_written)?;
+    for ((filter, _, path), is_as_written) in others.into_iter().zip(are_as_written)
+    {
+        if !is_as_written {
+            let of: &mut Vec<_> = found.entry(filter.into_owned()).or_default();
+            of.push(path_of(path));
         }
     }
     Ok(found)
+}
+
+/// Whether each file, by the id that the index has for it and its path, is as git would write it. A
+/// filter can make another of it by design, as one that encrypts what is in the commits.
+fn are_as_written(at: At, files: &[(&[u8], &[u8])]) -> Result<Vec<bool>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    // git tells the length that a file has without its filter, so something unknown is asked for
+    // after each, to know where it ends.
+    const END: &[u8] = b"end-of-the-file";
+    let can_be_asked = |path: &[u8]| !path.contains(&b'\n');
+    let mut input = Vec::new();
+    for (id, path) in files.iter().filter(|(_, path)| can_be_asked(path)) {
+        input.extend([id, &b" "[..], path, b"\n", END, b" x\n"].concat());
+    }
+    let end = [END, b" missing\n"].concat();
+    answers(
+        at,
+        &["cat-file", "--batch", "--filters"],
+        &input,
+        |answers| {
+            let mut are = Vec::new();
+            for (_, path) in files {
+                if !can_be_asked(path) {
+                    are.push(false);
+                    continue;
+                }
+                let mut about = Vec::new();
+                answers.read_until(b'\n', &mut about)?;
+                let mut text = Vec::new();
+                // It ends early where a filter fails.
+                while !text.ends_with(&end)
+                    && answers.read_until(b'\n', &mut text)? > 0
+                {}
+                let text = text.strip_suffix(&end[..]);
+                let text = text.and_then(|text| text.strip_suffix(b"\n"));
+                let file = at.folder.join(path_of(path));
+                are.push(text.is_some_and(|text| {
+                    fs::read(file).is_ok_and(|file| file == text)
+                }));
+            }
+            Ok(are)
+        },
+    )
 }
 
 /// The branches that git's own files of a worktree name: the one in hand, and those that what has
@@ -242,7 +362,16 @@ pub(super) fn names(own: &Path) -> Vec<String> {
     head.into_iter()
         .chain(bisects)
         .chain(rebases.into_iter().flatten())
+        .chain(moved_by_a_rebase(own))
         .collect()
+}
+
+/// Those that a rebase of another branch takes along, and that it cannot end without.
+pub(super) fn moved_by_a_rebase(own: &Path) -> Vec<String> {
+    // Each has three lines: its name, and its commit before and after.
+    let all = fs::read_to_string(own.join("rebase-merge/update-refs"));
+    let all = all.unwrap_or_default();
+    all.lines().step_by(3).map(str::to_string).collect()
 }
 
 /// What has begun at `branch` and goes back to it as it ends, by git's own files of a worktree.
