@@ -599,7 +599,7 @@ impl IntoView for ReviewHead {
                         Whole::Mark => "Marking",
                         Whole::TakeOff => "Unmarking",
                     };
-                    let whole = format!("{doing} {}", files_of(files));
+                    let whole = format!("{doing} {}...", files_of(files));
                     return Some([whole, doing.to_string()]);
                 }
                 let all = review.all_reviewed()?;

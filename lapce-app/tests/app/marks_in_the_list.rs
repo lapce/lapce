@@ -360,12 +360,15 @@ pub fn marking_many_files_is_told_of_after_a_second() {
             [before, after]
         })
     };
-    let marking = [told("120 files", false), told("Marking 120 files", true)];
+    let marking = [told("120 files", false), told("Marking 120 files...", true)];
     assert_eq!(act(&mut lapce, Whole::Mark, Whole::TakeOff), marking);
     lapce.wait_for("all, by one act", |o| {
         all_are(o) && has_words(o, "120 files")
     });
-    let taking = [told("120 files", false), told("Unmarking 120 files", true)];
+    let taking = [
+        told("120 files", false),
+        told("Unmarking 120 files...", true),
+    ];
     assert_eq!(act(&mut lapce, Whole::TakeOff, Whole::Mark), taking);
     lapce.wait_for("none", |o| has_node(o, none) && has_words(o, "120 files"));
     // Nothing is told of one that was done within the second.
