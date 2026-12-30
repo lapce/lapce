@@ -3936,6 +3936,35 @@ mod tests {
     }
 
     #[test]
+    fn what_was_begun_for_a_branch_is_not_taken_for_another() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b own");
+        repo.add("own", 1);
+        repo.git("checkout -q -b picked main");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        repo.git(&format!("cherry-pick {picked}"));
+        let opened = Repository::open(&repo.root).unwrap();
+        let [own, picked, tip] = ["own", "picked", "main"]
+            .map(|name| opened.revparse_single(name).unwrap().id());
+        for steps in 0..6 {
+            let mut looker = Looker::new(&repo.root);
+            let mut find = |head: git2::Oid, stops: bool| {
+                looker
+                    .is_in_by_content(&opened, head, tip, &|| stops)
+                    .unwrap()
+            };
+            for _ in 0..steps {
+                if find(picked, true).is_some() {
+                    break;
+                }
+            }
+            assert_eq!(find(own, false), Some(false), "after {steps} steps");
+            assert_eq!(find(picked, false), Some(true), "after {steps} steps");
+        }
+    }
+
+    #[test]
     fn a_folder_without_a_repository_is_told_as_that() {
         let repo = Repo::with_stack();
         let core_rpc = CoreRpcHandler::new();
