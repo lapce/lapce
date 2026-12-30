@@ -5,6 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use crossbeam_channel::{Receiver, Sender};
@@ -418,10 +419,11 @@ pub enum ProxyNotification {
     LookSeldom {
         is_seldom: bool,
     },
-    /// Asks to be told how much room each of these takes on the disk, in this order, and of no
-    /// others any more.
-    AddUpWorktrees {
+    /// Asks for a walk through each of these, in this order, and through no others any more. One
+    /// that began less than `within` ago will do.
+    WalkWorktrees {
         folders: Vec<PathBuf>,
+        within: Duration,
     },
     LspCancel {
         id: i32,
@@ -837,8 +839,9 @@ impl ProxyRpcHandler {
         self.notification(ProxyNotification::AskGithub {});
     }
 
-    pub fn add_up_worktrees(&self, folders: Vec<PathBuf>) {
-        self.notification(ProxyNotification::AddUpWorktrees { folders });
+    pub fn walk_worktrees(&self, folders: Vec<PathBuf>, within: Duration) {
+        let it = ProxyNotification::WalkWorktrees { folders, within };
+        self.notification(it);
     }
 
     pub fn look_seldom(&self, is_seldom: bool) {

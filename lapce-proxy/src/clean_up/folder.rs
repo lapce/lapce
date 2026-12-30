@@ -5,13 +5,11 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, SystemTime},
 };
 
 use anyhow::{Result, bail};
 use lapce_core::process::Start;
 use lapce_rpc::clean_up::Stopped;
-use walkdir::WalkDir;
 
 use crate::new_worktree::of_no_repository;
 
@@ -19,10 +17,24 @@ use crate::new_worktree::of_no_repository;
 /// https://bford.info/cachedir/
 const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How git looks at a worktree, whatever the person's settings and those of the worktree are: by the
+/// others a changed file can be hidden from it, and it would remove that.
+const LOOKS: [&str; 10] = [
+    "-c",
+    "status.showUntrackedFiles=all",
+    "-c",
+    "core.checkStat=default",
+    "-c",
+    "core.trustctime=true",
+    // It can be wrong, or start a program that stays in the folder.
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.untrackedCache=false",
+];
 
 /// Whether what is in `folder` can be made again.
-fn is_build_folder(folder: &Path) -> bool {
+pub(super) fn is_build_folder(folder: &Path) -> bool {
     let is = |path: &Path, is_it: fn(&fs::Metadata) -> bool| {
         fs::symlink_metadata(path).is_ok_and(|of| is_it(&of))
     };
@@ -46,13 +58,7 @@ fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = command
         .current_dir(folder)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        // These can be wrong, or start a program that stays in the folder.
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-        ])
+        .args(LOOKS)
         .args(args)
         .start_for_output()?;
     if !output.status.success() {
@@ -141,6 +147,23 @@ pub(super) fn index(folder: &Path) -> Result<Index> {
     Ok(index)
 }
 
+/// What has begun at `branch` and goes back to it as it ends, by git's own files of a worktree.
+pub(super) fn goes_back(own: &Path, branch: &str) -> Option<Stopped> {
+    let is_in = |file: &str, name: &str| {
+        let text = fs::read_to_string(own.join(file));
+        text.is_ok_and(|text| text.trim_end() == name)
+    };
+    let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    let is_rebase = is_in("rebase-merge/head-name", branch)
+        || is_in("rebase-apply/head-name", branch);
+    [
+        (is_rebase, Stopped::Rebase),
+        (is_in("BISECT_START", short), Stopped::Bisect),
+    ]
+    .into_iter()
+    .find_map(|(is_it, what)| is_it.then_some(what))
+}
+
 /// What has begun and not ended, by git's own files of a worktree.
 pub(super) fn stopped(own: &Path) -> Option<Stopped> {
     let has = |name: &str| own.join(name).exists();
@@ -166,21 +189,7 @@ pub(super) fn stopped(own: &Path) -> Option<Stopped> {
     .find_map(|(is_it, what)| is_it.then_some(what))
 }
 
-/// Whether anything in it but build files was written in the day before `now`.
-pub(super) fn has_changed(folder: &Path, now: SystemTime) -> bool {
-    let is_looked_at = |entry: &walkdir::DirEntry| {
-        entry.file_name() != ".git"
-            && !(entry.file_type().is_dir() && is_build_folder(entry.path()))
-    };
-    let all = WalkDir::new(folder).into_iter().filter_entry(is_looked_at);
-    all.flatten().any(|entry| {
-        let written = entry.metadata().ok().and_then(|of| of.modified().ok());
-        written.is_some_and(|at| now.duration_since(at).is_ok_and(|ago| ago < DAY))
-            || written.is_some_and(|at| at > now)
-    })
-}
-
-/// The folders that other disks are mounted at.
+/// The folders that others are mounted at, those of the same disk too.
 #[cfg(target_os = "linux")]
 pub(super) fn disks() -> Vec<PathBuf> {
     let all = fs::read("/proc/self/mountinfo").unwrap_or_default();
@@ -211,19 +220,6 @@ fn without_octals(text: &[u8]) -> Vec<u8> {
         left = if octal.is_some() { &rest[3..] } else { rest };
     }
     plain
-}
-
-/// Whether what git leaves out can go to a trash. On Linux the first file that goes there makes it,
-/// on a server too, where nobody would look into it.
-pub(super) fn has_trash() -> bool {
-    if !cfg!(target_os = "linux") {
-        return true;
-    }
-    let data = std::env::var_os("XDG_DATA_HOME").filter(|of| !of.is_empty());
-    let home =
-        || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share"));
-    let data = data.map(PathBuf::from).or_else(home);
-    data.is_some_and(|data| data.join("Trash").is_dir())
 }
 
 #[cfg(all(test, target_os = "linux"))]

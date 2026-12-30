@@ -345,7 +345,9 @@ pub(crate) enum InDefault {
     Merged,
     /// It has none, or they are on the default branch's own line.
     OnLine,
-    /// The branch of this name lacks some of them.
+    /// It has what they change, in other commits.
+    ByContent,
+    /// The branch of this name lacks some of them, and what they change if that was asked for.
     Lacks(String),
 }
 
@@ -772,6 +774,7 @@ impl Looker {
         workspace: &Path,
         bases: HashMap<WorkId, ReviewBase>,
         at_github: Bases,
+        by_content: &HashSet<WorkId>,
     ) -> Result<Vec<Branch>> {
         let mut looker = Self {
             bases,
@@ -779,6 +782,19 @@ impl Looker {
             ..Self::new(workspace)
         };
         looker.look_at_branches()?;
+        let repo = WorkspaceRepository::of(workspace)?.repo;
+        let mut is_in = HashSet::new();
+        for n in 0..looker.rows.len() {
+            let row = &looker.rows[n];
+            if by_content.contains(&row.id)
+                && let (Merged::ByContentOf(tip), Some(head)) =
+                    (row.merged, row.head)
+                && looker.is_in_by_content(&repo, head, tip, &|| false)?
+                    == Some(true)
+            {
+                is_in.insert(head);
+            }
+        }
         let Self { rows, refs, .. } = &looker;
         let refs = refs.as_ref().expect("they were looked at");
         let found = refs.branches.iter().filter_map(|(name, tip)| {
@@ -787,6 +803,9 @@ impl Looker {
             let in_default = match row.merged {
                 Merged::By(_) => InDefault::Merged,
                 Merged::No => InDefault::OnLine,
+                Merged::ByContentOf(_) if is_in.contains(tip) => {
+                    InDefault::ByContent
+                }
                 Merged::ByContentOf(of) => {
                     let mut all = refs.defaults.iter();
                     let default = all.find(|(.., tip)| *tip == of)?;

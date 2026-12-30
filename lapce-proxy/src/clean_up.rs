@@ -2,11 +2,10 @@
 //! somewhere else. What cannot be made sure of stays. Nothing here writes.
 
 use std::{
-    cmp::Reverse,
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::SystemTime,
 };
 
 use anyhow::Result;
@@ -18,17 +17,17 @@ use lapce_rpc::{
 };
 
 use self::programs::Programs;
-pub(crate) use self::size::AddsUpWorktrees;
+pub(crate) use self::walk::WalksWorktrees;
 use crate::{
     all_work::{Branch, InDefault, Looker},
     dispatch::{WorkspaceRepository, git_message},
     github::Bases,
-    new_worktree::{Known, holds, real},
+    new_worktree::{Known, real},
 };
 
 mod folder;
 mod programs;
-mod size;
+mod walk;
 
 /// How many worktrees are looked at together.
 const TOGETHER: usize = 4;
@@ -37,8 +36,6 @@ const TOGETHER: usize = 4;
 struct Machine {
     programs: Programs,
     disks: Vec<PathBuf>,
-    has_trash: bool,
-    now: SystemTime,
 }
 
 impl Machine {
@@ -46,8 +43,6 @@ impl Machine {
         Self {
             programs: programs::all(),
             disks: folder::disks(),
-            has_trash: folder::has_trash(),
-            now: SystemTime::now(),
         }
     }
 }
@@ -67,7 +62,9 @@ fn look(
     machine: &Machine,
 ) -> Result<Vec<CanGo>> {
     let bases = of.bases.iter().cloned().collect();
-    let branches = Looker::branches(workspace, bases, at_github)?;
+    let by_content = of.work.iter().filter(|work| work.pull_request.is_none());
+    let by_content: HashSet<_> = by_content.map(|work| work.id.clone()).collect();
+    let branches = Looker::branches(workspace, bases, at_github, &by_content)?;
     let next = AtomicUsize::new(0);
     let look_at_some = || -> Result<Vec<(usize, CanGo)>> {
         // git2 has no repository for two threads.
@@ -111,7 +108,9 @@ struct Looks<'a> {
     worktrees: Vec<Place>,
     /// The folders of the window tabs.
     open: Vec<PathBuf>,
-    shown: &'a [WorkId],
+    not_saved: Vec<PathBuf>,
+    messages: Vec<PathBuf>,
+    of: &'a WhatCanGo,
 }
 
 impl<'a> Looks<'a> {
@@ -127,13 +126,16 @@ impl<'a> Looks<'a> {
             Place { known, folder }
         });
         let open = of.open.iter().map(PathBuf::as_path).chain([workspace]);
+        let all_real = |all: &[PathBuf]| all.iter().map(|path| real(path)).collect();
         Ok(Self {
+            not_saved: all_real(&of.not_saved),
+            messages: all_real(&of.messages),
             machine,
             main: main.workdir().map(real),
             worktrees: worktrees.collect(),
             open: open.map(real).collect(),
             repo,
-            shown: &of.shown,
+            of,
         })
     }
 
@@ -143,19 +145,23 @@ impl<'a> Looks<'a> {
             return None;
         };
         if branch.is_default
-            || self.shown.contains(&branch.id)
-            || is_at(self.repo.commondir(), name)
+            || self.of.shown.contains(&branch.id)
+            || is_checked_out(self.repo.commondir(), name)
         {
             return None;
         }
         let mut places = self
             .worktrees
             .iter()
-            .filter(|place| is_at(&place.known.own, name));
+            .filter(|place| is_checked_out(&place.known.own, name));
         let place = places.next();
         if places.next().is_some() {
             return None;
         }
+        let goes_back = |own: &Path| folder::goes_back(own, name);
+        let mut all = self.worktrees.iter();
+        let place = place
+            .or_else(|| all.find(|place| goes_back(&place.known.own).is_some()));
         if let Some(place) = place {
             let is_open = self.open.iter().any(|of| of.starts_with(&place.folder));
             if is_open
@@ -171,12 +177,16 @@ impl<'a> Looks<'a> {
             Err(err) => vec![Reason::NotKnown(git_message(&err))],
         };
         reasons.extend(branch.below.first().cloned().map(Reason::StoodOnBy));
+        let own = place.map(|place| &place.known.own);
+        let others = self.worktrees.iter().map(|place| &place.known.own);
+        let others = others.filter(|of| Some(*of) != own).map(PathBuf::as_path);
+        let mut others = others.chain([self.repo.commondir()]);
+        reasons.extend(others.find_map(goes_back).map(Reason::HasStopped));
         if let Some(place) = place
             && let Err(err) = self.look_into(place, &mut reasons)
         {
             reasons.push(Reason::NotKnown(git_message(&err)));
         }
-        reasons.sort_by_key(|reason| Reverse(reason.tick()));
         Some(CanGo {
             id: branch.id.clone(),
             commit: branch.tip.to_string(),
@@ -202,6 +212,7 @@ impl<'a> Looks<'a> {
         }
         let Some(pr) = &work.pull_request else {
             return Ok(match &branch.in_default {
+                InDefault::ByContent => Some(vec![Reason::MergedAsOthers]),
                 InDefault::Lacks(base) => {
                     Some(vec![Reason::NotInBase(base.clone())])
                 }
@@ -242,6 +253,14 @@ impl<'a> Looks<'a> {
             reasons.push(Reason::HasDisk);
         }
         reasons.extend(folder::stopped(&known.own).map(Reason::HasStopped));
+        let is_in = |of: &&PathBuf| of.starts_with(folder);
+        let not_saved = self.not_saved.iter().filter(is_in).count();
+        if not_saved > 0 {
+            reasons.push(Reason::NotSaved(not_saved));
+        }
+        if self.messages.iter().any(|of| is_in(&of)) {
+            reasons.push(Reason::HasMessage);
+        }
         if let Some(program) = self.machine.programs.running_in(folder) {
             reasons.push(Reason::Runs(program.to_string()));
         } else if self.machine.programs.are_hidden {
@@ -264,24 +283,19 @@ impl<'a> Looks<'a> {
         }
         if !files.left_out.is_empty() {
             let names = names(files.left_out);
-            reasons.push(match self.machine.has_trash {
+            reasons.push(match self.of.has_trash {
                 true => Reason::LeftOut(names),
                 false => Reason::NoTrash(names),
             });
-        }
-        if folder::has_changed(folder, self.machine.now) {
-            reasons.push(Reason::ChangedToday);
         }
         Ok(())
     }
 }
 
-/// Whether the branch is checked out where git's own files are in `own`, or goes back there once a
-/// rebase or a bisect ends.
-fn is_at(own: &Path, branch: &str) -> bool {
-    let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    let start = std::fs::read_to_string(own.join("BISECT_START"));
-    holds(own, branch) || start.is_ok_and(|start| start.trim_end() == short)
+/// Whether the branch is checked out where git's own files are in `own`.
+fn is_checked_out(own: &Path, branch: &str) -> bool {
+    let head = std::fs::read_to_string(own.join("HEAD")).unwrap_or_default();
+    head.trim_end().strip_prefix("ref: ") == Some(branch)
 }
 
 #[cfg(test)]
@@ -299,7 +313,7 @@ mod tests {
         source_control::{ReviewBase, WorkId},
     };
 
-    use super::{Machine, look, programs::Programs};
+    use super::{Machine, look, programs::Programs, walk::walk};
     use crate::{
         github::Bases,
         piece_of_work::tests::{Repo, assert_is_as_before, contents},
@@ -311,20 +325,12 @@ mod tests {
         WorkId::Branch(format!("refs/heads/{branch}"))
     }
 
-    /// Two days after all that a test writes, with nothing that runs.
-    fn quiet() -> Machine {
-        Machine {
-            programs: Programs::default(),
-            disks: Vec::new(),
-            has_trash: true,
-            now: SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60),
-        }
-    }
-
     struct Setup {
         repo: Repo,
         of: WhatCanGo,
         machine: Machine,
+        /// Two days after all that a test writes.
+        now: SystemTime,
     }
 
     impl Setup {
@@ -336,8 +342,15 @@ mod tests {
             repo.commit();
             Self {
                 repo,
-                of: WhatCanGo::default(),
-                machine: quiet(),
+                of: WhatCanGo {
+                    has_trash: true,
+                    ..WhatCanGo::default()
+                },
+                machine: Machine {
+                    programs: Programs::default(),
+                    disks: Vec::new(),
+                },
+                now: SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60),
             }
         }
 
@@ -398,7 +411,7 @@ mod tests {
             found.pop()
         }
 
-        /// The reasons in words, and whether it is ticked.
+        /// The reasons in words, and whether it is ticked, once its folder was walked through.
         #[track_caller]
         fn told(
             &mut self,
@@ -407,8 +420,16 @@ mod tests {
         ) -> (Tick, Vec<String>) {
             let answer = self.ask(branch, pull_request).expect("it is there");
             assert_eq!(answer.commit, self.tip(branch));
-            let words = answer.reasons.iter().map(Reason::words).collect();
-            (answer.tick(), words)
+            let folder = answer.worktree.as_ref().filter(|of| of.exists());
+            let walked = folder.map(|folder| {
+                let before = contents(folder);
+                let walked = walk(folder, self.now, &mut || true).unwrap();
+                assert_is_as_before(&before, folder);
+                walked
+            });
+            let words = answer.against(walked.as_ref()).into_iter();
+            let words = words.map(Reason::words).collect();
+            (answer.tick(walked.as_ref()).expect("it is known"), words)
         }
     }
 
@@ -461,6 +482,17 @@ mod tests {
         assert_eq!(setup.told("squashed", Some((Closed, &first))), closed);
         let not_in = never("its commits are not in main");
         assert_eq!(setup.told("squashed", None), not_in);
+        // By its content alone, whatever came after.
+        setup.branch("copied");
+        setup.repo.git("cherry-pick -x copied");
+        setup.repo.write("later.txt", "");
+        setup.repo.git("add -A");
+        setup.repo.commit();
+        let as_others = not_at_first("merged as other commits");
+        assert_eq!(setup.told("copied", None), as_others);
+        let copied = setup.beside("copied");
+        setup.commit_in(&copied, "one-more");
+        assert_eq!(setup.told("copied", None), not_in);
 
         setup.commit_in(&folder, "later");
         let more = never("1 commit not in the pull request");
@@ -533,24 +565,146 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_that_a_bisect_or_a_rebase_comes_back_to_is_never_there() {
+    fn what_came_into_another_branch_alone_is_not_merged() {
         let mut setup = Setup::new();
-        setup.merged("in");
+        setup.branch("low");
+        setup.branch("into");
+        let into = setup.beside("into");
+        setup.repo.git_in(&into, "merge -q --no-ff --no-edit low");
+        let tip = setup.tip("into");
+        assert_eq!(setup.told("into", Some((Merged, &tip))), ticked());
+        let stays = never("its commits are not in main");
+        assert_eq!(setup.told("low", None), stays);
+    }
+
+    #[test]
+    fn text_that_only_lapce_has_stays() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        setup.of.not_saved = vec![setup.beside("in-2/a"), setup.repo.root.clone()];
+        setup.of.messages = vec![setup.repo.root.clone()];
+        assert_eq!(setup.told("in", None), ticked());
+        setup.of.not_saved.push(folder.join("gone/new.txt"));
+        assert_eq!(setup.told("in", None), never("text not saved in 1 file"));
+        // One that has no file yet.
+        setup.of.not_saved.push(folder.clone());
+        assert_eq!(setup.told("in", None), never("text not saved in 2 files"));
+        setup.of.not_saved.clear();
+        setup.of.messages.push(folder);
+        assert_eq!(setup.told("in", None), never("a commit message is begun"));
+    }
+
+    /// Those by which git does not see that a file is another one, in each place that has them.
+    #[cfg(unix)]
+    #[test]
+    fn no_setting_hides_a_changed_file() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        let file = folder.join("config.toml");
+        let old = SystemTime::now() - Duration::from_secs(60 * 60);
+        let write = |text: &str| {
+            fs::write(&file, text).unwrap();
+            let open = fs::File::options().write(true).open(&file).unwrap();
+            open.set_modified(old).unwrap();
+        };
+        let hook = setup.beside("hook");
+        setup.repo.git("config extensions.worktreeConfig true");
+        // It says that nothing has changed.
+        fs::write(&hook, "#!/bin/sh\nprintf 'x\\0'\n").unwrap();
+        let made = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&hook, made).unwrap();
+        let hook = hook.display().to_string();
+        let all = [
+            ("core.checkStat", "minimal", "ctx\n"),
+            ("core.trustctime", "false", "ctx\n"),
+            ("core.fsmonitor", &hook, "longer\n"),
+        ];
+        for (name, value, text) in all {
+            for place in ["--worktree", "--local"] {
+                write("cfg\n");
+                setup
+                    .repo
+                    .git_in(&folder, "update-index -q --really-refresh");
+                assert_eq!(setup.told("in", None), ticked(), "{name}");
+                let set = format!("config {place} {name} {value}");
+                setup.repo.git_in(&folder, &set);
+                // git asks the hook once first.
+                setup.repo.git_in(&folder, "status");
+                // Most builds of git see whole seconds alone.
+                std::thread::sleep(Duration::from_millis(1_100));
+                write(text);
+                let seen = setup.repo.git_in(&folder, "status --porcelain");
+                assert_eq!(seen, "", "{name} hides it from git");
+                let changed = never("1 file not committed");
+                assert_eq!(setup.told("in", None), changed, "{name} {place}");
+                let unset = format!("config {place} --unset {name}");
+                setup.repo.git_in(&folder, &unset);
+            }
+        }
+        write("cfg\n");
+        fs::write(folder.join("new"), "").unwrap();
+        for place in ["--worktree", "--local"] {
+            let set = format!("config {place} status.showUntrackedFiles no");
+            setup.repo.git_in(&folder, &set);
+            assert_eq!(setup.told("in", None), never("1 file not committed"));
+        }
+    }
+
+    #[test]
+    fn a_repository_of_its_own_in_it_stays() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        fs::create_dir(folder.join("target")).unwrap();
+        tag(&folder.join("target"));
+        setup.repo.git("clone -q . ../in/target/clone");
+        let place = Path::new("target").join("clone");
+        let words = format!("a repository is in it: {}", place.display());
+        assert_eq!(setup.told("in", None), never(&words));
+    }
+
+    #[test]
+    fn a_branch_that_a_bisect_or_a_rebase_goes_back_to_stays() {
+        let mut setup = Setup::new();
+        let folder = setup.merged("in");
+        setup.commit_in(&folder, "more");
+        setup.merge("in");
         setup.repo.git("worktree remove ../in");
-        setup.repo.git("worktree add -q --detach ../other in");
         let other = setup.beside("other");
+        setup.repo.git("worktree add -q --detach ../other in");
         assert_eq!(setup.told("in", None), ticked(), "at its commit alone");
-        setup.repo.git_in(&other, "checkout -q in");
-        setup.repo.git_in(&other, "bisect start");
-        assert_eq!(
-            setup.told("in", None),
-            never("a bisect has stopped halfway")
-        );
-        setup.repo.git_in(&other, "checkout -q --detach HEAD~1");
-        assert_eq!(
-            setup.told("in", None),
-            never("a bisect has stopped halfway")
-        );
+        setup.repo.git("worktree remove ../other");
+        let begins = ["bisect start", "rebase -q -i --exec false HEAD~1"];
+        for (does, what) in begins.into_iter().zip(["a bisect", "a rebase"]) {
+            let stays = never(&format!("{what} has stopped halfway"));
+            // The clone's own folder, and a worktree that has gone on to another commit.
+            for folder in [setup.repo.root.clone(), other.clone()] {
+                if folder == other {
+                    setup.repo.git("worktree add -q ../other in");
+                } else {
+                    setup.repo.git("checkout -q in");
+                }
+                let begin = format!("-c sequence.editor=true {does}");
+                setup.repo.run(&folder, &begin);
+                setup.repo.git_in(&folder, "checkout -q --detach in");
+                assert_eq!(setup.told("in", None), stays, "{}", folder.display());
+                // It can be checked out in another one meanwhile.
+                setup.repo.git("worktree add -q -f ../third in");
+                assert_eq!(setup.told("in", None), stays, "{}", folder.display());
+                setup.repo.git("worktree remove ../third");
+                if folder == other {
+                    setup.repo.git("worktree remove --force ../other");
+                } else {
+                    let end = does.split(' ').next().unwrap();
+                    let end = match end {
+                        "bisect" => "bisect reset",
+                        _ => "rebase --quit",
+                    };
+                    setup.repo.git(end);
+                    setup.repo.git("checkout -q main");
+                }
+                assert_eq!(setup.told("in", None), ticked());
+            }
+        }
     }
 
     #[test]
@@ -652,6 +806,8 @@ mod tests {
             let (tick, told) = setup.told(&name, Some((Merged, &tip)));
             assert!(told.contains(&words), "{does}: {told:?}");
             assert_eq!(tick, Tick::Never);
+            let times = told.iter().filter(|of| **of == words).count();
+            assert_eq!(times, 1, "{told:?}");
         }
 
         // With a clean status, which git would remove.
@@ -686,8 +842,11 @@ mod tests {
         setup
             .repo
             .git("worktree add -q -b inner ../outer/target/inner");
-        let words = never("another worktree is in it");
-        assert_eq!(setup.told("outer", None), words);
+        let (tick, words) = setup.told("outer", None);
+        assert_eq!(
+            (tick, &words[0][..]),
+            (Tick::Never, "another worktree is in it")
+        );
         setup.repo.git("worktree remove ../outer/target/inner");
         assert_eq!(setup.told("outer", None), ticked());
 
@@ -722,10 +881,10 @@ mod tests {
         fs::write(folder.join(".env"), "KEY=1\n").unwrap();
         let words = ".env is not in git";
         assert_eq!(setup.told("in", None), not_at_first(words));
-        setup.machine.has_trash = false;
+        setup.of.has_trash = false;
         let words = ".env is not in git, and there is no trash here";
         assert_eq!(setup.told("in", None), never(words));
-        setup.machine.has_trash = true;
+        setup.of.has_trash = true;
         fs::remove_file(folder.join(".env")).unwrap();
 
         // A tag that is none, and a folder without one, as a whole.
@@ -768,9 +927,9 @@ mod tests {
         let hours = |hours: u64| Duration::from_secs(hours * 60 * 60);
         let new = not_at_first("changed in the last day");
         let written = SystemTime::now();
-        setup.machine.now = written + hours(23);
+        setup.now = written + hours(23);
         assert_eq!(setup.told("in", None), new);
-        setup.machine.now = written + hours(25);
+        setup.now = written + hours(25);
         assert_eq!(setup.told("in", None), ticked());
         // What a build has written alone.
         let set = |name: &str, time: SystemTime| {
@@ -805,13 +964,16 @@ mod tests {
     fn what_a_program_runs_in_stays() {
         let mut setup = Setup::new();
         let folder = setup.merged("in").canonicalize().unwrap();
-        setup.machine.programs.folders =
-            vec![(folder.join("target"), "cargo".to_string())];
+        let target = folder.join("target");
+        fs::create_dir(&target).unwrap();
+        tag(&target);
+        setup.machine.programs.run(&target, "cargo");
         let runs = never("a program runs in it: cargo");
         assert_eq!(setup.told("in", None), runs);
         setup.machine.programs.are_hidden = true;
         assert_eq!(setup.told("in", None), runs);
-        setup.machine.programs.folders.clear();
+        setup.machine.programs = Programs::default();
+        setup.machine.programs.are_hidden = true;
         let words = "cannot see whether a program runs in it";
         assert_eq!(setup.told("in", None), not_at_first(words));
         // Without a worktree none can.
@@ -858,11 +1020,10 @@ mod tests {
         assert_eq!(ids, names.iter().rev().map(|of| id(of)).collect::<Vec<_>>());
         for can_go in found {
             let fails = can_go.id == id("b4");
-            let words = can_go.reasons.iter().map(Reason::words).next();
+            let words = can_go.against(None).into_iter().map(Reason::words).next();
             let words = words.unwrap_or_default();
             assert_eq!(words.starts_with("git cannot look at it: "), fails);
-            let tick = if fails { Tick::Never } else { Tick::Ticked };
-            assert_eq!(can_go.tick(), tick);
+            assert_eq!(can_go.tick(None), fails.then_some(Tick::Never));
         }
     }
 

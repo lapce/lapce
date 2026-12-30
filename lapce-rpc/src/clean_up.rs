@@ -1,6 +1,6 @@
 //! What of the work that is merged or closed can be deleted without losing any of it.
 
-use std::path::PathBuf;
+use std::{cmp::Reverse, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,14 @@ pub struct WhatCanGo {
     pub open: Vec<PathBuf>,
     /// What a review shows.
     pub shown: Vec<WorkId>,
+    /// Each text that is not saved, in a tab or kept for the next start: by its file, or by the
+    /// folder it was written for if it has none.
+    pub not_saved: Vec<PathBuf>,
+    /// The folders in which a commit message is begun.
+    pub messages: Vec<PathBuf>,
+    /// Whether what git leaves out can go to a trash. Another machine has none that anybody would
+    /// look into.
+    pub has_trash: bool,
 }
 
 /// One that the list has as merged or closed.
@@ -33,14 +41,22 @@ pub struct ItsPullRequest {
     pub head_commit: String,
 }
 
-/// The answer for one. There is none for work that is never deleted.
+/// The answer for one by git and by what runs. There is none for work that is never deleted.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CanGo {
     pub id: WorkId,
     /// The branch's last commit as this was found out.
     pub commit: String,
     pub worktree: Option<PathBuf>,
-    /// What stands against it, the most important first.
+    pub reasons: Vec<Reason>,
+}
+
+/// What a walk through the folder of a worktree has found. It can take minutes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Walked {
+    pub folder: PathBuf,
+    /// How many bytes it takes on the disk.
+    pub size: u64,
     pub reasons: Vec<Reason>,
 }
 
@@ -53,9 +69,20 @@ pub enum Tick {
 }
 
 impl CanGo {
-    pub fn tick(&self) -> Tick {
-        let all = self.reasons.iter().map(Reason::tick);
-        all.max().unwrap_or(Tick::Ticked)
+    /// What stands against it, the most important first.
+    pub fn against<'a>(&'a self, walked: Option<&'a Walked>) -> Vec<&'a Reason> {
+        let of_walk = walked.into_iter().flat_map(|walked| &walked.reasons);
+        let mut all: Vec<_> = self.reasons.iter().chain(of_walk).collect();
+        all.sort_by_key(|reason| Reverse(reason.tick()));
+        all
+    }
+
+    /// None while it hangs on a walk through its folder that has not ended.
+    pub fn tick(&self, walked: Option<&Walked>) -> Option<Tick> {
+        let all = self.against(walked);
+        let tick = all.first().map_or(Tick::Ticked, |reason| reason.tick());
+        let is_known = self.worktree.is_none() || walked.is_some();
+        (is_known || tick == Tick::Never).then_some(tick)
     }
 }
 
@@ -84,9 +111,18 @@ pub enum Reason {
     NotInPullRequest(usize),
     /// Which commits it has cannot be told, as its last one is not here.
     NotAtPullRequest,
-    /// Merged by what it changes alone, and no pull request has its commits. With the base.
+    /// The default branch of this name does not have all of it, and no pull request is known.
     NotInBase(String),
+    /// The default branch has what it changes, but not its commits.
+    MergedAsOthers,
+    /// In how many files.
+    NotSaved(usize),
+    HasMessage,
     HasSubmodule,
+    /// A repository of its own, with its place in the folder.
+    HasClone(String),
+    /// A folder in it that cannot be read or written.
+    NoAccess(String),
     HasWorktree,
     /// Another disk is mounted in the folder.
     HasDisk,
@@ -110,6 +146,7 @@ impl Reason {
     pub fn tick(&self) -> Tick {
         match self {
             Self::LeftOut(_)
+            | Self::MergedAsOthers
             | Self::Closed
             | Self::StoodOnBy(_)
             | Self::ChangedToday
@@ -147,6 +184,12 @@ impl Reason {
                 "not at the last commit of its pull request".to_string()
             }
             Self::NotInBase(base) => format!("its commits are not in {base}"),
+            Self::MergedAsOthers => "merged as other commits".to_string(),
+            Self::NotSaved(1) => "text not saved in 1 file".to_string(),
+            Self::NotSaved(count) => format!("text not saved in {count} files"),
+            Self::HasMessage => "a commit message is begun".to_string(),
+            Self::HasClone(place) => format!("a repository is in it: {place}"),
+            Self::NoAccess(place) => format!("no access to {place}"),
             Self::HasSubmodule => "has a submodule".to_string(),
             Self::HasWorktree => "another worktree is in it".to_string(),
             Self::HasDisk => "another disk is mounted in it".to_string(),
@@ -183,24 +226,36 @@ fn some_of(names: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CanGo, Reason, Tick};
+    use super::{CanGo, Reason, Tick, Walked};
     use crate::source_control::WorkId;
 
     #[test]
     fn the_strictest_reason_counts() {
-        let tick = |reasons: &[Reason]| {
-            let work = CanGo {
-                id: WorkId::Branch("refs/heads/a".to_string()),
-                commit: String::new(),
-                worktree: None,
-                reasons: reasons.to_vec(),
-            };
-            work.tick()
+        let mut work = CanGo {
+            id: WorkId::Branch("refs/heads/a".to_string()),
+            commit: String::new(),
+            worktree: None,
+            reasons: Vec::new(),
         };
-        assert_eq!(tick(&[]), Tick::Ticked);
-        let closed = Reason::Closed;
-        assert_eq!(tick(std::slice::from_ref(&closed)), Tick::NotAtFirst);
-        assert_eq!(tick(&[Reason::HasWorktree, closed]), Tick::Never);
+        assert_eq!(work.tick(None), Some(Tick::Ticked));
+        work.reasons = vec![Reason::Closed];
+        assert_eq!(work.tick(None), Some(Tick::NotAtFirst));
+        work.reasons.push(Reason::HasWorktree);
+        assert_eq!(work.tick(None), Some(Tick::Never));
+        let sorted = [&Reason::HasWorktree, &Reason::Closed];
+        assert_eq!(work.against(None), sorted);
+
+        // Not before its folder was walked through, unless it stays whatever is found.
+        work.worktree = Some("a".into());
+        assert_eq!(work.tick(None), Some(Tick::Never));
+        work.reasons = vec![Reason::Closed];
+        assert_eq!(work.tick(None), None);
+        let mut walked = Walked::default();
+        assert_eq!(work.tick(Some(&walked)), Some(Tick::NotAtFirst));
+        walked.reasons.push(Reason::NoAccess("b".to_string()));
+        assert_eq!(work.tick(Some(&walked)), Some(Tick::Never));
+        let all = [&walked.reasons[0], &Reason::Closed];
+        assert_eq!(work.against(Some(&walked)), all);
     }
 
     #[test]

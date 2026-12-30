@@ -1,41 +1,103 @@
 //! In which folders programs run.
 
-use std::path::{Path, PathBuf};
+use std::{fs::Metadata, ops::RangeInclusive, path::Path};
+
+/// A folder by its disk and its number there. It has others than its name: in a container, and after
+/// it was moved.
+type Folder = (u64, u64);
+
+#[cfg(unix)]
+fn folder_of(of: &Metadata) -> Option<Folder> {
+    use std::os::unix::fs::MetadataExt;
+
+    Some((of.dev(), of.ino()))
+}
+
+/// Windows does not tell in which folder a program runs.
+#[cfg(not(unix))]
+fn folder_of(_: &Metadata) -> Option<Folder> {
+    None
+}
 
 #[derive(Default)]
 pub(super) struct Programs {
-    /// The working folder of each, with its name.
-    pub(super) folders: Vec<(PathBuf, String)>,
+    /// Of each its working folder and those above, with its name.
+    running: Vec<(Vec<Folder>, String)>,
     /// Whether some that a person can have started do not tell theirs.
     pub(super) are_hidden: bool,
 }
 
 impl Programs {
     pub(super) fn running_in(&self, folder: &Path) -> Option<&str> {
-        let mut all = self.folders.iter();
-        let found = all.find(|(of, _)| of.starts_with(folder))?;
+        let folder = folder_of(&std::fs::metadata(folder).ok()?)?;
+        let mut all = self.running.iter();
+        let found = all.find(|(folders, _)| folders.contains(&folder))?;
         Some(&found.1)
     }
+
+    #[cfg(test)]
+    pub(super) fn run(&mut self, folder: &Path, name: &str) {
+        let folders = folder.ancestors().filter_map(|of| {
+            folder_of(&std::fs::metadata(of).expect("the folder is there"))
+        });
+        self.running.push((folders.collect(), name.to_string()));
+    }
+}
+
+/// Which numbers are those of persons.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn persons() -> RangeInclusive<u32> {
+    match cfg!(target_os = "macos") {
+        // The last but one is that of nobody.
+        true => 501..=u32::MAX - 2,
+        false => {
+            let set = std::fs::read_to_string("/etc/login.defs");
+            persons_by(&set.unwrap_or_default())
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn persons_by(login_defs: &str) -> RangeInclusive<u32> {
+    let set = |name: &str| {
+        let lines = login_defs.lines().rev();
+        let mut lines = lines.map(|line| line.split_whitespace());
+        lines.find_map(|mut words| {
+            (words.next() == Some(name)).then(|| words.next()?.parse().ok())?
+        })
+    };
+    set("UID_MIN").unwrap_or(1_000)..=set("UID_MAX").unwrap_or(60_000)
 }
 
 /// Root's and those of services never tell theirs, and are on each machine. One that a person has
 /// started as root has the shell that it was started from above it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn is_of_another_person(user: u32) -> bool {
-    let persons = if cfg!(target_os = "macos") {
-        501
-    } else {
-        1_000
-    };
+fn is_of_another_person(user: u32, persons: &RangeInclusive<u32>) -> bool {
     // SAFETY: it has no conditions.
     let own = unsafe { libc::getuid() };
-    user != own && (persons..60_000).contains(&user)
+    user != own && persons.contains(&user)
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn all() -> Programs {
-    use std::{fs, io::ErrorKind};
+    use std::{fs, io, io::ErrorKind, path::PathBuf};
 
+    /// By the system's own way up, as the name can be that of another folder here.
+    fn with_those_above(folder: PathBuf) -> io::Result<Vec<Folder>> {
+        let mut folders = Vec::new();
+        let mut at = folder;
+        loop {
+            let of = folder_of(&fs::metadata(&at)?);
+            // The folder above the root is itself.
+            if of.is_none() || of == folders.last().copied() {
+                return Ok(folders);
+            }
+            folders.extend(of);
+            at.push("..");
+        }
+    }
+
+    let persons = persons();
     let mut programs = Programs::default();
     let Ok(all) = fs::read_dir("/proc") else {
         programs.are_hidden = true;
@@ -47,11 +109,11 @@ pub(super) fn all() -> Programs {
             continue;
         }
         let process = entry.path();
-        match fs::read_link(process.join("cwd")) {
-            Ok(folder) => {
+        match with_those_above(process.join("cwd")) {
+            Ok(folders) => {
                 let name = fs::read_to_string(process.join("comm"));
                 let name = name.unwrap_or_default().trim_end().to_string();
-                programs.folders.push((folder, name));
+                programs.running.push((folders, name));
             }
             // It has ended, or is the kernel's own.
             Err(err) if err.kind() == ErrorKind::NotFound => {}
@@ -61,7 +123,8 @@ pub(super) fn all() -> Programs {
                     let users = line.strip_prefix("Uid:")?;
                     users.split_whitespace().next()?.parse().ok()
                 });
-                programs.are_hidden |= user.is_some_and(is_of_another_person);
+                programs.are_hidden |=
+                    user.is_some_and(|of| is_of_another_person(of, &persons));
             }
         }
     }
@@ -70,7 +133,9 @@ pub(super) fn all() -> Programs {
 
 #[cfg(target_os = "macos")]
 pub(super) fn all() -> Programs {
-    use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    use std::{
+        ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, path::PathBuf,
+    };
 
     /// # Safety
     ///
@@ -110,6 +175,7 @@ pub(super) fn all() -> Programs {
             }
         }
     }
+    let persons = persons();
     let mut programs = Programs::default();
     for process in processes {
         // SAFETY: the flavor gives this struct.
@@ -127,14 +193,22 @@ pub(super) fn all() -> Programs {
             };
             let folder = PathBuf::from(OsStr::from_bytes(text(&path)));
             let name = String::from_utf8_lossy(text(&name)).into_owned();
-            programs.folders.push((folder, name));
+            // The way up is by the name, which is the one that it has now.
+            let own = folders.pvi_cdir.vip_vi.vi_stat;
+            let own = (own.vst_dev as u64, own.vst_ino);
+            let above = folder.ancestors().skip(1);
+            let above =
+                above.filter_map(|of| folder_of(&std::fs::metadata(of).ok()?));
+            programs
+                .running
+                .push(([own].into_iter().chain(above).collect(), name));
             continue;
         }
         // SAFETY: the flavor gives this struct, for processes of all users.
         let about: Option<libc::proc_bsdshortinfo> =
             unsafe { info(process, libc::PROC_PIDT_SHORTBSDINFO) };
-        programs.are_hidden |=
-            about.is_some_and(|about| is_of_another_person(about.pbsi_ruid));
+        programs.are_hidden |= about
+            .is_some_and(|about| is_of_another_person(about.pbsi_ruid, &persons));
     }
     programs
 }
@@ -153,7 +227,16 @@ mod tests {
 
     use lapce_core::process::Start;
 
-    use super::all;
+    use super::{all, persons_by};
+
+    #[test]
+    fn who_is_a_person_is_as_the_machine_has_it() {
+        assert_eq!(persons_by(""), 1_000..=60_000);
+        let set =
+            "# UID_MIN 1\nUID_MIN\t\t 500 # as before\nSYS_UID_MAX 499\nUID_MAX x\n";
+        assert_eq!(persons_by(set), 500..=60_000);
+        assert_eq!(persons_by("UID_MAX 70000\nUID_MIN 2"), 2..=70_000);
+    }
 
     #[test]
     fn a_program_is_seen_in_its_folder_and_in_those_above() {
@@ -173,6 +256,12 @@ mod tests {
             assert_eq!(programs.running_in(of), Some("cat"), "{}", of.display());
         }
         assert_eq!(programs.running_in(&beside), None);
+        // By another name of the same, as after a move.
+        std::fs::rename(root.join("a"), &beside).unwrap();
+        for of in [&beside, &beside.join("b")] {
+            assert_eq!(programs.running_in(of), Some("cat"), "{}", of.display());
+            assert_eq!(all().running_in(of), Some("cat"), "{}", of.display());
+        }
         drop(cat.stdin.take());
         cat.wait().unwrap();
         assert_eq!(all().running_in(&root), None);

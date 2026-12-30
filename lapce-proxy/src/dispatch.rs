@@ -49,7 +49,7 @@ use parking_lot::Mutex;
 use crate::{
     all_work::TellsAllWork,
     buffer::{Buffer, Saved, get_mod_time},
-    clean_up::{self, AddsUpWorktrees},
+    clean_up::{self, WalksWorktrees},
     disk,
     github::{self, AsksGithub},
     new_worktree,
@@ -65,7 +65,7 @@ const WORKSPACE_EVENT_TOKEN: WatchToken = WatchToken(2);
 const GIT_EVENT_TOKEN: WatchToken = WatchToken(3);
 
 pub struct Dispatcher {
-    adds_up: AddsUpWorktrees,
+    walks: WalksWorktrees,
     workspace: Option<PathBuf>,
     pub proxy_rpc: ProxyRpcHandler,
     core_rpc: CoreRpcHandler,
@@ -428,8 +428,8 @@ impl ProxyHandler for Dispatcher {
                 }
             }
             LookSeldom { is_seldom } => self.all_work.look_seldom(is_seldom),
-            AddUpWorktrees { folders } => {
-                self.adds_up.want(folders, &self.core_rpc);
+            WalkWorktrees { folders, within } => {
+                self.walks.want(folders, within, &self.core_rpc);
             }
             GitInit {} => {
                 if let Some(workspace) = self.workspace.as_ref() {
@@ -1510,7 +1510,7 @@ impl Dispatcher {
             last_diff: Default::default(),
             reviews: Arc::new(Reviews::new(github.bases().clone())),
             all_work: Arc::new(TellsAllWork::new(github.bases().clone())),
-            adds_up: AddsUpWorktrees::default(),
+            walks: WalksWorktrees::default(),
             github,
             window_id: 1,
             tab_id: 1,
