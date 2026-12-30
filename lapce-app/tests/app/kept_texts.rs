@@ -792,14 +792,19 @@ fn rest(lapce: &mut Lapce) {
     }
 }
 
+/// Windows lets nobody read a file that is locked. Such a one is made anew, as empty as a Lapce
+/// leaves it that is killed before it has written its name there.
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let from = entry.unwrap().path();
         let to = to.join(from.file_name().unwrap());
-        match from.is_dir() {
-            true => copy(&from, &to),
-            false => drop(std::fs::copy(&from, &to).unwrap()),
+        if from.is_dir() {
+            copy(&from, &to);
+        } else if from.extension() == Some("lock".as_ref()) {
+            std::fs::write(&to, "").unwrap();
+        } else {
+            std::fs::copy(&from, &to).unwrap();
         }
     }
 }
@@ -812,6 +817,8 @@ fn kill(lapce: Lapce) -> Lapce {
     let fixture = lapce.fixture.clone();
     drop(lapce);
     LapceDb::global().write_all();
+    // Closes the locks: Windows can keep a folder in which a file is open.
+    LapceDb::global().begin();
     std::fs::remove_dir_all(&db).unwrap();
     std::fs::rename(now, db).unwrap();
     let mut lapce = Lapce::start(fixture);
