@@ -4,8 +4,9 @@
 
 use std::{
     collections::HashSet,
+    ffi::OsStr,
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -46,6 +47,8 @@ const UNDO: &str = "refs/lapce/undo/";
 const MOVES: &str = "lapce-moves";
 const MAKES: &str = "lapce-makes";
 
+const CHECKED_OUT: &str = "It is checked out in another worktree";
+
 /// What does not belong to the clone.
 pub(super) trait Outside {
     fn app(&self) -> AppHas;
@@ -73,8 +76,12 @@ pub(super) enum At {
     HasUnnamed,
     MakesAgain,
     HasAdded,
+    HasIndex,
+    HasFiles,
+    IsMadeAgain,
     Adopts,
     HasAdopted,
+    HasLinked,
     GoesBack,
     HasGoneBack,
 }
@@ -274,6 +281,7 @@ impl<'a> Cleaner<'a> {
                     .map(|of| of.head_commit.clone()),
                 is_as_others: to_go.can_go.reasons.contains(&Reason::MergedAsOthers),
                 step,
+                waits: false,
                 has_left_out: false,
                 is_removed: false,
                 tree,
@@ -340,30 +348,44 @@ impl<'a> Cleaner<'a> {
         let noted = &mut note.pieces[n];
         noted.step = Step::Ended;
         noted.piece.how = how;
-        // What is left out of a worktree that is there still is not for the trash.
-        let is_moved = self.is_moved(noted);
-        let left_out = noted.tree.as_ref().map(|tree| tree.left_out.clone());
-        noted.piece.left_out =
-            left_out.filter(|left_out| !is_moved && has_more(left_out));
+        // What waits on a disk that is away is still there.
+        if let Some(tree) = noted.tree.clone().filter(|tree| !has_no_disk(tree)) {
+            // What is left out of a worktree that is there still is not for the trash.
+            let is_moved = self.is_moved(noted);
+            let has_left_out = has_more(&tree.left_out);
+            noted.waits = has_left_out || is_moved && is_there(&tree.aside);
+            noted.piece.left_out =
+                (!is_moved && has_left_out).then_some(tree.left_out);
+        }
         // What is on the disk says as much, to a start that finds the note as it was.
         match self.notes.write(note) {
-            Ok(()) => self.tidy(&note.pieces[n]),
+            Ok(()) => self.tidy(&note.pieces[n], note.is_closed),
             Err(err) => tracing::error!("{err:?}"),
         }
         self.outside.tell(&note.line());
     }
 
     /// Takes away what Lapce has made for it, if nothing is in it and nothing goes by it any more.
-    fn tidy(&self, noted: &Noted) {
+    fn tidy(&self, noted: &Noted, is_closed: bool) {
         let (Some(tree), false) = (&noted.tree, noted.can_come_back_later()) else {
             return;
         };
-        self.unmark(tree);
-        tidy(tree);
+        let can_be_undone = noted.piece.how == How::Gone && !is_closed;
+        if !can_be_undone {
+            self.unmark(tree, &[MOVES, MAKES]);
+            tidy(tree);
+            return;
+        }
+        // An undo that was killed goes on by the other mark, and by the folder from which it took
+        // all that git had left out.
+        self.unmark(tree, &[MOVES]);
+        if !noted.has_left_out {
+            tidy(tree);
+        }
     }
 
-    fn unmark(&self, tree: &Tree) {
-        for name in [MOVES, MAKES] {
+    fn unmark(&self, tree: &Tree, names: &[&str]) {
+        for name in names {
             if let Some(known) = self.marked(name, tree) {
                 let _ = fs::remove_file(known.own.join(name));
             }
@@ -424,7 +446,9 @@ impl<'a> Cleaner<'a> {
             Err(err) => git_message(&err),
         };
         How::CannotComeBack(match why {
-            Why::Failed(first) if !words.contains(&first) => format!("{words}\n{first}"),
+            Why::Failed(first) if !words.contains(&first) => {
+                format!("{words}\n{first}")
+            }
             _ => words,
         })
     }
@@ -438,7 +462,11 @@ impl<'a> Cleaner<'a> {
             && noted.tree.as_ref().is_none_or(|tree| {
                 let ours = [MOVES, MAKES].iter().filter_map(|name| {
                     let known = self.marked(name, tree)?;
-                    is_same(&known.folder, &tree.place).then_some(known)
+                    // One that was moved can have been switched. One that is made is as it was.
+                    let is_on_it =
+                        *name == MOVES || is_checked_out(&known.own, &noted.branch);
+                    let is_at_it = is_same(&known.folder, &tree.place);
+                    (is_on_it && is_at_it).then_some(known)
                 });
                 ours.into_iter().any(|of| is_linked(&tree.place, &of.own))
                     && !has_more(&tree.left_out)
@@ -526,7 +554,7 @@ impl<'a> Cleaner<'a> {
         {
             return Err(Why::ChangedSince);
         }
-        let removed = self.git_removes(&tree);
+        let removed = self.git_removes(&tree, &tree.aside);
         self.outside.at(At::HasRemoved);
         // git takes away its entry also where it could not delete all files.
         match (self.marked(MOVES, &tree).is_some(), is_there(&tree.aside)) {
@@ -535,7 +563,7 @@ impl<'a> Cleaner<'a> {
                 note.pieces[n].piece.left_over = Some(tree.aside);
                 Ok(())
             }
-            (true, false) => self.git_removes(&tree).map_err(failed),
+            (true, false) => self.git_removes(&tree, &tree.aside).map_err(failed),
             (true, true) => {
                 let none = || anyhow!("git has not removed it");
                 Err(failed(removed.err().unwrap_or_else(none)))
@@ -547,10 +575,11 @@ impl<'a> Cleaner<'a> {
         self.git(&["worktree", "move", text_of(from)?, text_of(to)?])
     }
 
-    fn git_removes(&self, tree: &Tree) -> Result<()> {
-        let args = ["worktree", "remove", text_of(&tree.aside)?];
-        let args = [folder::by_its_cases(&tree.aside), &args].concat();
-        self.git(&args)
+    fn git_removes(&self, tree: &Tree, folder: &Path) -> Result<()> {
+        remove_own(tree, folder, |folder| {
+            let args = ["worktree", "remove", text_of(folder)?];
+            self.git(&[folder::by_its_cases(folder), &args].concat())
+        })
     }
 
     /// Moves what git leaves out from the worktree to its own folder, but for build folders.
@@ -653,10 +682,13 @@ impl<'a> Cleaner<'a> {
         self.done(command)
     }
 
-    /// Where it is checked out, or comes back to.
-    fn is_in_use(&self, branch: &str) -> bool {
+    /// Whether another worktree than `its` has it checked out, or comes back to it.
+    fn is_in_use(&self, branch: &str, its: Option<&Path>) -> bool {
         let worktrees = Known::all(&self.common).into_iter().map(|of| of.own);
-        worktrees.chain([self.common.clone()]).any(|own| {
+        let mut others = worktrees
+            .chain([self.common.clone()])
+            .filter(|own| its.is_none_or(|its| !is_same(own, its)));
+        others.any(|own| {
             is_checked_out(&own, branch) || folder::goes_back(&own, branch).is_some()
         })
     }
@@ -692,8 +724,8 @@ impl<'a> Cleaner<'a> {
     }
 
     fn unname(&self, number: u64, noted: &Noted) -> Result<()> {
-        if self.is_in_use(&noted.branch) {
-            bail!("It is checked out in another worktree");
+        if self.is_in_use(&noted.branch, None) {
+            bail!(CHECKED_OUT);
         }
         if !self.is_somewhere_else(number, noted)? {
             bail!("Its commits are nowhere else any more");
@@ -753,6 +785,7 @@ impl<'a> Cleaner<'a> {
         has_its_disk(tree)?;
         let known = self.marked(MOVES, tree);
         if !is_there(&tree.aside) {
+            is_not_elsewhere(known.as_ref(), tree)?;
             let ours = known.filter(|known| is_linked(&tree.place, &known.own));
             let Some(known) = ours else {
                 self.is_free(tree)?;
@@ -772,7 +805,8 @@ impl<'a> Cleaner<'a> {
         if noted.is_removed {
             self.write_missing_files(&own, &tree.aside)?;
         }
-        put_all_back(noted, tree)?;
+        // One that has a new file by its name stays beside, and the others are at their place.
+        let is_all_back = put_all_back(noted, tree);
         self.is_free(tree)?;
         self.outside.at(At::GoesBack);
         fs::rename(&tree.aside, &tree.place)?;
@@ -781,7 +815,12 @@ impl<'a> Cleaner<'a> {
             // Where git takes it to be, so that it does not forget it.
             fs::rename(&tree.place, &tree.aside)?;
             Err(err)
-        })
+        })?;
+        match is_all_back {
+            Ok(()) => Ok(()),
+            // The words tell of the place where it is now.
+            Err(_) => put_all_back(noted, tree),
+        }
     }
 
     /// Has git know that the worktree is at its place, if it does not yet.
@@ -828,21 +867,38 @@ impl<'a> Cleaner<'a> {
             Some(own) => own,
             None => self.add_worktree(noted, &anew)?,
         };
+        self.check_out(noted, &own, &anew)?;
         set_up(&own, tree)?;
         mark(&own, MOVES, tree)?;
         self.outside.at(At::HasAdopted);
         fs::rename(anew.join(".git"), tree.aside.join(".git"))?;
-        fs::remove_dir(&anew)?;
+        self.outside.at(At::HasLinked);
+        remove_own(tree, &anew, |anew| Ok(fs::remove_dir(anew)?))?;
         Ok(own)
     }
 
-    /// One without files. Nothing is checked out, so that no hook writes into it.
+    /// One without files. Nothing is checked out, so that no hook writes into it. It is on no branch
+    /// yet, as git takes some names of a branch for something else.
     fn add_worktree(&self, noted: &Noted, folder: &Path) -> Result<PathBuf> {
+        if self.is_in_use(&noted.branch, None) {
+            bail!(CHECKED_OUT);
+        }
         let place = text_of(folder)?;
-        let args = ["worktree", "add", "-q", "--no-checkout", "--", place];
-        let args = [&args[..], &[short_of(&noted.branch)]].concat();
-        self.git(&args)?;
+        let args = ["worktree", "add", "-q", "--no-checkout", "--detach", "--"];
+        self.git(&[&args[..], &[place, &noted.commit]].concat())?;
         own_by(folder).ok_or_else(|| anyhow!("git has not made {place}"))
+    }
+
+    /// Has it on its branch, and changes no file.
+    fn check_out(&self, noted: &Noted, own: &Path, folder: &Path) -> Result<()> {
+        if is_checked_out(own, &noted.branch) {
+            return Ok(());
+        }
+        if self.is_in_use(&noted.branch, Some(own)) {
+            bail!(CHECKED_OUT);
+        }
+        let at = folder::At { own, folder };
+        self.git_at(at, &["symbolic-ref", "HEAD", &noted.branch])
     }
 
     /// Makes the worktree from its branch, with what git had left out. It goes on with one that was
@@ -850,26 +906,34 @@ impl<'a> Cleaner<'a> {
     fn make_worktree(&self, noted: &Noted, tree: &Tree) -> Result<()> {
         has_its_disk(tree)?;
         self.outside.at(At::MakesAgain);
+        // One that was added, and not marked yet.
         let its = |known: &Known| {
+            let head = fs::read_to_string(known.own.join("HEAD"));
             is_same(&known.folder, &tree.place)
-                && is_linked(&tree.place, &known.own)
-                && is_checked_out(&known.own, &noted.branch)
+                && (is_linked(&tree.place, &known.own) || !is_there(&tree.place))
+                && (is_checked_out(&known.own, &noted.branch)
+                    || head.is_ok_and(|head| head.trim_end() == noted.commit))
                 && !known.is_locked()
                 && !known.own.join("index").exists()
         };
         let begun = self
             .marked(MAKES, tree)
-            .filter(|known| is_linked(&tree.place, &known.own))
+            .or_else(|| self.marked(MOVES, tree).filter(|of| !is_beside(of, tree)))
             .or_else(|| Known::all(&self.common).into_iter().find(its));
+        is_not_elsewhere(begun.as_ref(), tree)?;
         let own = match begun {
-            Some(known) => known.own,
+            Some(known) => {
+                if !is_linked(&tree.place, &known.own) {
+                    self.is_free(tree)?;
+                    fs::create_dir(&tree.place)?;
+                    link(&tree.place, &known.own)?;
+                }
+                known.own
+            }
             None => {
                 self.is_free(tree)?;
-                for name in [MOVES, MAKES] {
-                    if let Some(known) = self.marked(name, tree) {
-                        let folder = text_of(&known.folder)?;
-                        self.git(&["worktree", "remove", folder])?;
-                    }
+                if let Some(known) = self.marked(MOVES, tree) {
+                    self.git_removes(tree, &known.folder)?;
                 }
                 self.add_worktree(noted, &tree.place)?
             }
@@ -878,11 +942,18 @@ impl<'a> Cleaner<'a> {
         set_mode(&tree.place, tree.mode)?;
         mark(&own, MAKES, tree)?;
         if !own.join("index").exists() {
+            self.check_out(noted, &own, &tree.place)?;
             set_up(&own, tree)?;
             self.read_index(&own, &tree.place)?;
+        } else if !is_checked_out(&own, &noted.branch) {
+            bail!("{} is on another branch now", tree.place.display());
         }
+        self.outside.at(At::HasIndex);
         self.write_missing_files(&own, &tree.place)?;
-        put_all_back(noted, tree)
+        self.outside.at(At::HasFiles);
+        put_all_back(noted, tree)?;
+        self.outside.at(At::IsMadeAgain);
+        Ok(())
     }
 
     /// Gives a worktree without an index that of its commit, and writes no file.
@@ -982,7 +1053,10 @@ impl Cleaner<'_> {
         }
         let mut note = self.note(number)?;
         self.settle(&mut note);
-        let waits = |noted: &&Noted| noted.step != Step::Ended;
+        let waits = |noted: &&Noted| {
+            let is_away = noted.tree.as_ref().is_some_and(has_no_disk);
+            noted.step != Step::Ended || is_away && noted.waits
+        };
         if let Some(noted) = note.pieces.iter().find(waits) {
             let place = noted.tree.as_ref().map(|tree| tree.place.display());
             let place = place.map(|place| place.to_string()).unwrap_or_default();
@@ -994,7 +1068,9 @@ impl Cleaner<'_> {
             };
             if let Some(left_out) = &noted.piece.left_out {
                 match is_there(left_out) {
-                    true => match self.outside.trash(left_out) {
+                    true => match remove_own(tree, left_out, |left_out| {
+                        self.outside.trash(left_out)
+                    }) {
                         Ok(()) => noted.piece.left_out = None,
                         Err(err) => {
                             tracing::error!("{}: {err:?}", left_out.display());
@@ -1003,9 +1079,11 @@ impl Cleaner<'_> {
                     false => noted.piece.left_out = None,
                 }
             } else if is_there(&tree.left_out) && !has_more(&tree.left_out) {
-                let _ = fs::remove_dir_all(&tree.left_out);
+                let _ = remove_own(tree, &tree.left_out, |left_out| {
+                    Ok(fs::remove_dir_all(left_out)?)
+                });
             }
-            self.unmark(tree);
+            self.unmark(tree, &[MOVES, MAKES]);
             tidy(tree);
         }
         note.is_closed = true;
@@ -1056,12 +1134,15 @@ impl Cleaner<'_> {
             self.settle(&mut note);
             self.go_back_at_last(&mut note);
             for noted in &note.pieces {
-                self.tidy(noted);
+                self.tidy(noted, note.is_closed);
             }
             let line = note.line();
             // One that no line tells of any more would be lost to the person.
-            let is_told =
-                !note.is_closed && note.pieces.iter().any(|of| self.is_moved(of));
+            let waits = |of: &Noted| {
+                let is_away = of.tree.as_ref().is_some_and(has_no_disk);
+                self.is_moved(of) || is_away && of.waits
+            };
+            let is_told = !note.is_closed && note.pieces.iter().any(waits);
             if !line.is_going_on() && !is_told && self.is_old(note.number) {
                 let ended = self.close(note.number).and_then(|line| {
                     let is_all = line.pieces.iter().all(|of| of.left_out.is_none());
@@ -1161,7 +1242,7 @@ impl Cleaner<'_> {
                 return Some(self.stays(noted, Why::Ended));
             }
             if known.is_some()
-                && let Err(err) = self.git_removes(tree)
+                && let Err(err) = self.git_removes(tree, &tree.aside)
             {
                 tracing::error!("{err:?}");
             }
@@ -1171,6 +1252,32 @@ impl Cleaner<'_> {
             }
         }
         Some(self.remove_branch(note.number, &note.pieces[n]))
+    }
+}
+
+/// The only way by which Lapce deletes, itself or by git: nothing but what is in the folder that it
+/// has made beside the worktree. So a worktree that a person has is never deleted, whatever marks it.
+fn remove_own(
+    tree: &Tree,
+    path: &Path,
+    by: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let beside = tree.beside();
+    let (above, name) = (beside.parent(), beside.file_name());
+    let is_own = |parent: &Path, above: &Path, name: &OsStr| {
+        let is_of_lapce = name.to_string_lossy().starts_with(".lapce-");
+        // A link in it can lead to another folder.
+        is_of_lapce
+            && !path.components().any(|part| part == Component::ParentDir)
+            && (path == beside || real(parent).starts_with(real(above).join(name)))
+    };
+    match (path.parent(), above, name, path.file_name()) {
+        (Some(parent), Some(above), Some(name), Some(_))
+            if is_own(parent, above, name) =>
+        {
+            by(path)
+        }
+        _ => bail!("{} is not for Lapce to delete", path.display()),
     }
 }
 
@@ -1276,6 +1383,22 @@ fn has_its_disk(tree: &Tree) -> Result<()> {
     Ok(())
 }
 
+/// Whether git looks for it where Lapce has moved it to.
+fn is_beside(known: &Known, tree: &Tree) -> bool {
+    real(&known.folder).starts_with(real(tree.beside()))
+}
+
+/// A person can have moved it, and it is theirs then.
+fn is_not_elsewhere(known: Option<&Known>, tree: &Tree) -> Result<()> {
+    if let Some(known) = known
+        && !is_beside(known, tree)
+        && !is_same(&known.folder, &tree.place)
+    {
+        bail!("Its worktree is at {} now", known.folder.display());
+    }
+    Ok(())
+}
+
 /// Makes the folders above `path` in `to`, for whom they are in `from`.
 fn make_as_there(from: &Path, to: &Path, path: &Path) -> std::io::Result<()> {
     let above = path.parent().unwrap_or(Path::new(""));
@@ -1303,11 +1426,11 @@ fn put_all_back(noted: &Noted, tree: &Tree) -> Result<()> {
         true => &tree.aside,
         false => &tree.place,
     };
-    put_back(&tree.left_out, to)
+    put_back(tree, &tree.left_out, to)
 }
 
 /// Moves all that is in `from` into `to`, and nothing over what is there.
-fn put_back(from: &Path, to: &Path) -> Result<()> {
+fn put_back(tree: &Tree, from: &Path, to: &Path) -> Result<()> {
     let Ok(entries) = fs::read_dir(from) else {
         return Ok(());
     };
@@ -1323,13 +1446,13 @@ fn put_back(from: &Path, to: &Path) -> Result<()> {
             false => fs::rename(&own, &place).map_err(anyhow::Error::from),
             true if is_folder(&own) && is_folder(&place) => {
                 let mode = mode_of(&own);
-                put_back(&own, &place).and_then(|()| {
+                put_back(tree, &own, &place).and_then(|()| {
                     set_mode(&place, mode)?;
-                    Ok(fs::remove_dir(&own)?)
+                    remove_own(tree, &own, |own| Ok(fs::remove_dir(own)?))
                 })
             }
             true if is_finders(&own) && is_finders(&place) => {
-                fs::remove_file(&own).map_err(anyhow::Error::from)
+                remove_own(tree, &own, |own| Ok(fs::remove_file(own)?))
             }
             true => Err(anyhow!(
                 "{} is there again\nWhat was there is at {}",
@@ -1359,9 +1482,16 @@ fn has_more(folder: &Path) -> bool {
 
 /// Takes away what Lapce has made beside a worktree, if nothing is in it any more.
 fn tidy(tree: &Tree) {
-    let beside = tree.beside();
-    let _ = fs::remove_dir(&tree.left_out);
-    let _ = tree.anew().parent().map(fs::remove_dir);
+    let remove = |folder: &Path| {
+        // Not if there is anything in it.
+        let _ = remove_own(tree, folder, |folder| Ok(fs::remove_dir(folder)?));
+    };
+    let (beside, anew) = (tree.beside(), tree.anew());
+    remove(&tree.left_out);
+    remove(&anew);
+    if let Some(above) = anew.parent() {
+        remove(above);
+    }
     let is_own = |path: &PathBuf| {
         path.file_name() == Some(".gitignore".as_ref()) || is_finders(path)
     };
@@ -1369,9 +1499,9 @@ fn tidy(tree: &Tree) {
     let all: Vec<_> = entries.map(|entry| entry.path()).collect();
     if all.iter().all(is_own) {
         for path in all {
-            let _ = fs::remove_file(path);
+            let _ = remove_own(tree, &path, |path| Ok(fs::remove_file(path)?));
         }
-        let _ = fs::remove_dir(beside);
+        remove(beside);
     }
 }
 
@@ -1416,7 +1546,7 @@ mod tests {
         github::PullRequestState,
     };
 
-    use super::{At, Cleaner, Outside, is_being_cleaned_up};
+    use super::{At, Cleaner, Outside, is_being_cleaned_up, remove_own};
     use crate::{
         clean_up::{
             Machine, look,
@@ -1432,7 +1562,7 @@ mod tests {
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-    const EACH: [At; 13] = [
+    const EACH: [At; 16] = [
         At::Noted,
         At::Kept,
         At::Looked,
@@ -1446,7 +1576,13 @@ mod tests {
         At::HasUnnamed,
         At::MakesAgain,
         At::HasAdded,
+        At::HasIndex,
+        At::HasFiles,
+        At::IsMadeAgain,
     ];
+
+    /// Those of [`EACH`] that an undo comes by.
+    const OF_UNDO: usize = 11;
 
     struct Killed;
 
@@ -2070,20 +2206,8 @@ mod tests {
         // git writes the real path down, and a person can have the other.
         let file = setup.beside("link").join("in/.git").display().to_string();
         let gitdir = setup.repo.root.join(".git/worktrees/in/gitdir");
-        fs::write(
-            &gitdir,
-            format!(
-                "{file}
-"
-            ),
-        )
-        .unwrap();
-        fs::write(
-            setup.beside("link").join("in/.env"),
-            "KEY=1
-",
-        )
-        .unwrap();
+        fs::write(&gitdir, format!("{file}\n")).unwrap();
+        fs::write(setup.beside("link").join("in/.env"), "KEY=1\n").unwrap();
         let mut test = Test::of(setup);
         let files = test.files();
         let line = test.delete(&["in"]);
@@ -2097,14 +2221,7 @@ mod tests {
             std::os::unix::fs::symlink(test.setup.beside("real/in"), &folder)
                 .unwrap();
             let file = folder.join(".git").display().to_string();
-            fs::write(
-                &gitdir,
-                format!(
-                    "{file}
-"
-                ),
-            )
-            .unwrap();
+            fs::write(&gitdir, format!("{file}\n")).unwrap();
             let told = test.setup.told("in", None);
             assert_eq!(told.0, Tick::Never);
             assert_eq!(told.1[0], "its folder is a link");
@@ -2199,7 +2316,7 @@ mod tests {
                 let shown = test.shown(&order);
                 test.rig.kill_at(step);
                 let ended = test.delete_shown(&shown);
-                let is_of_undo = [At::MakesAgain, At::HasAdded].contains(&step);
+                let is_of_undo = EACH[OF_UNDO..].contains(&step);
                 assert_eq!(ended.is_some(), is_of_undo, "{step:?}");
                 test.rig.told.borrow_mut().clear();
                 let line = test.start().remove(0);
@@ -2764,6 +2881,7 @@ mod tests {
         assert_eq!((test.files(), test.refs()), (files, refs));
     }
 
+    #[track_caller]
     fn cannot_come_back(line: &CleanedUp, n: usize) -> &str {
         match &line.pieces[n].how {
             How::CannotComeBack(words) => words,
@@ -2881,7 +2999,7 @@ mod tests {
         if unsafe { libc::getuid() } == 0 {
             return;
         }
-        let steps = &EACH[1..11];
+        let steps = &EACH[1..OF_UNDO];
         for step in steps {
             for is_killed in [false, true] {
                 let about = format!("{step:?} {is_killed}");
@@ -3000,6 +3118,344 @@ mod tests {
     }
 
     #[test]
+    fn what_a_person_has_moved_is_theirs() {
+        let mut test = two();
+        let line = test.delete(&["in"]);
+        fs::remove_dir_all(test.rig.moved().unwrap()).unwrap();
+        cannot_come_back(&test.undo(&line), 0);
+        let [place, mine] = ["in", "mine"].map(|name| test.setup.beside(name));
+        fs::write(place.join(".env"), "KEY=2\n").unwrap();
+        test.git("worktree move ../in ../mine");
+        let files = contents(&mine);
+        let undone = test.undo(&line);
+        let words = cannot_come_back(&undone, 0);
+        let says_where = |words: &str| {
+            let place = words.strip_prefix("Its worktree is at ")?;
+            Some(real(Path::new(place.strip_suffix(" now")?)))
+        };
+        assert_eq!(says_where(words), Some(real(&mine)), "{words}");
+        test.start();
+        assert_eq!(contents(&mine), files);
+        test.cleaner().close(line.number).unwrap();
+        assert_eq!(contents(&mine), files);
+        assert!(!place.exists());
+    }
+
+    #[test]
+    fn nothing_is_removed_but_what_is_in_the_folder_of_lapce() {
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        let cleaner = test.cleaner();
+        let note = cleaner.begin(&test.setup.of, &shown).unwrap();
+        let tree = note.pieces[0].tree.clone().unwrap();
+        let is_removed = |path: &Path| {
+            let is_asked = RefCell::new(false);
+            let by = |_: &Path| {
+                *is_asked.borrow_mut() = true;
+                Ok(())
+            };
+            let removed = remove_own(&tree, path, by);
+            assert_eq!(removed.is_ok(), *is_asked.borrow());
+            removed.is_ok()
+        };
+        let beside = tree.beside().to_path_buf();
+        fs::create_dir(&beside).unwrap();
+        for own in [&beside, &tree.aside, &tree.left_out.join("a/b")] {
+            assert!(is_removed(own), "{}", own.display());
+        }
+        let above = beside.parent().unwrap();
+        for other in [
+            &tree.place,
+            above,
+            &above.join(".lapce-1/1"),
+            &beside.join("../in"),
+            &beside.join("1/../../in"),
+        ] {
+            assert!(!is_removed(other), "{}", other.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&tree.place, beside.join("link")).unwrap();
+            assert!(is_removed(&beside.join("link")), "the link itself");
+            assert!(!is_removed(&beside.join("link/a")));
+            fs::remove_dir_all(&beside).unwrap();
+            std::os::unix::fs::symlink(&tree.place, &beside).unwrap();
+            assert!(!is_removed(&beside.join("a")));
+        }
+    }
+
+    #[test]
+    fn a_disk_that_is_away_is_no_folder_that_was_deleted() {
+        for is_undone in [false, true] {
+            let mut test = two();
+            let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+            fs::create_dir(&disk).unwrap();
+            test.git("worktree move ../in ../disk/in");
+            let mut files = test.files();
+            let refs = test.refs();
+            let line = test.delete(&["in"]);
+            let left_out = line.pieces[0].left_out.clone();
+            assert!(left_out.is_some());
+            fs::rename(&disk, &away).unwrap();
+            if is_undone {
+                let undone = test.undo(&line);
+                assert!(cannot_come_back(&undone, 0).ends_with("is not there now"));
+                assert_eq!(undone.pieces[0].left_out, left_out);
+            }
+            let closed = test.cleaner().close(line.number);
+            assert!(closed.unwrap_err().to_string().contains("on a disk"));
+            *test.rig.now.borrow_mut() += DAY * 31;
+            for _ in 0..2 {
+                assert_eq!(test.start()[0].pieces[0].left_out, left_out);
+            }
+            assert!(test.all_refs().contains("refs/lapce"));
+            fs::rename(&away, &disk).unwrap();
+            if is_undone {
+                assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+                files.retain(|name, _| !name.starts_with("disk/in/target"));
+                assert_eq!((test.files(), test.refs()), (files, refs));
+            } else {
+                assert_eq!(test.start(), []);
+                assert!(test.rig.beside("trash/1-in/.env").exists());
+            }
+        }
+    }
+
+    /// git takes the short name of such a branch for an option, or for something else.
+    #[test]
+    fn a_branch_by_any_name_is_checked_out_again() {
+        for name in ["-x", "--detach", "HEAD", "main~1", "refs/heads/in"] {
+            // git makes none by such a name, and works with one that it finds.
+            let is_name =
+                git2::Reference::is_valid_name(&format!("refs/heads/{name}"));
+            if !is_name {
+                continue;
+            }
+            let mut test = two();
+            test.git("config core.warnAmbiguousRefs false");
+            let folder = test.setup.beside("in");
+            let full = format!("refs/heads/{name}");
+            test.git(&format!("update-ref {full} in"));
+            test.setup
+                .repo
+                .git_in(&folder, &format!("symbolic-ref HEAD {full}"));
+            let (files, refs) = (test.files(), test.refs());
+            for step in [None, Some(At::HasMoved)] {
+                let shown = test.shown(&[name]);
+                if step.is_some() {
+                    // git forgets it, and it gets a new entry.
+                    test.rig.at(At::HasMoved, |rig| {
+                        let entry = rig.root.join(".git/worktrees/in");
+                        fs::remove_dir_all(entry).unwrap();
+                    });
+                }
+                let line = test.delete_shown(&shown).unwrap();
+                match step {
+                    None => {
+                        assert_eq!(hows(&line), [&How::Gone], "{name}");
+                        let undone = test.undo(&line);
+                        assert_eq!(hows(&undone), [&How::CameBack], "{name}");
+                    }
+                    Some(_) => {
+                        assert!(matches!(hows(&line)[..], [How::Stays(_)]), "{name}")
+                    }
+                }
+                let on = test.setup.repo.git_in(&folder, "symbolic-ref HEAD");
+                assert_eq!(on, full, "{name}");
+                assert_eq!(
+                    (test.files(), test.refs()),
+                    (files.clone(), refs.clone())
+                );
+                let status = test.setup.repo.git_in(&folder, "status --porcelain");
+                assert_eq!(status, "", "{name}");
+            }
+        }
+    }
+
+    /// The worktree is not kept from its place by one file.
+    #[test]
+    fn a_file_written_anew_keeps_only_the_old_one_beside() {
+        for step in [At::TookOut, At::Removes] {
+            for is_killed in [false, true] {
+                let mut test = two();
+                let shown = test.shown(&["in"]);
+                test.rig.at(step, move |rig| {
+                    let file = rig.moved().unwrap().join("1/.env");
+                    fs::write(file, "KEY=2\n").unwrap();
+                    if is_killed {
+                        panic_any(Killed);
+                    }
+                });
+                let line = test.delete_shown(&shown);
+                let line = line.unwrap_or_else(|| test.start().remove(0));
+                let about = format!("{step:?} {is_killed}: {line:?}");
+                let words = cannot_come_back(&line, 0);
+                let folder = test.setup.beside("in");
+                let old = test.rig.moved().unwrap().join("1-in/.env");
+                assert!(words.contains("in/.env is there again"), "{about}");
+                assert!(
+                    words.contains(&real(&old).display().to_string()),
+                    "{about}"
+                );
+                let read = |file: &Path| fs::read_to_string(file).unwrap();
+                assert_eq!(read(&folder.join(".env")), "KEY=2\n", "{about}");
+                assert_eq!(read(&old), "KEY=1\n", "{about}");
+                assert!(folder.join("a/kept/b/c").exists(), "{about}");
+                assert!(folder.join("target/debug/x").exists(), "{about}");
+                let status = test.setup.repo.git_in(&folder, "status --porcelain");
+                assert_eq!(status, "", "{about}");
+                fs::remove_file(folder.join(".env")).unwrap();
+                assert_eq!(hows(&test.undo(&line)), [&How::CameBack], "{about}");
+                assert_eq!(read(&folder.join(".env")), "KEY=1\n", "{about}");
+                assert_eq!(test.rig.moved(), None, "{about}");
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum BetweenUndos {
+        Nothing,
+        /// By git, or with a program that git knows nothing of.
+        Moves,
+        MovesByHand,
+        DeletesIt,
+        DeletesWhatIsBeside,
+        Switches,
+        Writes,
+    }
+
+    impl BetweenUndos {
+        const ALL: [Self; 7] = [
+            Self::Nothing,
+            Self::Moves,
+            Self::MovesByHand,
+            Self::DeletesIt,
+            Self::DeletesWhatIsBeside,
+            Self::Switches,
+            Self::Writes,
+        ];
+
+        /// Whether it could. What a person has written is in a file that git leaves out, so that
+        /// git would delete it without a question.
+        fn happens(self, test: &mut Test) -> bool {
+            let [place, mine] = ["in", "mine"].map(|name| test.setup.beside(name));
+            let beside = test.rig.moved();
+            let is_there = place.join(".git").exists();
+            if ![Self::Nothing, Self::DeletesWhatIsBeside].contains(&self) {
+                if !is_there {
+                    return false;
+                }
+                fs::create_dir_all(place.join("b")).unwrap();
+                fs::write(place.join("b/.env"), "mine\n").unwrap();
+            }
+            match self {
+                Self::Nothing | Self::Writes => {}
+                Self::Moves => {
+                    test.git("worktree move ../in ../mine");
+                }
+                Self::MovesByHand => fs::rename(place, mine).unwrap(),
+                Self::DeletesIt => fs::remove_dir_all(place).unwrap(),
+                Self::DeletesWhatIsBeside => match beside {
+                    Some(beside) => fs::remove_dir_all(beside).unwrap(),
+                    None => return false,
+                },
+                Self::Switches => {
+                    test.setup
+                        .repo
+                        .git_in(&place, "symbolic-ref HEAD refs/heads/other");
+                }
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn what_the_line_says_of_an_undo_is_so() {
+        for step in &EACH[OF_UNDO..] {
+            for between in BetweenUndos::ALL {
+                for has_start in [false, true] {
+                    what_is_said_of_an_undo_is_so(*step, between, has_start);
+                }
+            }
+        }
+    }
+
+    fn what_is_said_of_an_undo_is_so(
+        step: At,
+        between: BetweenUndos,
+        has_start: bool,
+    ) {
+        use BetweenUndos::*;
+
+        let about = format!("{step:?}, {between:?}, {has_start}");
+        let mut test = two();
+        test.git("branch other in");
+        let (mut files, refs) = (test.files(), test.refs());
+        files.retain(|name, _| !name.starts_with("in/target"));
+        let commits = test.commits("--all --reflog");
+        let line = test.delete(&["in"]);
+        test.rig.kill_at(step);
+        let undo = || test.undo(&line);
+        assert!(catch_unwind(AssertUnwindSafe(undo)).is_err());
+        if has_start {
+            assert_eq!(hows(&test.start()[0]), [&How::Gone], "{about}");
+        }
+        if !between.happens(&mut test) {
+            return;
+        }
+        let [place, mine] = ["in", "mine"].map(|name| test.setup.beside(name));
+        let moved = [Moves, MovesByHand].contains(&between);
+        let theirs = moved.then(|| contents(&mine));
+        for _ in 0..2 {
+            if has_start {
+                test.start();
+            }
+            let undone = test.undo(&line);
+            if let Some(theirs) = &theirs {
+                assert_eq!(contents(&mine), *theirs, "{about}");
+            }
+            if between == Writes {
+                assert!(place.join("b/.env").exists(), "{about}");
+            }
+            assert!(
+                commits.is_subset(&test.commits("--all --reflog")),
+                "{about}"
+            );
+            let is_back = undone.pieces[0].how == How::CameBack;
+            match between {
+                Nothing | MovesByHand | DeletesIt | Writes => {
+                    let is_all_back = is_back || between == DeletesIt;
+                    assert!(is_all_back, "{about}: {undone:?}");
+                }
+                // It had no mark yet, and was on no branch: another one is made.
+                Moves if step == At::HasAdded => assert!(is_back, "{about}"),
+                Moves => {
+                    let words = cannot_come_back(&undone, 0);
+                    assert!(words.contains("mine now"), "{about}: {words}");
+                }
+                Switches => assert!(!is_back, "{about}: {undone:?}"),
+                DeletesWhatIsBeside => {
+                    let words = cannot_come_back(&undone, 0);
+                    assert!(words.contains("1-in"), "{about}: {words}");
+                }
+            }
+            if is_back {
+                let on = test.setup.repo.git_in(&place, "branch --show-current");
+                assert_eq!(on, "in", "{about}");
+                let status = test.setup.repo.git_in(&place, "status --porcelain");
+                assert_eq!(status, "", "{about}");
+                break;
+            }
+        }
+        if between == Nothing {
+            assert_eq!((test.files(), test.refs()), (files, refs), "{about}");
+        }
+        if [Nothing, MovesByHand, Writes].contains(&between) {
+            assert_eq!(test.rig.moved(), None, "{about}");
+        }
+    }
+
+    #[test]
     fn an_undo_does_not_end_the_line_of_one_that_waits_for_its_disk() {
         let mut test = two();
         let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
@@ -3103,9 +3559,6 @@ mod tests {
                 for line in [line, test.start().remove(0)] {
                     let words = cannot_come_back(&line, 0);
                     assert!(words.contains(&place), "{about}: {words}");
-                    let first = words.lines().next().unwrap();
-                    let count = words.lines().filter(|line| *line == first).count();
-                    assert_eq!(count, 1, "{about}: {words}");
                     assert_eq!(line.pieces[0].left_out, None, "{about}");
                 }
                 match is_locked {
@@ -3121,6 +3574,24 @@ mod tests {
                 assert_eq!(test.rig.moved(), None, "{about}");
             }
         }
+    }
+
+    #[test]
+    fn what_fails_twice_by_the_same_is_said_once() {
+        // Root can move all.
+        if !can_be_locked() {
+            return;
+        }
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        test.rig
+            .at(At::LookedAgain, |rig| lock(&rig.moved().unwrap(), true));
+        let line = test.delete_shown(&shown).unwrap();
+        lock(&test.rig.moved().unwrap(), false);
+        let words = cannot_come_back(&line, 0);
+        let first = words.lines().next().unwrap();
+        assert_eq!(words.matches(first).count(), 1, "{words}");
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
     }
 
     #[cfg(unix)]
@@ -3266,9 +3737,10 @@ mod tests {
             Some(At::HasGoneBack),
             Some(At::Adopts),
             Some(At::HasAdopted),
+            Some(At::HasLinked),
         ];
         let mut cases = Vec::new();
-        for step in &EACH[1..11] {
+        for step in &EACH[1..OF_UNDO] {
             for meanwhile in Meanwhile::ALL {
                 cases.push((*step, meanwhile, false, None));
                 let is_of_git =
@@ -3554,7 +4026,8 @@ mod tests {
                 (tick != Tick::Never).then_some(ToGo { can_go, walked })
             });
             let shown: Vec<_> = shown.collect();
-            let step = EACH.get(below(EACH.len() as u64 * 2) as usize);
+            let steps = &EACH[..OF_UNDO + 2];
+            let step = steps.get(below(steps.len() as u64 * 2) as usize);
             if let Some(step) = step {
                 test.rig.kill_at(*step);
             }
@@ -3587,9 +4060,42 @@ mod tests {
                 }
             };
             check(&mut test);
-            test.undo(&line);
-            check(&mut test);
-            assert_eq!(test.files(), files, "{about}");
+            let of_undo = &EACH[OF_UNDO..];
+            if let Some(step) = of_undo.get(below(10) as usize) {
+                test.rig.kill_at(*step);
+                let undo = AssertUnwindSafe(|| test.undo(&line));
+                let _ = catch_unwind(undo);
+                *test.rig.does.borrow_mut() = None;
+                test.start();
+                check(&mut test);
+            }
+            // A person takes some of those that are made for their own.
+            let is_moved = seed % 2 == 0;
+            let mut theirs = Vec::new();
+            for name in names.iter().filter(|_| is_moved) {
+                let folder = test.setup.beside(name);
+                let to = test.setup.beside(&format!("mine-{name}"));
+                if !folder.join(".git").exists() {
+                    continue;
+                }
+                fs::write(folder.join(".env"), format!("mine of {name}\n")).unwrap();
+                let git = format!("worktree move ../{name} ../mine-{name}");
+                if test.setup.repo.run(&test.setup.repo.root.clone(), &git).0 {
+                    theirs.push((contents(&to), to));
+                }
+            }
+            for _ in 0..2 {
+                // With all in its place it ends, and there is none for a second one.
+                let _ = test.cleaner().undo(line.number);
+                test.start();
+                for (before, folder) in &theirs {
+                    assert_eq!(contents(folder), *before, "{about}");
+                }
+            }
+            if !is_moved {
+                check(&mut test);
+                assert_eq!(test.files(), files, "{about}");
+            }
         }
         assert!(gone > 8 && stay > 1, "{gone} {stay}");
     }

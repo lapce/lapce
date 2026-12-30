@@ -288,6 +288,7 @@ mod tests {
             step: Step::Waits,
             is_removed: false,
             has_left_out: false,
+            waits: false,
             tree: None,
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
