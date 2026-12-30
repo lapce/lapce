@@ -281,6 +281,17 @@ pub fn the_list_tells_what_became_of_each_comment() {
         text.contains("1. b.txt:22 (the file has no changes now)\n"),
         "{text}"
     );
+
+    // While git fails nobody knows whether it has some.
+    std::fs::write(path_of(&lapce, ".git/index"), "broken").unwrap();
+    lapce.wait_for("the error", |o| o.contains("git can't compare."));
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(!o.contains("has no changes any more"), "{o}");
+    assert_eq!(rows(&mut lapce).len(), last.len());
+    send(&mut lapce, LapceWorkbenchCommand::CopyAllComments);
+    let text = clipboard(&lapce);
+    assert!(text.contains("1. b.txt:22\n"), "{text}");
 }
 
 pub fn menu(lapce: &mut Lapce) -> Vec<String> {

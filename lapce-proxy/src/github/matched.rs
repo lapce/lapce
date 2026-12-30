@@ -6,7 +6,7 @@ use git2::{Oid, Repository};
 use lapce_rpc::github::{FromGithub, OfBranch, PullRequest, PullRequestState};
 
 use super::remotes::{Branch, number_of};
-use crate::new_worktree::{Known, is_checked_out};
+use crate::new_worktree::checked_out;
 
 type Found<'a> = (&'a FromGithub, &'a PullRequest);
 
@@ -36,10 +36,10 @@ pub(super) fn matched(
     }
     let mut all: Vec<_> = nearest.into_values().collect();
     all.sort_by_key(|((.., place), ..)| Reverse(*place));
-    let worktrees = Known::all(repo.commondir());
+    let checked_out = checked_out(repo);
     let of = |(_, branch, found): (_, &Branch, Found)| OfBranch {
         branch: branch.name.clone(),
-        is_checked_out: is_checked_out(repo, &worktrees, &branch.name),
+        is_checked_out: checked_out.contains(&branch.name),
         repository: found.0.repository.clone(),
         number: found.1.number,
         not_pushed: not_pushed(repo, branch, told, found),
@@ -272,6 +272,12 @@ mod tests {
             .collect();
         checked_out.sort();
         assert_eq!(checked_out, [(1, true), (2, true), (3, false), (4, false)]);
+        // A bare repository has no worktree of its own, whatever its HEAD names.
+        repo.git("config core.bare true");
+        let git = Repository::open(git.path()).unwrap();
+        let of = matched(&git, &branches, &told);
+        let here = of.iter().find(|of| of.number == 1).unwrap();
+        assert!(!here.is_checked_out);
     }
 
     fn work(repo: &mut Repo, name: &str) -> String {

@@ -506,7 +506,9 @@ mod tests {
         };
         let all = AllMarks::new(disk.path().join("kept"));
         let work = all.open("Local".into(), &work, 0);
+        let begun = Instant::now();
         while work.all().with_untracked(Option::is_none) {
+            assert!(begun.elapsed().as_secs() < 20, "the marks are not read");
             harness.settle().unwrap();
         }
         let texts = ["", &*numbered("a", 9)];

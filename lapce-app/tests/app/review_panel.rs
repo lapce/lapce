@@ -773,6 +773,7 @@ pub fn the_panel_says_why_there_is_no_list() {
     choose(&mut lapce, "main");
     lapce.wait_for("the list", |o| rows(o).len() == 1);
     let index = lapce.fixture.workspace().join(".git/index");
+    let whole = std::fs::read(&index).unwrap();
     std::fs::write(&index, "broken").unwrap();
     let failed = "git can't compare.";
     lapce.wait_for(failed, |o| {
@@ -798,11 +799,21 @@ pub fn the_panel_says_why_there_is_no_list() {
     let row = lapce.node_bounds("ListBoxOption \"b.txt\"");
     assert!(row.1 >= y + height, "{o}");
     write(&lapce, "b.txt", "b\nc\n");
-    std::fs::remove_file(index).unwrap();
-    git(&lapce, &["reset", "-q"]);
+    std::fs::write(&index, whole).unwrap();
     let new = "b.txt: added, 2 added, 0 removed";
     wait_for_rows(&mut lapce, "git reads it again", &[new]);
     assert!(!lapce.snapshot().contains(failed));
+
+    // What it said of one base is not said of another.
+    std::fs::write(&index, "broken").unwrap();
+    lapce.wait_for(failed, |o| o.contains(failed));
+    lapce.settle();
+    read_first_tab(&lapce, |tab| {
+        let review = &tab.review;
+        assert!(review.failed().get_untracked().is_some());
+        review.choose(ReviewBase::Automatic);
+        assert_eq!(review.failed().get_untracked(), None);
+    });
 }
 
 /// Holds whether the icon of a warning or an error stands before the text that begins with `text`,

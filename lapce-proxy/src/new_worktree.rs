@@ -1,6 +1,7 @@
 //! New worktrees for branches. git's own command makes them, so that its hooks and filters run.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
@@ -402,31 +403,34 @@ pub(crate) fn is_being_made(own: &Path) -> bool {
 
 /// Whether the branch is checked out where git's own files are in `own`, or is rebased there.
 pub(crate) fn holds(own: &Path, branch: &str) -> bool {
-    let is_it = |file: &str, before: &str| {
-        let text = fs::read_to_string(own.join(file)).unwrap_or_default();
-        text.trim_end().strip_prefix(before) == Some(branch)
-    };
-    is_it("HEAD", "ref: ")
-        || is_it("rebase-merge/head-name", "")
-        || is_it("rebase-apply/head-name", "")
+    held(own).any(|held| held == branch)
 }
 
-/// Whether a worktree that is there has the branch checked out, or rebases it.
-pub(crate) fn is_checked_out(
-    repo: &Repository,
-    known: &[Known],
-    branch: &str,
-) -> bool {
-    is_in_main(repo, branch)
-        || known
-            .iter()
-            .any(|known| holds(&known.own, branch) && known.folder.is_dir())
+fn held(own: &Path) -> impl Iterator<Item = String> + use<> {
+    let files = [
+        ("HEAD", "ref: "),
+        ("rebase-merge/head-name", ""),
+        ("rebase-apply/head-name", ""),
+    ];
+    let texts = files.map(|(file, before)| {
+        let text = fs::read_to_string(own.join(file)).ok()?;
+        Some(text.trim_end().strip_prefix(before)?.to_string())
+    });
+    texts.into_iter().flatten()
 }
 
-fn is_in_main(repo: &Repository, branch: &str) -> bool {
+/// The branches that a worktree which is there has checked out, or rebases.
+pub(crate) fn checked_out(repo: &Repository) -> HashSet<String> {
     let common = repo.commondir();
-    holds(common, branch)
-        && Repository::open(common).is_ok_and(|main| !main.is_bare())
+    let all = Known::all(common).into_iter();
+    let there = all.filter(|known| known.folder.is_dir());
+    let main = has_main_worktree(common).then(|| common.to_path_buf());
+    let own = there.map(|known| known.own).chain(main);
+    own.flat_map(|own| held(&own)).collect()
+}
+
+fn has_main_worktree(common: &Path) -> bool {
+    Repository::open(common).is_ok_and(|main| !main.is_bare())
 }
 
 /// Whether git would refuse because of worktrees whose folders somebody has removed, and of nothing
@@ -439,7 +443,7 @@ fn is_in_the_way_of_none_but_removed(
     new: &NewWorktree,
 ) -> bool {
     let common = repo.commondir();
-    if is_in_main(repo, branch) {
+    if holds(common, branch) && has_main_worktree(common) {
         return false;
     }
     let place = real(&new.folder);
