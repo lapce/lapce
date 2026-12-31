@@ -535,6 +535,7 @@ impl EditorData {
 
     /// Swap out the document this editor is for
     pub fn update_doc(&self, doc: Rc<Doc>) {
+        self.quit_on_screen_find();
         let style = doc.styling();
         self.first_line.doc_is_another();
         self.editor.update_doc(doc, Some(style));
