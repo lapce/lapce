@@ -1,6 +1,9 @@
 //! The box of reviewed work in the list of all work, which Space sets and takes off.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
 
 use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_rpc::{
@@ -22,6 +25,9 @@ const NOT_HERE: &str = "Its lines are not here yet. Open it first.";
 const HAS_CHANGED: &str =
     "It has changed. Press Space again to mark it as reviewed.";
 
+const CANNOT_BE_READ: &str =
+    "One of its files can't be read. Open it to review the others.";
+
 /// A Space in the list.
 struct Turned {
     number: u64,
@@ -34,9 +40,12 @@ enum Did {
     /// The files that the work has are asked for.
     Asked(Asked),
     /// A Review that is open makes the marks, or takes them off.
-    Marks,
+    Marks(AtWork),
     Kept(Box<IsKept>),
 }
+
+/// Gone with the Review that was to be done, and then nothing is waited for.
+type AtWork = Weak<()>;
 
 struct IsKept {
     kept: KeptOfRepository,
@@ -63,7 +72,7 @@ struct AllTurned {
     boxes: Vec<Turned>,
     number: u64,
     /// Work of which a Review still makes marks that are not wanted any more.
-    ending: Vec<WorkId>,
+    ending: Vec<(WorkId, AtWork)>,
 }
 
 impl TurnedBoxes {
@@ -88,12 +97,15 @@ impl TurnedBoxes {
     }
 
     fn is_ending(&self, work: &WorkId) -> bool {
-        self.0.borrow().ending.contains(work)
+        let all = &mut *self.0.borrow_mut();
+        all.forget_gone();
+        all.ending.iter().any(|(of, _)| of == work)
     }
 
     /// Whether the last act on `work` was still at work, which is none any more.
     fn end(&self, work: &WorkId) -> bool {
         let all = &mut *self.0.borrow_mut();
+        all.forget_gone();
         let is_at_work =
             |of: &Turned| of.work == *work && !matches!(of.did, Did::Kept(_));
         let Some(at) = all.boxes.iter().position(is_at_work) else {
@@ -103,15 +115,15 @@ impl TurnedBoxes {
         true
     }
 
-    /// Keeps what the question `number` brought. Gives false if these are not the lines that the
-    /// person has seen, and then nothing is kept.
+    /// Keeps what the question `number` brought, or gives why nothing is kept: these are not the lines
+    /// that the person has seen, or a file can have no mark.
     fn keep(
         &self,
         number: u64,
         files: Option<WorkFiles>,
         kept: Option<KeptOfRepository>,
         seen: Seen,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         let asked = self.0.borrow().boxes.iter().find_map(|of| match &of.did {
             Did::Asked(asked) if of.number == number => {
                 Some((of.work.clone(), asked.clone()))
@@ -119,19 +131,25 @@ impl TurnedBoxes {
             _ => None,
         });
         let Some((work, asked)) = asked else {
-            return true;
+            return Ok(());
         };
         let (Some(files), Some(kept)) = (files, kept) else {
             self.remove(number);
-            return true;
+            return Ok(());
         };
         if !asked.lines.contains(&files.content.lines) {
             self.remove(number);
-            return false;
+            return Err(HAS_CHANGED);
         }
+        let count = files.files.len();
         let content = Content::from(&files.content);
         let content = (asked.what == Whole::Mark).then_some(content);
-        let before = kept.review(&work, content, Some(FilesThen::from_work(files)));
+        let files = FilesThen::from_work(files);
+        if asked.what == Whole::Mark && files.0.files.len() < count {
+            self.remove(number);
+            return Err(CANNOT_BE_READ);
+        }
+        let before = kept.review(&work, content, Some(files));
         kept.look([seen]);
         let act = kept.has_acted(&work);
         let did = Did::Kept(Box::new(IsKept {
@@ -141,7 +159,7 @@ impl TurnedBoxes {
             marks: Vec::new(),
         }));
         self.did(number, did);
-        true
+        Ok(())
     }
 
     /// Gives false if it was ended meanwhile.
@@ -152,16 +170,25 @@ impl TurnedBoxes {
     }
 
     fn has_ended(&self, work: &WorkId) {
-        self.0.borrow_mut().ending.retain(|of| of != work);
+        self.0.borrow_mut().ending.retain(|(of, _)| of != work);
     }
 }
 
 impl AllTurned {
     fn end(&mut self, at: usize) {
         let ended = self.boxes.remove(at);
-        if matches!(ended.did, Did::Marks) {
-            self.ending.push(ended.work);
+        if let Did::Marks(at_work) = ended.did {
+            self.ending.push((ended.work, at_work));
         }
+    }
+
+    fn forget_gone(&mut self) {
+        let is_there = |at_work: &AtWork| at_work.strong_count() > 0;
+        self.boxes.retain(|of| match &of.did {
+            Did::Marks(at_work) => is_there(at_work),
+            _ => true,
+        });
+        self.ending.retain(|(_, at_work)| is_there(at_work));
     }
 }
 
@@ -196,8 +223,11 @@ impl WindowTabData {
             true => Whole::TakeOff,
             false => Whole::Mark,
         };
-        // The row hears of what was read in its tab a little later.
-        let looked = kept.looked(&work.id).and_then(|looked| looked.content);
+        // The row hears of what was read in its tab a little later. One that is newer says it all.
+        let now = self.all_work.at_most_now();
+        let looked = kept.looked(&work.id);
+        let looked = looked.filter(|looked| looked.is_after(work.read, now));
+        let looked = looked.and_then(|looked| looked.content);
         let lines = [content.lines.clone()].into_iter();
         let lines = lines.chain(looked.map(|of| of.lines));
         let asked = Asked {
@@ -257,10 +287,13 @@ impl WindowTabData {
         let all_work = self.all_work.clone();
         let (kept, work) = (kept.clone(), work.clone());
         let turned = all_work.turned.clone();
-        let number = turned.push(row, work.clone(), Did::Marks);
+        let at_work = Rc::new(());
+        let did = Did::Marks(Rc::downgrade(&at_work));
+        let number = turned.push(row, work.clone(), did);
         let names = files.names();
         let its_files = files.clone();
         let is_begun = files.act_together(&names, what, move |came| {
+            let _at_work = at_work;
             let turned = &all_work.turned;
             let act = kept.last_act(&work);
             let did = Did::Kept(Box::new(IsKept {
@@ -293,8 +326,8 @@ impl WindowTabData {
             let seen = now.as_ref().map(|(of, read)| (Content::from(of), *read));
             let seen = all_work.seen(&id, seen);
             let kept = all_work.kept.get_untracked();
-            if !all_work.turned.keep(number, files, kept, seen) {
-                all_work.note.set(Some(HAS_CHANGED));
+            if let Err(why) = all_work.turned.keep(number, files, kept, seen) {
+                all_work.note.set(Some(why));
             }
             if let Some((content, read)) = now {
                 all_work.receive_content(&id, content, read);
@@ -320,10 +353,11 @@ impl WindowTabData {
         let turned = &self.all_work.turned;
         let last = {
             let all = &mut *turned.0.borrow_mut();
+            all.forget_gone();
             let at = all.boxes.len().checked_sub(1)?;
             match all.boxes[at].did {
                 Did::Kept(_) => all.boxes.pop()?,
-                Did::Asked(_) | Did::Marks => {
+                Did::Asked(_) | Did::Marks(_) => {
                     let row = all.boxes[at].row.clone();
                     all.end(at);
                     return Some(row);
@@ -365,11 +399,11 @@ impl WindowTabData {
 mod tests {
     use floem::reactive::{Scope, SignalWith};
     use lapce_rpc::source_control::{
-        ListedWork, ReadAt, ReviewBase, StandsOn, WorkContent, WorkFiles, WorkId,
-        WorkName,
+        FileDiff, ListedWork, ReadAt, ReviewBase, StandsOn, WorkContent, WorkFile,
+        WorkFiles, WorkId, WorkName,
     };
 
-    use super::{Asked, Did, TurnedBoxes};
+    use super::{Asked, CANNOT_BE_READ, Did, HAS_CHANGED, TurnedBoxes};
     use crate::{
         all_work::RowId,
         review::{
@@ -463,9 +497,9 @@ mod tests {
         let last = || turned.0.borrow().boxes.last().map(|of| of.row.clone());
 
         let [a, b] = ["a", "b"].map(ask);
-        assert!(keep(b, Some("b")));
+        assert_eq!(keep(b, Some("b")), Ok(()));
         assert_eq!(reviewed(&kept), ["b"]);
-        assert!(keep(a, Some("a")));
+        assert_eq!(keep(a, Some("a")), Ok(()));
         assert_eq!(reviewed(&kept), ["a", "b"]);
         assert_eq!(last(), Some(RowId::Work(work("b").id)), "for u");
         kept.review(&work("a").id, None, None);
@@ -475,14 +509,14 @@ mod tests {
         let first = ask("a");
         assert!(turned.end(&work("a").id));
         assert!(!turned.end(&work("a").id));
-        assert!(keep(first, Some("a")));
+        assert_eq!(keep(first, Some("a")), Ok(()));
         assert!(reviewed(&kept).is_empty());
         let count = turned.0.borrow().boxes.len();
         let second = ask("a");
         assert!(turned.end(&work("a").id));
         let third = ask("a");
-        assert!(keep(third, Some("of now")));
-        assert!(keep(second, Some("of before")));
+        assert_eq!(keep(third, Some("of now")), Ok(()));
+        assert_eq!(keep(second, Some("of before")), Ok(()));
         let is_of_now = kept.all().with_untracked(|all| {
             let one = KeptWork::find(all.as_ref().unwrap(), &work("a").id);
             let content = one.unwrap().reviewed.as_ref().unwrap().content.clone();
@@ -493,14 +527,40 @@ mod tests {
 
         // Lines that nobody has seen.
         let other = ask("b");
-        assert!(!keep(other, Some("written since")));
+        assert_eq!(keep(other, Some("written since")), Err(HAS_CHANGED));
         assert_eq!(reviewed(&kept), ["a"]);
         assert_eq!(turned.0.borrow().boxes.len(), count + 1);
 
+        // A file that cannot be read has no mark.
+        let of_file = |what: Whole| {
+            let id = work("b").id;
+            let lines = vec!["b".to_string()];
+            let asked = Did::Asked(Asked { what, lines });
+            let number = turned.push(RowId::Work(id.clone()), id, asked);
+            let mut files = files("b").unwrap();
+            files.files.push(WorkFile {
+                diff: FileDiff::Added("/repo/closed".into()),
+                texts: None,
+                not_committed: None,
+            });
+            let seen = Seen {
+                id: work("b").id,
+                content: None,
+                read_at: 0,
+                pull_request: PullRequestThen::NotTold,
+            };
+            turned.keep(number, Some(files), Some(kept.clone()), seen)
+        };
+        assert_eq!(of_file(Whole::Mark), Err(CANNOT_BE_READ));
+        assert_eq!(reviewed(&kept), ["a"]);
+        assert_eq!(turned.0.borrow().boxes.len(), count + 1);
+        assert_eq!(of_file(Whole::TakeOff), Ok(()));
+        assert_eq!(turned.0.borrow().boxes.len(), count + 2);
+
         // One that brings nothing leaves nothing to take back.
         let gone = ask("b");
-        assert!(keep(gone, None));
-        assert_eq!(turned.0.borrow().boxes.len(), count + 1);
+        assert_eq!(keep(gone, None), Ok(()));
+        assert_eq!(turned.0.borrow().boxes.len(), count + 2);
         cx.dispose();
     }
 }

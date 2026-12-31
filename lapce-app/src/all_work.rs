@@ -182,6 +182,16 @@ impl WorkRow {
         self.is_reviewed = KeptWork::is_reviewed(reviewed, content.as_ref());
     }
 
+    /// Whether it was read before one looked, who saw something else. Gives when that was read. What
+    /// was there then can be back since.
+    fn is_behind(&self, kept: Option<&KeptWork>, now: i64) -> Option<i64> {
+        let git = self.git.as_ref().filter(|_| !self.is_done())?;
+        let looked = kept?.looked.as_ref()?;
+        let content = Content::from(git.content.as_ref()?);
+        let is_another = looked.content.as_ref() != Some(&content);
+        (is_another && looked.is_after(git.read, now)).then_some(looked.read_at)
+    }
+
     pub fn is_closed(&self) -> bool {
         let state = self.pull_request.as_ref().map(|pr| pr.of.state);
         state == Some(PullRequestState::Closed)
@@ -209,6 +219,9 @@ struct Told {
     made_for: HashMap<String, PullRequestId>,
     /// What came of all that are open.
     open: Vec<OpenOnes>,
+    /// Work that was read before one looked at something else, and is asked for anew once for that
+    /// look, by when what was looked at was read.
+    asked_anew: HashMap<WorkId, i64>,
     is_asking: bool,
     failed: Option<GithubError>,
 }
@@ -828,10 +841,13 @@ impl AllWorkData {
             .repository
             .with_untracked(|known| matches!(known, Some(Ok(_))));
         if let Some(kept) = self.kept.get_untracked().filter(|_| is_told) {
-            let told = self.told.borrow();
-            let works: Vec<_> =
-                told.work.iter().map(|work| work.id.clone()).collect();
-            kept.are_there(works, told.is_all);
+            let (works, is_all) = {
+                let told = self.told.borrow();
+                let works = told.work.iter().map(|work| work.id.clone());
+                (works.collect::<Vec<_>>(), told.is_all)
+            };
+            // The rows are shown anew with it.
+            kept.are_there(works, is_all);
         }
     }
 
@@ -936,6 +952,8 @@ impl AllWorkData {
         if is_newer {
             self.has_news.set(true);
             self.show();
+            // The list has not heard of it, and tells nothing if it is gone again.
+            self.ask_anew(id);
         }
     }
 
@@ -1243,7 +1261,7 @@ impl AllWorkData {
     }
 
     /// The clock of the repository's machine, in milliseconds. It is told in seconds and comes late.
-    fn at_most_now(&self) -> i64 {
+    pub(crate) fn at_most_now(&self) -> i64 {
         const LATE: i64 = 5_000;
         let (told, at) = self.clock.get();
         told + at.elapsed().as_millis() as i64 + LATE
@@ -1298,15 +1316,33 @@ impl AllWorkData {
         let in_front = Effect::untrack(|| self.id_in_front());
         let then = self.told.borrow().pull_requests_then();
         let now = self.at_most_now();
+        let mut behind = HashMap::new();
         kept.with_all(|known| {
             for row in rows {
                 let Some(id) = row.git.as_ref().map(|git| git.id.clone()) else {
                     continue;
                 };
-                row.has_signs(known.get(&id).copied(), &then(&id), now);
-                row.has_changed &= in_front.as_ref() != Some(&id);
+                let one = known.get(&id).copied();
+                row.has_signs(one, &then(&id), now);
+                if in_front.as_ref() == Some(&id) {
+                    row.has_changed = false;
+                } else if let Some(read_at) = row.is_behind(one, now) {
+                    behind.insert(id, read_at);
+                }
             }
         });
+        let asked = &mut self.told.borrow_mut().asked_anew;
+        for (id, read_at) in &behind {
+            if asked.get(id) != Some(read_at) {
+                self.ask_anew(id);
+            }
+        }
+        *asked = behind;
+    }
+
+    /// Has the list tell the row of `id` once more as it is now, also if that is as it was.
+    fn ask_anew(&self, id: &WorkId) {
+        self.proxy.work_files(id.clone(), false, |_| {});
     }
 
     fn show(&self) {
@@ -2123,6 +2159,18 @@ mod tests {
         kept.all().patch(Some(Vec::new()));
         data.receive(&all(vec![work(1)]), 100);
         let id = work(1).id;
+        let asked = || {
+            let is_it = |sent: &ProxyRpc| {
+                let ProxyRpc::Request(_, request) = sent else {
+                    return false;
+                };
+                matches!(
+                    request,
+                    ProxyRequest::WorkFiles { id: of, has_files: false } if *of == id
+                )
+            };
+            data.proxy.rx().try_iter().filter(is_it).count()
+        };
         let looks = |lines: &str, read: ReadAt| {
             let content = with_lines(1, lines, lines).content.unwrap();
             data.look(&id, Some(((&content).into(), read)));
@@ -2132,9 +2180,13 @@ mod tests {
             signs(&data)
         };
         assert_eq!(gives("a", read(10, 20)), "|", "at first");
+        looks("a", read(21, 22));
+        assert_eq!(asked(), 0, "it has what one looked at");
         looks("b", read(30, 35));
+        assert_eq!(asked(), 1);
         assert_eq!(signs(&data), "|", "the row is of before");
         assert_eq!(gives("late", read(21, 29)), "|", "and so is one on its way");
+        assert_eq!(asked(), 0, "once for a look");
         assert_eq!(gives("c", read(28, 40)), "b1|", "written during the look");
         looks("c", read(41, 42));
         assert_eq!(gives("d", read(50, 51)), "b1|");
@@ -2146,6 +2198,11 @@ mod tests {
         // The clock was at 200 seconds as one looked, and is at 100 now.
         looks("e", read(200_000, 200_001));
         assert_eq!(gives("f", read(100_000, 100_001)), "b1|", "set back");
+        // It is there again, and the row is asked for anew.
+        asked();
+        receives(&data, &[], &[], 201);
+        assert_eq!((signs(&data).as_str(), asked()), ("|", 1));
+        assert_eq!(gives("f", read(201_000, 201_001)), "b1|");
         cx.dispose();
     }
 

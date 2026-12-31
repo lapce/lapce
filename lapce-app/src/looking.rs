@@ -85,6 +85,13 @@ impl WindowTabData {
                 of_all.set(None);
             }
         });
+        let (review, has_saved) =
+            (self.review.clone(), self.common.has_saved.clone());
+        cx.create_effect(move |_| {
+            if review.content().is_some() {
+                has_saved.set(false);
+            }
+        });
         let tab = self.clone();
         cx.create_effect(move |before: Option<Option<WorkId>>| {
             let now = in_front.get();
@@ -119,10 +126,11 @@ impl WindowTabData {
         }
     }
 
-    /// Asks for what was there as the tab was left, unless Review has told it.
+    /// Asks for what was there as the tab was left, unless Review has told it. Of a file that was just
+    /// saved here it has not yet.
     fn look_once_more(&self, id: WorkId) {
         let content = floem::reactive::Effect::untrack(|| self.review.content());
-        if content.is_some() {
+        if content.is_some() && !self.common.has_saved.take() {
             return;
         }
         let all_work = self.all_work.clone();

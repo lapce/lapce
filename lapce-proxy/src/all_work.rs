@@ -1216,6 +1216,7 @@ impl Looker {
         let refs = self.read_refs(&files)?;
         let read = reading.end();
         if self.refs.as_ref() == Some(&refs) {
+            self.refs_read = read;
             self.has_found();
             return Ok(());
         }
@@ -1983,6 +1984,12 @@ impl Looker {
             has_files,
             answer,
         } = asked;
+        // The row is told with its new times too, as what was there before can be back.
+        if !has_files
+            && let Some(told) = self.told.as_mut().and_then(|told| told.get_mut(&id))
+        {
+            told.content = None;
+        }
         match self.place_of(&id) {
             Ok(Some(place)) if has_files => {
                 thread::spawn(move || answer(place.files()));
@@ -3344,8 +3351,26 @@ mod tests {
         looker.tell_changes(&core_rpc);
         let then = told();
         assert_eq!(then.len(), 1);
-        let first = first.iter().find(|work| work.short == "work").unwrap();
-        assert!(then[0].read.began > first.read.ended);
+        let of = |all: &[ListedWork], name: &str| {
+            all.iter().find(|work| work.short == name).unwrap().clone()
+        };
+        assert!(then[0].read.began > of(&first, "work").read.ended);
+
+        // But if the app asks for it by itself.
+        for (name, before) in [("work", &then), ("high", &first)] {
+            thread::sleep(Duration::from_millis(5));
+            let before = of(before, name);
+            looker.answer(WorkAsked {
+                id: before.id.clone(),
+                has_files: false,
+                answer: Box::new(|_| {}),
+            });
+            looker.tell_changes(&core_rpc);
+            let now = told();
+            assert_eq!(now.len(), 1, "{name}");
+            assert_eq!(now[0].content, before.content);
+            assert!(now[0].read.began > before.read.ended, "{name}");
+        }
     }
 
     fn milliseconds() -> i64 {

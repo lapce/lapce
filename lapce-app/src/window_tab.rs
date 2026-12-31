@@ -200,6 +200,8 @@ pub struct CommonData {
     /// The key pressed last found the note that there is no change further on.
     no_change_told: Rc<Cell<Option<Step>>>,
     pub kept_soon: KeptSoon,
+    /// Whether a file was saved here since Review last told what the work has.
+    pub(crate) has_saved: Rc<Cell<bool>>,
 }
 
 /// Till [`KeptSoon::end`], as the tab has that itself.
@@ -593,6 +595,7 @@ impl WindowTabData {
             marking: Marking::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             kept_soon: KeptSoon::default(),
+            has_saved: Rc::default(),
             no_change_told: Rc::default(),
         });
 

@@ -11,11 +11,12 @@ use floem::reactive::{Scope, SignalGet, SignalWith};
 use floem_rope::Rope;
 use lapce_rpc::{
     proxy::ProxyResponse,
-    source_control::{ReviewBase, ReviewText, WorkId},
+    source_control::{ReviewBase, ReviewText, TextIds, WorkId},
 };
 
 use super::{
-    AT_ONCE, List, Listed, ReviewedFiles, Whole, as_shown, change, names_of_marks,
+    AT_ONCE, List, Listed, ReviewedFiles, TextsRead, Whole, as_shown, change,
+    names_of_marks,
 };
 use crate::review::{
     all_marks::{MarkChange, WorkMarks, changes_back},
@@ -61,7 +62,7 @@ impl ReviewedFiles {
             return;
         };
         let Some(then) = kept.files_then(&reviewed) else {
-            kept.has_marks(&id, reviewed.at, marks, Vec::new());
+            kept.has_marks(&id, reviewed.at, false, marks, Vec::new());
             return;
         };
         let marking = Marking {
@@ -80,6 +81,7 @@ impl ReviewedFiles {
             then,
             reading: Cell::new(0),
             read: RefCell::default(),
+            has_all: Cell::new(true),
             is_done: Cell::new(false),
         };
         Rc::new(marking).go_on();
@@ -101,10 +103,12 @@ struct Marking {
     waiting: RefCell<VecDeque<ReviewedFile>>,
     reading: Cell<usize>,
     read: RefCell<Vec<(ReviewedFile, ShownTexts)>>,
+    /// Whether no file that is still changed has lost its texts.
+    has_all: Cell<bool>,
     is_done: Cell<bool>,
 }
 
-/// What came of reading one: None where git does not have it any more.
+/// What a file has in a commit: None where there was no such file.
 type Read = Option<ShownText>;
 
 impl Marking {
@@ -131,15 +135,12 @@ impl Marking {
         if is_repository {
             let shown = |id: String| ShownText { id, text: None };
             let texts = file.texts.clone().map(|id| id.map(shown));
-            return self.has_read(file, Some(texts));
+            return self.has_come(file, Some(texts));
         }
         let old = file.base_path.as_ref().unwrap_or(&file.path).clone();
         let of_old = (file.texts[OLD].clone(), old, self.then.commit.clone());
         let it = self.clone();
         self.read(of_old, move |old| {
-            let Some(old) = old else {
-                return it.has_read(file, None);
-            };
             let uncommitted = file.uncommitted.as_ref().and_then(|id| {
                 let text = it.kept.text(id)?.to_string();
                 let id = id.clone();
@@ -149,13 +150,13 @@ impl Marking {
                 }))
             });
             if uncommitted.is_some() {
-                return it.has_read(file, Some([old, uncommitted]));
+                return it.has_read(file, [old, Some(uncommitted)]);
             }
             let head = it.then.head.clone();
             let of_new = (file.texts[NEW].clone(), file.path.clone(), head);
             let this = it.clone();
             it.read(of_new, move |new| {
-                this.has_read(file, new.map(|new| [old, new]));
+                this.has_read(file, [old, new]);
             });
         });
     }
@@ -194,40 +195,34 @@ impl Marking {
             });
     }
 
-    /// Reads the new text of now too where that is another one, for its ends of lines.
-    fn has_read(self: Rc<Self>, file: ReviewedFile, texts: Option<ShownTexts>) {
-        let is_another = |of: &&Listed| {
-            let id = texts.as_ref().and_then(|texts| {
-                let new = texts[NEW].as_ref()?;
-                new.text.is_some().then_some(&new.id)
-            });
+    /// Reads the file as it is now too: for its ends of lines where it has another text, and for a text
+    /// of then that is nowhere else.
+    fn has_read(self: Rc<Self>, file: ReviewedFile, texts: [Option<Read>; 2]) {
+        let is_wanted = |of: &&Listed| {
+            let new = texts[NEW].as_ref().and_then(Option::as_ref);
+            let id = new.filter(|new| new.text.is_some()).map(|new| &new.id);
             let now = of.ids.as_ref().map(|ids| ids[NEW].as_ref());
-            id.is_some() && now != Some(id)
+            texts.iter().any(Option::is_none) || id.is_some() && now != Some(id)
         };
-        let Some(listed) = self.listed(&file).filter(is_another).cloned() else {
+        let Some(listed) = self.listed(&file).filter(is_wanted).cloned() else {
+            let texts = texts_then(texts, &file.texts, None);
             return self.has_come(file, texts);
         };
         let it = self.clone();
-        let done = self.files.scope.create_sender(move |now: ShownTexts| {
-            let texts = texts.map(|[old, new]| {
-                let new = match (new, &now[NEW]) {
-                    (Some(new), Some(now)) => Some(with_ends_of(new, now)),
-                    (new, _) => new,
-                };
-                [old, new]
-            });
+        let done = self.files.scope.create_sender(move |now| {
+            let texts = texts_then(texts, &file.texts, now);
             it.has_come(file, texts);
         });
         let proxy = &self.files.review.proxy;
-        self.list.read(&listed, proxy, move |read| {
-            done(read.map_or_else(ShownTexts::default, |read| read.shown));
-        });
+        self.list.read(&listed, proxy, done);
     }
 
     fn has_come(self: Rc<Self>, file: ReviewedFile, texts: Option<ShownTexts>) {
         self.reading.set(self.reading.get() - 1);
-        if let Some(texts) = texts {
-            self.read.borrow_mut().push((file, texts));
+        match texts {
+            Some(texts) => self.read.borrow_mut().push((file, texts)),
+            None if self.listed(&file).is_some() => self.has_all.set(false),
+            None => {}
         }
         self.go_on();
     }
@@ -243,9 +238,9 @@ impl Marking {
             self.change(file, was, texts)
         });
         let (kept, marks) = (self.kept.clone(), self.marks.clone());
-        let (id, at) = (self.id.clone(), self.at);
+        let (id, at, has_all) = (self.id.clone(), self.at, self.has_all.get());
         self.marks.act(changes.collect(), move |way_back| {
-            let not_kept = kept.has_marks(&id, at, marks.clone(), way_back);
+            let not_kept = kept.has_marks(&id, at, has_all, marks.clone(), way_back);
             if !not_kept.is_empty() {
                 marks.take_back(changes_back(not_kept), |_| {});
             }
@@ -263,6 +258,28 @@ impl Marking {
         let all = [Lines::all(), Lines::all()];
         change(&self.list, of, was, texts, all, self.what)
     }
+}
+
+/// Both texts of then, the new one with the ends of lines that it has now. One that git does not have is
+/// taken from the file, if that is still the same. None if one is nowhere.
+fn texts_then(
+    then: [Option<Read>; 2],
+    ids: &TextIds,
+    now: Option<TextsRead>,
+) -> Option<ShownTexts> {
+    let of_now = |side: usize| {
+        let now = now.as_ref()?;
+        (now.ids[side] == ids[side]).then(|| now.shown[side].clone())
+    };
+    let [old, new] = then;
+    let old = old.or_else(|| of_now(OLD))?;
+    let new = new.or_else(|| of_now(NEW))?;
+    let ends = now.as_ref().and_then(|now| now.shown[NEW].as_ref());
+    let new = match (new, ends) {
+        (Some(new), Some(now)) => Some(with_ends_of(new, now)),
+        (new, _) => new,
+    };
+    Some([old, new])
 }
 
 /// `was` with the ends of lines that `now` has. Git can have others than the disk, and a mark is of

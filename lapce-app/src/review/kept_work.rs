@@ -736,12 +736,13 @@ impl KeptOfRepository {
         })
     }
 
-    /// A Review has the marks of what was kept at that time. Gives them back if that was taken back
-    /// meanwhile.
+    /// A Review has the marks of what was kept at that time, which is reviewed no more unless all files
+    /// have them. Gives them back if that was taken back meanwhile.
     pub fn has_marks(
         &self,
         id: &WorkId,
         at: i64,
+        has_all: bool,
         marks: WorkMarks,
         way_back: WayBack,
     ) -> WayBack {
@@ -755,11 +756,11 @@ impl KeptOfRepository {
                 beside.made.entry(kept).or_default().push((marks, way_back));
             }
         }
-        self.is_marked(id, at);
+        self.is_marked(id, at, has_all);
         WayBack::new()
     }
 
-    fn is_marked(&self, id: &WorkId, at: i64) {
+    fn is_marked(&self, id: &WorkId, at: i64, has_all: bool) {
         if !self.is_kept(id, at) {
             return;
         }
@@ -768,6 +769,7 @@ impl KeptOfRepository {
                 reviewed.is_marked = true;
                 reviewed.files = None;
                 reviewed.texts.clear();
+                reviewed.content = reviewed.content.take().filter(|_| has_all);
             }
         };
         self.change(vec![(KeptId::Work(id.clone()), change)]);
@@ -1134,9 +1136,11 @@ mod tests {
             0,
         );
         let (first, second) = (review("c"), review("d"));
-        lapce.kept.has_marks(&a, first, marks.clone(), Vec::new());
+        lapce
+            .kept
+            .has_marks(&a, first, true, marks.clone(), Vec::new());
         assert_eq!(commit().as_deref(), Some("d"));
-        lapce.kept.has_marks(&a, second, marks, Vec::new());
+        lapce.kept.has_marks(&a, second, true, marks, Vec::new());
         assert_eq!(commit(), None);
     }
 
@@ -1170,12 +1174,15 @@ mod tests {
         assert!(kept.take_back(second).is_empty());
         assert!(lapce.is_reviewed("a", &now));
         let of_now = way_back("a.txt");
-        assert!(kept.has_marks(&a, at(), marks.clone(), of_now).is_empty());
+        assert!(
+            kept.has_marks(&a, at(), true, marks.clone(), of_now)
+                .is_empty()
+        );
         assert_eq!(kept.take_back(first).len(), 1);
         assert!(!lapce.is_reviewed("a", &now));
         // Those that a Review was still at.
         let late = way_back("b.txt");
-        assert_eq!(kept.has_marks(&a, was_at, marks, late).len(), 1);
+        assert_eq!(kept.has_marks(&a, was_at, true, marks, late).len(), 1);
     }
 
     #[test]
