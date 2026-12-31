@@ -7,7 +7,7 @@ use lapce_app::{
     command::LapceWorkbenchCommand, panel::kind::PanelKind, window_tab::Focus,
 };
 use serde_json::{Value, json};
-use winit::event::Ime;
+use winit::event::{Ime, WindowEvent};
 
 use crate::{
     branches_panel::{
@@ -16,7 +16,7 @@ use crate::{
     },
     clean_up::{boxes, two},
     driver::{Fixture, Lapce, has_node, nodes},
-    github::{OF_ALL, of_each_state},
+    github::{OF_ALL, answer, of_each_state},
     github_note::{page, put},
     review_panel::{rows, set_panel_width, start},
     tests::{
@@ -203,6 +203,10 @@ pub fn each_way_into_the_search_and_out_of_it() {
         lapce.settle();
         assert_eq!(at(&mut lapce).as_deref(), Some("loose"), "after {key}");
     }
+    // Many keyboards have it there.
+    lapce.press_key("/", &["shift"]);
+    has_the_keys(&mut lapce, FIELD, "a slash with Shift");
+    back(&mut lapce);
     lapce.press_key("/", &[]);
     has_the_keys(&mut lapce, FIELD, "a slash");
 
@@ -401,6 +405,74 @@ pub fn a_search_asks_for_nothing_that_nobody_waits_for() {
     lapce.wait_for("none", |o| o.contains("No match for \\\"zig\\\"."));
 }
 
+pub fn a_search_asks_for_nothing_behind_another_app() {
+    let (fixture, folder) = with_pages(&three_pages(), 77);
+    let mut lapce = open_and_search(fixture);
+    let window_has_keys = |lapce: &mut Lapce, has: bool| {
+        lapce.with_headless(move |lapce| {
+            let window = lapce.app.windows()[0];
+            let event = WindowEvent::Focused(has);
+            lapce.app.send_window_event(window, event);
+        });
+        lapce.settle();
+    };
+    lapce.type_text("zig");
+    window_has_keys(&mut lapce, false);
+    stop_typing(&mut lapce);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    lapce.settle();
+    assert!(!folder.join("asked-a").exists());
+    assert_eq!(known(&lapce), 0);
+    window_has_keys(&mut lapce, true);
+    lapce.wait_for("none", |o| o.contains("No match for \\\"zig\\\"."));
+    assert_eq!(known(&lapce), 77);
+}
+
+pub fn pull_requests_of_others_are_listed_without_own_work() {
+    let (_, folder) = of_each_state();
+    let none = json!({ "own": {"nodes": []}, "asked": {"nodes": []} });
+    put(&folder, "answer", &answer(&none));
+    put(
+        &folder,
+        "pages",
+        &json!({ "first": page(100, 7, None) }).to_string(),
+    );
+    let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
+    let url = "https://github.com/lapce/lapce";
+    git_in(fixture.workspace(), &["remote", "add", "origin", url]);
+    // No test asks the real one.
+    let never = ["config", "protocol.https.allow", "never"];
+    git_in(fixture.workspace(), &never);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let o = lapce.wait_for("theirs", |o| head(o, "7 pull requests by others"));
+    assert!(rows(&o).is_empty(), "{o}");
+    assert!(!o.contains("No branches yet."), "{o}");
+    lapce.click_node(FIELD);
+    lapce.type_text("#103");
+    stop_typing(&mut lapce);
+    lapce.wait_for("one of them", |o| numbers(o) == [103]);
+}
+
+/// It stays where it stood, among those that are merged.
+pub fn merged_work_that_becomes_the_windows_is_counted_still() {
+    let fixture = work_of_each_kind();
+    let folder = fixture.workspace().to_path_buf();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    move_pointer(&lapce, 700.0, 600.0);
+    lapce.click_node(FIELD);
+    lapce.type_text("went");
+    wait_for_rows(&mut lapce, "the one", &[WENT_IN]);
+    git_in(&folder, &["checkout", "-q", "went-in"]);
+    let o = lapce.wait_for("the window's", |o| {
+        let rows = rows(o);
+        rows.len() == 1 && rows[0].contains("merged, This window")
+    });
+    assert!(head(&o, "1 of 1 merged"), "{o}");
+}
+
 pub fn a_search_ends_after_ten_pages() {
     let mut pages = serde_json::Map::new();
     for n in 0..12_u64 {
@@ -421,6 +493,18 @@ pub fn a_search_ends_after_ten_pages() {
     assert_eq!(numbers(&o), [1029]);
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!folder.join("asked-p11").exists());
+    // No other system has a stand-in for the browser.
+    if cfg!(target_os = "linux") {
+        lapce.click_node("Button \"Search on GitHub\"");
+        let opened = folder.join("opened");
+        lapce.wait_until("the page", || opened.exists());
+        assert_eq!(
+            std::fs::read_to_string(opened).unwrap(),
+            "https://github.com/lapce/lapce/pulls?q=is%3Apr+is%3Aopen+1029"
+        );
+        lapce.click_node(FIELD);
+        lapce.press_key("End", &[]);
+    }
     lapce.type_text("9");
     stop_typing(&mut lapce);
     let o = lapce.wait_for("none", |o| rows(o).is_empty());

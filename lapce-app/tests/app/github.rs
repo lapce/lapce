@@ -55,6 +55,18 @@ pub fn path() -> OsString {
         if std::fs::hard_link(&this, &program).is_err() {
             std::fs::copy(&this, &program).unwrap();
         }
+        // Else a test that opens a page would open the browser of the one who runs it.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let browser = of_this.join("xdg-open");
+            let text = "#!/bin/sh\nprintf %s \"$1\" > \"$LAPCE_TEST_GH/opening\" &&\n\
+                        mv \"$LAPCE_TEST_GH/opening\" \"$LAPCE_TEST_GH/opened\"\nexit 0\n";
+            std::fs::write(&browser, text).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&browser, mode).unwrap();
+        }
         let all = std::iter::once(of_this).chain(std::env::split_paths(&path));
         std::env::join_paths(all).unwrap()
     });
