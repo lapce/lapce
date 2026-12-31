@@ -55,7 +55,8 @@ impl Machine {
     }
 }
 
-pub(crate) fn is_being_cleaned_up(folder: &Path) -> bool {
+/// Whether any Lapce on this machine deletes `folder` or one above it now.
+pub fn is_being_cleaned_up(folder: &Path) -> bool {
     Directory::data_local_directory()
         .is_some_and(|data| cleaner::is_being_cleaned_up(&data, folder))
 }
@@ -628,7 +629,7 @@ mod tests {
         let folder = setup.merged("in");
         let other = setup.merged("other");
         let away = setup.beside("away");
-        let none = never("folder not found");
+        let none = never("its folder is gone");
         fs::rename(&folder, &away).unwrap();
         assert_eq!(setup.told("in", None), none);
         setup.repo.git("clone -q . ../in");
@@ -1186,7 +1187,7 @@ mod tests {
         for pull_request in [None, Some((Merged, &tip[..]))] {
             assert_eq!(setup.ask("alias", pull_request), None);
             let told = setup.told("in", pull_request);
-            assert_eq!(told, never("alias is another name of it"));
+            assert_eq!(told, never("alias is another name for it"));
         }
     }
 
@@ -1554,10 +1555,10 @@ mod tests {
         assert_eq!(setup.told("in", None), words);
         setup.machine.disks.clear();
         fs::rename(&folder, setup.beside("away")).unwrap();
-        assert_eq!(setup.told("in", None), never("folder not found"));
+        assert_eq!(setup.told("in", None), never("its folder is gone"));
         // git has none there.
         fs::create_dir(&folder).unwrap();
-        assert_eq!(setup.told("in", None), never("folder not found"));
+        assert_eq!(setup.told("in", None), never("its folder is gone"));
     }
 
     #[test]

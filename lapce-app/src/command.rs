@@ -684,6 +684,10 @@ pub enum LapceWorkbenchCommand {
     #[strum(serialize = "sign_in_to_github")]
     SignInToGithub,
 
+    #[strum(message = "Clean Up Merged Branches...")]
+    #[strum(serialize = "clean_up")]
+    CleanUp,
+
     #[strum(message = "Get gh, GitHub's Own Command")]
     #[strum(serialize = "get_gh")]
     GetGh,
@@ -970,6 +974,7 @@ impl LapceWorkbenchCommand {
             | FocusTerminal
             | SourceControlInit
             | SignInToGithub
+            | CleanUp
             | GetGh
             | SourceControlCommit
             | SourceControlCopyActiveFileRemoteUrl

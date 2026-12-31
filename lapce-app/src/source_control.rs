@@ -1,7 +1,7 @@
 use std::{path::PathBuf, rc::Rc};
 
 use floem::{
-    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate, SignalWith},
     ui_events::keyboard::Modifiers,
 };
 use indexmap::IndexMap;
@@ -76,6 +76,12 @@ impl SourceControlData {
     /// The message with what is composed in it, untracked.
     pub fn message_to_keep(&self) -> String {
         self.composed.put_in(self.message.get_untracked())
+    }
+
+    /// Whether a commit message is begun, tracked.
+    pub fn has_message(&self) -> bool {
+        self.message.track();
+        !self.message_to_keep().trim().is_empty()
     }
 
     /// Commits the ticked files. The message stays in its field until git has made the commit.

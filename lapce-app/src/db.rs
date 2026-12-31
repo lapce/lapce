@@ -229,6 +229,14 @@ impl LapceDb {
         self.unsaved.name_of(id).unwrap_or_else(new_name)
     }
 
+    /// What is not saved and no open tab of this Lapce has, with the folder that it is for.
+    pub fn unsaved_of_closed_tabs(
+        &self,
+        machine: &LapceWorkspaceType,
+    ) -> Vec<(Option<PathBuf>, Unsaved)> {
+        self.unsaved.of_no_open_tab(machine)
+    }
+
     /// The last session of `workspace` for the window tab `id`, which opens on it, with its `name` if
     /// it was awaited, and what to open
     /// with: the layout and the commit message, with what is not saved and no open tab has.

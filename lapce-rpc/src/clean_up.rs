@@ -1,6 +1,6 @@
 //! What of the work that is merged or closed can be deleted without losing any of it.
 
-use std::{cmp::Reverse, path::PathBuf};
+use std::{borrow::Cow, cmp::Reverse, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +188,15 @@ impl Stopped {
             Self::Am => "am",
         }
     }
+
+    fn with_article(self) -> String {
+        let article = if self == Self::Am { "an" } else { "a" };
+        format!("{article} {}", self.name())
+    }
+
+    fn with_big_article(self) -> String {
+        self.with_article().replacen('a', "A", 1)
+    }
 }
 
 /// Names are as a person reads them, and are to be cleaned before they are shown.
@@ -269,6 +278,29 @@ impl Reason {
 
     /// Short enough for a row.
     pub fn words(&self) -> String {
+        self.words_with(self.name().as_deref().unwrap_or_default())
+    }
+
+    /// What of its words is a name, which can be of any length.
+    pub fn name(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::NotInBase(name)
+            | Self::HasOtherName(name)
+            | Self::Runs(name)
+            | Self::StoodOnBy(name) => Some(name.into()),
+            Self::Skipped(names) | Self::NoTrash(names) | Self::LeftOut(names) => {
+                names.first().map(Into::into)
+            }
+            _ => None,
+        }
+    }
+
+    /// Its words with `name` in the place of that of [`Self::name`].
+    pub fn words_with(&self, name: &str) -> String {
+        let some_of = |names: &[String]| match names.len() {
+            0 | 1 => name.to_string(),
+            count => format!("{name} and {} more", count - 1),
+        };
         match self {
             Self::NotKnown(_) => "git can't read it".to_string(),
             Self::NotCommitted(count) => format!("{} not committed", files(*count)),
@@ -276,7 +308,7 @@ impl Reason {
             Self::HasMessage => "commit message begun".to_string(),
             Self::Skipped(names) => format!("git skips {}", some_of(names)),
             Self::HasStopped(what) => format!("unfinished {}", what.name()),
-            Self::GoesBack(what) => format!("a {} stands on it", what.name()),
+            Self::GoesBack(what) => format!("{} stands on it", what.with_article()),
             Self::NotInPullRequest { count: 1, number } => {
                 format!("1 commit not in #{number}")
             }
@@ -284,9 +316,9 @@ impl Reason {
                 format!("{count} commits not in #{number}")
             }
             Self::NotAtPullRequest { number } => format!("differs from #{number}"),
-            Self::NotInBase(base) => format!("commits not in {base}"),
+            Self::NotInBase(_) => format!("commits not in {name}"),
             Self::MergedAsOthers => "merged as other commits".to_string(),
-            Self::HasOtherName(name) => format!("{name} is another name of it"),
+            Self::HasOtherName(_) => format!("{name} is another name for it"),
             Self::HasSubmodule => "has a submodule".to_string(),
             Self::HasWorktree => "has a worktree in it".to_string(),
             Self::HasClone(_) => "has a repository in it".to_string(),
@@ -294,18 +326,106 @@ impl Reason {
             Self::NoAccess(_) => "can't read all of it".to_string(),
             Self::Locked(_) => "has a locked file in it".to_string(),
             Self::IsLink => "its folder is a link".to_string(),
-            Self::NoFolder => "folder not found".to_string(),
-            Self::Runs(program) => format!("{program} runs in it"),
+            Self::NoFolder => "its folder is gone".to_string(),
+            Self::Runs(_) => format!("{name} runs in it"),
             Self::Filtered { .. } => "a filter hides changes".to_string(),
             Self::NoTrash(names) => format!("no trash here for {}", some_of(names)),
             Self::LeftOut(names) if names.len() == 1 => {
-                format!("{} is not in git", names[0])
+                format!("{name} is not in git")
             }
             Self::LeftOut(names) => format!("{} not in git", some_of(names)),
             Self::Closed => "closed without a merge".to_string(),
-            Self::StoodOnBy(branch) => format!("{branch} stands on it"),
+            Self::StoodOnBy(_) => format!("{name} stands on it"),
             Self::ChangedToday => "changed in the last day".to_string(),
             Self::ProgramsNotSeen => "can't see what runs in it".to_string(),
+        }
+    }
+
+    /// A sentence of its own.
+    pub fn sentence(&self) -> String {
+        let are = |names: &[String]| match names {
+            [one] => format!("{one} is"),
+            _ => format!("{} are", all_of(names)),
+        };
+        match self {
+            Self::NotKnown(why) => format!("git can't read it: {why}"),
+            Self::NotCommitted(1) => {
+                "1 file is changed or new and not committed.".to_string()
+            }
+            Self::NotCommitted(count) => {
+                format!("{count} files are changed or new and not committed.")
+            }
+            Self::NotSaved(count) => {
+                format!("Lapce has text that is not saved in {}.", files(*count))
+            }
+            Self::HasMessage => "A commit message is begun in it.".to_string(),
+            Self::Skipped(names) => format!(
+                "git was told to skip {}, so it does not say whether that changed.",
+                all_of(names)
+            ),
+            Self::HasStopped(what) => {
+                format!("{} in it has stopped halfway.", what.with_big_article())
+            }
+            Self::GoesBack(what) => format!(
+                "{} in another worktree goes back to it as it ends.",
+                what.with_big_article()
+            ),
+            Self::NotInPullRequest { count: 1, number } => {
+                format!("1 commit is not in pull request #{number}.")
+            }
+            Self::NotInPullRequest { count, number } => {
+                format!("{count} commits are not in pull request #{number}.")
+            }
+            Self::NotAtPullRequest { number } => format!(
+                "The last commit of pull request #{number} is not in this clone."
+            ),
+            Self::NotInBase(base) => format!("It has commits that {base} has not."),
+            Self::MergedAsOthers => {
+                "All that it changes is in the default branch, by other commits."
+                    .to_string()
+            }
+            Self::HasOtherName(name) => format!("{name} is another name for it."),
+            Self::HasSubmodule => {
+                "git deletes no worktree that has a submodule.".to_string()
+            }
+            Self::HasWorktree => {
+                "The folder of another worktree is in it.".to_string()
+            }
+            Self::HasClone(place) => {
+                format!("{place} in it is a repository of its own.")
+            }
+            Self::HasDisk => "Another disk is mounted in it.".to_string(),
+            Self::NoAccess(place) => {
+                format!("{place} in it can't be read or written.")
+            }
+            Self::Locked(place) => {
+                format!("{place} in it is locked and can't be deleted.")
+            }
+            Self::IsLink => {
+                "There is a link in the place of its folder.".to_string()
+            }
+            Self::NoFolder => "Its folder is not there.".to_string(),
+            Self::Runs(program) => format!("{program} runs in its folder."),
+            Self::Filtered { filter, names } => format!(
+                "The filter {filter} has git take {} for unchanged.",
+                all_of(names)
+            ),
+            Self::NoTrash(names) => {
+                format!("{} not in git, and there is no trash here.", are(names))
+            }
+            Self::LeftOut(names) => {
+                format!("{} not in git and would go to the trash.", are(names))
+            }
+            Self::Closed => {
+                "Its pull request was closed without a merge.".to_string()
+            }
+            Self::StoodOnBy(branch) => format!("The branch {branch} stands on it."),
+            Self::ChangedToday => {
+                "A file in it was changed in the last day.".to_string()
+            }
+            Self::ProgramsNotSeen => {
+                "Lapce can't see whether a program runs in its folder.".to_string()
+            }
         }
     }
 }
@@ -317,12 +437,17 @@ fn files(count: usize) -> String {
     }
 }
 
-/// The first of them, and how many more there are.
-fn some_of(names: &[String]) -> String {
+/// "a, b and 4 more".
+pub fn all_of(names: &[String]) -> String {
+    const MOST: usize = 5;
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [first, others @ ..] => format!("{first} and {} more", others.len()),
+        _ if names.len() > MOST => {
+            let more = names.len() - MOST;
+            format!("{} and {more} more", names[..MOST].join(", "))
+        }
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 

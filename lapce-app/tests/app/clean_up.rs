@@ -1,0 +1,746 @@
+//! Clean Up in the panel of the branches: what goes, from the box to the trash, on real clones.
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::{Duration, SystemTime},
+};
+
+use anyhow::{Result, bail};
+use floem::reactive::{SignalGet, SignalUpdate};
+use lapce_app::{
+    command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
+    workspace::LapceWorkspace,
+};
+use lapce_core::process::Start as _;
+use lapce_rpc::{
+    clean_up::{CleanedUp, How, Piece, Walked, Why},
+    source_control::WorkId,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    branches_panel::{beside, commit, folders, open_panel},
+    driver::{Fixture, Lapce, find_node, has_node, subtree},
+    github::{ANSWERS, answer, pull_request, push},
+    review_panel::{rows, start},
+    tests::{git_in, read_first_tab, restart},
+};
+
+const UNDO: &str = "Button \"Undo. Brings the branches and worktrees back, \
+                    without build files.\"";
+
+const DAY: i64 = 24 * 60 * 60;
+
+/// The folder that is the trash of a test. Nothing goes there while it is not there.
+const TRASH: &str = "LAPCE_TEST_TRASH";
+
+fn trash_of_the_test(folder: &Path) -> Result<()> {
+    let trash = PathBuf::from(std::env::var_os(TRASH).unwrap());
+    if !trash.is_dir() {
+        bail!("There is no trash");
+    }
+    std::fs::rename(folder, trash.join(folder.file_name().unwrap()))?;
+    Ok(())
+}
+
+/// A clone with merged and closed pull requests.
+pub struct Merged {
+    pub fixture: Fixture,
+    folder: PathBuf,
+    heads: serde_json::Map<String, Value>,
+    number: u64,
+}
+
+impl Merged {
+    pub fn new() -> Self {
+        lapce_proxy::clean_up::set_trash(trash_of_the_test);
+        let folder = PathBuf::from(std::env::var_os(ANSWERS).unwrap());
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let fixture = Fixture::new()
+            .file("kept.txt", "kept\n")
+            .file(".gitignore", ".env\ntarget\n")
+            .git("main", &[]);
+        let trash = fixture.profile().join("trash");
+        std::fs::create_dir(&trash).unwrap();
+        let fixture = fixture.env(TRASH, trash.to_str().unwrap());
+        let repo = fixture.workspace().to_path_buf();
+        let url = "https://github.com/lapce/lapce";
+        git_in(&repo, &["remote", "add", "origin", url]);
+        // No test asks the real one.
+        git_in(&repo, &["config", "protocol.https.allow", "never"]);
+        git_in(&repo, &["checkout", "-q", "-b", "work", "main"]);
+        commit(&repo, "work.txt", "Work of the window", 60);
+        let mut this = Self {
+            fixture,
+            folder,
+            heads: serde_json::Map::new(),
+            number: 0,
+        };
+        this.tell();
+        this
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.fixture.workspace().to_path_buf()
+    }
+
+    pub fn trash(fixture: &Fixture) -> PathBuf {
+        fixture.profile().join("trash")
+    }
+
+    /// What GitHub answers from now on.
+    fn tell(&mut self) {
+        let heads = Value::Object(self.heads.clone()).to_string();
+        std::fs::write(self.folder.join("heads"), heads).unwrap();
+        let none = json!({ "own": { "nodes": [] } });
+        std::fs::write(self.folder.join("answer"), answer(&none)).unwrap();
+    }
+
+    /// A branch with a commit, `days` old, whose pull request is merged with it.
+    pub fn branch(&mut self, name: &str, title: &str, days: i64) -> &mut Self {
+        self.branch_as(name, title, days, "MERGED")
+    }
+
+    pub fn branch_as(
+        &mut self,
+        name: &str,
+        title: &str,
+        days: i64,
+        state: &str,
+    ) -> &mut Self {
+        let repo = self.repo();
+        git_in(&repo, &["checkout", "-q", "-b", name, "main"]);
+        commit(&repo, &format!("{name}.txt"), title, days * DAY + 60);
+        git_in(&repo, &["checkout", "-q", "work"]);
+        self.number += 1;
+        let mut of = pull_request(4100 + self.number, name);
+        of["headRefOid"] = push(&self.fixture, name, name).into();
+        of["title"] = title.into();
+        of["state"] = state.into();
+        self.heads.insert(name.to_string(), of);
+        self.tell();
+        self
+    }
+
+    /// Its worktree, which nobody has changed for days.
+    pub fn worktree(&mut self, name: &str) -> PathBuf {
+        let place = beside(&self.fixture, name);
+        let to = place.to_str().unwrap();
+        git_in(&self.repo(), &["worktree", "add", "-q", to, name]);
+        std::fs::create_dir(place.join("target")).unwrap();
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+        std::fs::write(place.join("target/CACHEDIR.TAG"), tag).unwrap();
+        std::fs::write(place.join("target/built"), vec![7; 3_000_000]).unwrap();
+        age(&place);
+        place
+    }
+}
+
+/// Has the files right in `folder` be some days old.
+pub fn age(folder: &Path) {
+    let then = SystemTime::now() - Duration::from_secs(3 * DAY as u64);
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            let file = std::fs::File::options().write(true).open(entry.path());
+            file.unwrap().set_modified(then).unwrap();
+        }
+    }
+}
+
+/// A program that runs in a folder, as long as this lives.
+pub struct Runs(Child);
+
+impl Runs {
+    pub fn within(folder: &Path) -> Self {
+        let mut program = Command::new("sleep");
+        Self(program.arg("300").current_dir(folder).start().unwrap())
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The rows of Clean Up: "[x] name: what is told of it".
+pub fn boxes(outline: &str) -> Vec<String> {
+    let of = |node: &&str| {
+        let rest = node.strip_prefix("ListBoxOption \"")?;
+        let (name, rest) = rest.split_once('"')?;
+        let (told, rest) = rest.strip_prefix(" description=\"")?.split_once('"')?;
+        let is = if rest.contains(" checked ") {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        Some(format!("{is} {name}: {told}"))
+    };
+    let list = subtree(outline, "ListBox \"Delete merged or closed branches\"");
+    list.unwrap_or_default().iter().filter_map(of).collect()
+}
+
+pub fn open_clean_up(lapce: &mut Lapce, head: &str) {
+    open_panel(lapce);
+    let head = format!("ListBoxOption \"{head}\"");
+    lapce.wait_for("what is merged", |o| has_node(o, &head));
+    lapce.click_node(&head);
+    lapce.click_node("Button \"Clean Up...\"");
+}
+
+/// Refs, but for those that Lapce keeps for its undo, and the worktrees.
+fn state(repo: &Path) -> (String, String) {
+    let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    let refs = git_in(repo, &refs);
+    let refs = refs.lines().filter(|name| !name.starts_with("refs/lapce/"));
+    let refs = refs.collect::<Vec<_>>().join("\n");
+    (refs, git_in(repo, &["worktree", "list", "--porcelain"]))
+}
+
+#[track_caller]
+fn wait_for_boxes(lapce: &mut Lapce, what: &str, expected: &[&str]) {
+    let is_so = |o: &str| boxes(o) == expected;
+    lapce.wait_for(&format!("{what}: {expected:?}"), is_so);
+}
+
+/// Two branches, of which one has a worktree with a file that git leaves out.
+fn two() -> (Merged, PathBuf) {
+    let mut merged = Merged::new();
+    merged.branch("bare", "Without a folder", 3);
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    std::fs::write(place.join(".env"), "KEY=1\n").unwrap();
+    age(&place);
+    (merged, place)
+}
+
+const BARE: &str = "Pull request 4101, Without a folder: bare.";
+const IN: &str = "Pull request 4102, With a folder: in. .env is not in git and would go to the trash. 3 MB.";
+
+fn with_box(is: &str, row: &str) -> String {
+    format!("{is} {row}")
+}
+
+fn left_out(place: &Path) -> Vec<PathBuf> {
+    let above = place.parent().unwrap();
+    let all = std::fs::read_dir(above)
+        .unwrap()
+        .map(|of| of.unwrap().path());
+    let of_lapce = all.filter(|path| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.starts_with(".lapce-")
+    });
+    of_lapce.collect()
+}
+
+pub fn clean_up_deletes_by_keys_and_undo_brings_back() {
+    let (merged, place) = two();
+    let repo = merged.repo();
+    let before = state(&repo);
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "2 merged");
+    let [on, off] = [with_box("[x]", BARE), with_box("[ ]", IN)];
+    wait_for_boxes(&mut lapce, "what goes", &[&off, &on]);
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Label value=\"1 branch.\""), "{o}");
+
+    // The keys are in the list at once. Enter does nothing there, and Space ticks.
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    assert_eq!(state(&repo), before);
+    lapce.press_key("Space", &[]);
+    let ticked = with_box("[x]", IN);
+    wait_for_boxes(&mut lapce, "both", &[&ticked, &on]);
+    lapce.press_key("j", &[]);
+    lapce.press_key("Space", &[]);
+    wait_for_boxes(&mut lapce, "the first", &[&ticked, &with_box("[ ]", BARE)]);
+    lapce.press_key("Space", &[]);
+    let o = lapce.wait_for("both again", |o| boxes(o) == [ticked.as_str(), &on]);
+    let delete = "Button \"Delete 2 branches and 1 worktree, 3\u{a0}MB. \
+                  .env goes to the trash.\"";
+    assert!(has_node(&o, delete), "{o}");
+    lapce.press_key("Tab", &[]);
+    lapce.wait_for("the keys at Delete", |o| {
+        find_node(o, delete).is_some_and(|node| node.contains(" focused"))
+    });
+    assert_eq!(state(&repo), before);
+    lapce.press_key("Enter", &[]);
+
+    let undo = UNDO;
+    let o = lapce.wait_for("the end", |o| has_node(o, undo));
+    let done = "Label value=\"Deleted 2 branches and 1 worktree, 3\u{a0}MB.\"";
+    assert!(has_node(&o, done), "{o}");
+    assert!(!place.exists());
+    let branches = git_in(&repo, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "main\nwork\n");
+    // It waits beside, and the trash is empty.
+    assert_eq!(left_out(&place).len(), 1);
+    let trash = Merged::trash(&lapce.fixture);
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+    lapce.wait_for("a list without them", |o| {
+        !o.contains("ListBoxOption \"2 merged")
+    });
+
+    // It is there after a restart too.
+    // The panel is open still.
+    let mut lapce = restart(lapce);
+    lapce.wait_for("the line", |o| has_node(o, done));
+    lapce.click_node(undo);
+    lapce.wait_for("undone", |o| {
+        has_node(o, "Label value=\"2 branches and 1 worktree are back.\"")
+    });
+    assert_eq!(state(&repo), before);
+    let env = std::fs::read_to_string(place.join(".env")).unwrap();
+    assert_eq!(env, "KEY=1\n");
+    assert_eq!(left_out(&place), [] as [PathBuf; 0]);
+    lapce.click_node("Button \"Close\"");
+    lapce.wait_for("no line", |o| !o.contains("are back"));
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+}
+
+/// Deletes all of [`two`].
+fn delete_both(lapce: &mut Lapce) {
+    open_clean_up(lapce, "2 merged");
+    let on = with_box("[x]", BARE);
+    wait_for_boxes(lapce, "what goes", &[&with_box("[ ]", IN), &on]);
+    lapce.press_key("Space", &[]);
+    wait_for_boxes(lapce, "both", &[&with_box("[x]", IN), &on]);
+    lapce.press_key("Tab", &[]);
+    lapce.press_key("Enter", &[]);
+    lapce.wait_for("the end", |o| has_node(o, UNDO));
+}
+
+/// What is written down of the one Clean Up.
+fn note_of(lapce: &Lapce) -> PathBuf {
+    let has_note = |path: &PathBuf| path.extension() == Some("json".as_ref());
+    let notes = lapce.fixture.profile().join("data/clean-up");
+    let within = |folder: PathBuf| {
+        let all = std::fs::read_dir(folder).unwrap();
+        all.map(|of| of.unwrap().path()).collect::<Vec<_>>()
+    };
+    let mut all = within(notes).into_iter().flat_map(within);
+    all.find(has_note).unwrap()
+}
+
+pub fn a_start_goes_on_with_what_was_left_halfway() {
+    let (merged, _) = two();
+    let repo = merged.repo();
+    let commit = git_in(&repo, &["rev-parse", "bare"]).trim().to_string();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    // Nobody looks at the panel at the next start.
+    lapce.click_panel_switcher("File Explorer");
+    let note = note_of(&lapce);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    // As if it had been killed right before the branch went.
+    let text = std::fs::read_to_string(&note).unwrap();
+    let mut json: Value = serde_json::from_str(&text).unwrap();
+    let pieces = json["pieces"].as_array_mut().unwrap();
+    let is_bare = |of: &&mut Value| of["branch"] == "refs/heads/bare";
+    let bare = pieces.iter_mut().find(is_bare).unwrap();
+    bare["step"] = "IsRemoved".into();
+    bare["piece"]["how"] = "IsGoing".into();
+    std::fs::write(&note, json.to_string()).unwrap();
+    git_in(&repo, &["branch", "bare", &commit]);
+
+    let mut lapce = Lapce::start(fixture);
+    lapce.wait_until("the branch goes", || {
+        git_in(&repo, &["branch", "--list", "bare"]).is_empty()
+    });
+    open_panel(&mut lapce);
+    lapce.wait_for("the line", |o| o.contains("Deleted 2 branches"));
+}
+
+pub fn what_git_left_out_goes_to_the_trash_as_the_line_is_closed() {
+    let (merged, place) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    let trash = Merged::trash(&lapce.fixture);
+    lapce.click_node("Button \"Close\"");
+    lapce.wait_for("no line", |o| !o.contains("Deleted 2 branches"));
+    let env = trash.join("2-in/.env");
+    let env = [env, trash.join("1-in/.env")]
+        .into_iter()
+        .find(|env| env.exists());
+    assert_eq!(std::fs::read_to_string(env.unwrap()).unwrap(), "KEY=1\n");
+    assert_eq!(left_out(&place), [] as [PathBuf; 0]);
+    // The panel is open still.
+    let mut lapce = restart(lapce);
+    let o = lapce.wait_for("the list", |o| !rows(o).is_empty());
+    assert!(!o.contains("Deleted"), "{o}");
+}
+
+pub fn a_trash_that_fails_leaves_it_and_says_where_it_is() {
+    let (merged, place) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    std::fs::remove_dir(Merged::trash(&lapce.fixture)).unwrap();
+    lapce.click_node("Button \"Close\"");
+    let title = "Label value=\".env could not go to the trash\"";
+    let o = lapce.wait_for("why", |o| has_node(o, title));
+    assert!(!o.contains("Deleted 2 branches"), "the line is closed: {o}");
+    let kept = left_out(&place);
+    assert_eq!(kept.len(), 1);
+    let env = std::fs::read_dir(&kept[0]).unwrap();
+    let env = env.map(|of| of.unwrap().path().join(".env"));
+    let env = env.into_iter().find(|env| env.exists()).unwrap();
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEY=1\n");
+    let folder = env.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    assert!(o.contains(&format!("{folder}.\"")), "{o}");
+}
+
+pub fn one_that_cannot_come_back_yet_does_once_there_is_room() {
+    let (merged, place) = two();
+    let before = state(&merged.repo());
+    let repo = merged.repo();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    std::fs::create_dir(&place).unwrap();
+    std::fs::write(place.join("theirs"), "x").unwrap();
+    lapce.click_node(UNDO);
+    let first = "in can't come back yet: ";
+    let o = lapce.wait_for("why", |o| o.contains(first));
+    assert!(has_node(&o, "Label value=\"1 branch is back.\""), "{o}");
+    // Only a reader and who points at it get where the rest is.
+    let line = o.lines().find(|line| line.contains(first)).unwrap();
+    let said = line.split("value=\"").nth(1).unwrap();
+    let said = said.split('"').next().unwrap();
+    assert!(said.ends_with("/in is there again."), "{line}");
+    let waits = left_out(&place).remove(0);
+    let waits = waits.file_name().unwrap().to_str().unwrap();
+    assert!(line.contains(waits) && !said.contains(waits), "{line}");
+
+    std::fs::remove_dir_all(&place).unwrap();
+    lapce.click_node(UNDO);
+    lapce.wait_for("undone", |o| {
+        has_node(o, "Label value=\"2 branches and 1 worktree are back.\"")
+    });
+    assert_eq!(state(&repo), before);
+    assert_eq!(left_out(&place), [] as [PathBuf; 0]);
+}
+
+/// As if by a disk that fails, or by a later Lapce.
+pub fn a_note_that_cannot_be_read_is_told_of_until_nobody_wants_it() {
+    let (merged, place) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    let note = note_of(&lapce);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    std::fs::write(&note, "{").unwrap();
+    let title = "Label value=\"Clean Up can't go on\"";
+    let mut lapce = Lapce::start(fixture);
+    let o = lapce.wait_for("why", |o| has_node(o, title));
+    let folder = left_out(&place).remove(0);
+    let folder = folder.file_name().unwrap().to_str().unwrap();
+    let words = o
+        .lines()
+        .find(|line| line.contains("Its record can't be read: "));
+    let words = words.unwrap();
+    for part in ["Nothing more is deleted. The commits are in refs/", folder] {
+        assert!(words.contains(part), "{words}");
+    }
+    let file = note.file_name().unwrap().to_str().unwrap();
+    assert!(words.contains(&format!("{file}.\"")), "{words}");
+    lapce.click_node("Button \"Don't Show Again\"");
+    lapce.wait_until("the note is put away", || !note.exists());
+    let mut lapce = restart(lapce);
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), title));
+    assert!(left_out(&place)[0].exists());
+}
+
+pub fn a_row_that_changes_loses_its_tick_and_says_why() {
+    let mut merged = Merged::new();
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "1 merged");
+    let row = "Pull request 4101, With a folder: in.";
+    let ticked = format!("[x] {row} 3 MB.");
+    wait_for_boxes(&mut lapce, "what goes", &[&ticked]);
+    std::fs::write(place.join("kept.txt"), "another\n").unwrap();
+    let is_so = |o: &str| {
+        let all = boxes(o);
+        let why = "1 file is changed or new and not committed.";
+        all.len() == 1 && all[0].starts_with(&format!("[ ] {row} {why}"))
+    };
+    let o = lapce.wait_for("why it stays", is_so);
+    assert!(has_node(&o, "Label value=\"1 file not committed\""), "{o}");
+    assert!(has_node(&o, "Label value=\"Nothing is ticked.\""), "{o}");
+    // It cannot be ticked, and gets no tick by itself once it can.
+    lapce.press_key("Space", &[]);
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(is_so(&o), "{o}");
+    std::fs::write(place.join("kept.txt"), "kept\n").unwrap();
+    age(&place);
+    lapce.wait_for("a box without a tick", |o| {
+        boxes(o) == [format!("[ ] {row} 3 MB.")]
+    });
+}
+
+pub fn text_that_lapce_alone_has_keeps_its_worktree() {
+    let mut merged = Merged::new();
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    let mut lapce = start(merged.fixture);
+    let file = place.join("kept.txt");
+    read_first_tab(&lapce, {
+        let path = file.clone();
+        move |tab| {
+            let command = InternalCommand::OpenFile { path };
+            tab.common.internal_command.send(command);
+        }
+    });
+    lapce.settle();
+    lapce.type_text("x");
+    lapce.settle();
+    open_clean_up(&mut lapce, "1 merged");
+    let row = "Pull request 4101, With a folder: in.";
+    let not_saved =
+        format!("[ ] {row} Lapce has text that is not saved in 1 file. 3 MB.");
+    wait_for_boxes(&mut lapce, "a text in a tab", &[&not_saved]);
+
+    // In a window tab of its own it is no merged work that could go, and what that leaves is kept.
+    let go = |lapce: &mut Lapce, place: &Path| {
+        let path = Some(place.to_path_buf());
+        lapce.with_app(move |app| {
+            let workspace = LapceWorkspace {
+                path,
+                ..Default::default()
+            };
+            let windows = app.windows.get_untracked();
+            let end = true;
+            windows.values().next().unwrap().run_window_command(
+                WindowCommand::NewWorkspaceTab { workspace, end },
+            );
+        });
+        lapce.settle();
+    };
+    go(&mut lapce, &place);
+    lapce.with_app(|app| {
+        let tabs = app.window_tabs();
+        tabs[1].source_control.message.set("Begun".to_string());
+        for window in app.windows.get_untracked().values() {
+            window.active.set(0);
+        }
+    });
+    wait_for_boxes(&mut lapce, "a window tab", &[]);
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            let index = Some(1);
+            window.run_window_command(WindowCommand::CloseWorkspaceTab { index });
+        }
+    });
+    let both = format!(
+        "[ ] {row} Lapce has text that is not saved in 1 file. \
+         A commit message is begun in it. 3 MB."
+    );
+    wait_for_boxes(&mut lapce, "a message that is kept", &[&both]);
+}
+
+pub fn a_folder_that_is_deleted_opens_in_no_window_tab() {
+    let mut merged = Merged::new();
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    let mut lapce = start(merged.fixture);
+    open_panel(&mut lapce);
+    lapce.settle();
+    let of = CleanedUp {
+        number: 1,
+        changes: 1,
+        unread: None,
+        pieces: vec![Piece {
+            id: WorkId::Branch("refs/heads/in".to_string()),
+            worktree: Some(place.clone()),
+            size: 0,
+            how: How::IsGoing,
+            left_out: None,
+            left_out_names: Vec::new(),
+            left_over: None,
+        }],
+    };
+    let tell = |lapce: &Lapce, of: &CleanedUp| {
+        let of = of.clone();
+        read_first_tab(lapce, move |tab| tab.clean_up.receive_line(of));
+    };
+    tell(&lapce, &of);
+    let open = |lapce: &Lapce, in_new_window: bool| {
+        let path = Some(place.join("target"));
+        lapce.with_app(move |app| {
+            let workspace = LapceWorkspace {
+                path,
+                ..Default::default()
+            };
+            let windows = app.windows.get_untracked();
+            let window = windows.values().next().unwrap();
+            window.run_window_command(WindowCommand::GoToWorkspace {
+                workspace: workspace.clone(),
+                in_new_window,
+                message: None,
+            });
+            let set = WindowCommand::SetWorkspace { workspace };
+            window.run_window_command(set);
+        });
+    };
+    let tabs = folders(&lapce);
+    for in_new_window in [false, true] {
+        open(&lapce, in_new_window);
+        lapce.wait_for("why not", |o| o.contains("is being deleted by Clean Up."));
+        assert_eq!(folders(&lapce), tabs);
+    }
+    let mut of = of;
+    of.changes = 2;
+    of.pieces[0].how = How::Stays(Why::ChangedSince);
+    tell(&lapce, &of);
+    open(&lapce, false);
+    assert_ne!(folders(&lapce), tabs);
+}
+
+pub fn each_window_tab_of_the_repository_shows_the_same_line() {
+    let (merged, place) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    let repo = lapce.fixture.workspace().to_path_buf();
+    let other = beside(&lapce.fixture, "other");
+    let to = other.to_str().unwrap();
+    git_in(&repo, &["worktree", "add", "-q", "--detach", to, "main"]);
+    lapce.with_app(move |app| {
+        let workspace = LapceWorkspace {
+            path: Some(other),
+            ..Default::default()
+        };
+        let windows = app.windows.get_untracked();
+        let end = true;
+        windows
+            .values()
+            .next()
+            .unwrap()
+            .run_window_command(WindowCommand::NewWorkspaceTab { workspace, end });
+    });
+    lapce.settle();
+    open_panel(&mut lapce);
+    let undo = UNDO;
+    lapce.wait_for("the line", |o| has_node(o, undo));
+    lapce.click_node(undo);
+    lapce.wait_for("undone", |o| o.contains("are back."));
+    assert!(place.join(".env").exists());
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            window.active.set(0);
+        }
+    });
+    lapce.wait_for("undone there too", |o| o.contains("are back."));
+}
+
+pub fn escape_and_cancel_leave_all_as_it_is() {
+    let (merged, _) = two();
+    let repo = merged.repo();
+    let before = state(&repo);
+    let mut lapce = start(merged.fixture);
+    let is_out = |o: &str| {
+        boxes(o).is_empty() && !o.contains("Delete merged or closed branches")
+    };
+    let open = |lapce: &mut Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.run_workbench_command(LapceWorkbenchCommand::CleanUp, None);
+        });
+        lapce.wait_for("the rows", |o| boxes(o).len() == 2);
+    };
+    open(&mut lapce);
+    lapce.press_key("Escape", &[]);
+    lapce.wait_for("the list", is_out);
+    // The keys are in the list of all work.
+    let list = "ListBox \"Branches and Pull Requests\"";
+    let has_keys =
+        |o: &str| find_node(o, list).is_some_and(|node| node.contains(" focused"));
+    lapce.wait_for("its keys", has_keys);
+    open(&mut lapce);
+    lapce.press_key("Tab", &[]);
+    lapce.press_key("Escape", &[]);
+    lapce.wait_for("the list again", |o| is_out(o) && has_keys(o));
+    open(&mut lapce);
+    lapce.click_node("Button \"Cancel\"");
+    lapce.wait_for("the list at last", |o| is_out(o) && has_keys(o));
+    assert_eq!(state(&repo), before);
+}
+
+pub fn much_room_is_said_while_the_row_is_closed() {
+    let mut merged = Merged::new();
+    merged.branch("a", "One", 2);
+    merged.branch("b", "Two", 3);
+    let folders = [merged.worktree("a"), merged.worktree("b")];
+    let mut lapce = start(merged.fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the row", |o| has_node(o, "ListBoxOption \"2 merged\""));
+    lapce.settle();
+    let tell = |lapce: &mut Lapce, folder: &Path, size: u64| {
+        let walked = Walked {
+            folder: folder.to_path_buf(),
+            size,
+            reasons: Vec::new(),
+        };
+        read_first_tab(lapce, move |tab| tab.clean_up.receive_walked(&walked));
+        lapce.settle();
+    };
+    tell(&mut lapce, &folders[0], 2_000_000_000);
+    assert!(has_node(&lapce.snapshot(), "ListBoxOption \"2 merged\""));
+    tell(&mut lapce, &folders[1], 93_000_000_000);
+    lapce.wait_for("their size", |o| {
+        has_node(o, "ListBoxOption \"2 merged, 95 GB\"")
+    });
+    lapce.click_node("ListBoxOption \"2 merged, 95 GB\"");
+    lapce.wait_for("none of it once it is open", |o| {
+        has_node(o, "ListBoxOption \"2 merged\"")
+    });
+}
+
+pub fn a_branch_that_runs_or_goes_on_cannot_go() {
+    let mut merged = Merged::new();
+    let repo = merged.repo();
+    merged.branch_as("closed", "Closed", 9, "CLOSED");
+    merged.branch("under", "Stood on", 8);
+    git_in(&repo, &["checkout", "-q", "-b", "on-it", "under"]);
+    commit(&repo, "on.txt", "On it", 60);
+    git_in(&repo, &["checkout", "-q", "work"]);
+    merged.branch("more", "Goes on", 7);
+    git_in(&repo, &["checkout", "-q", "more"]);
+    commit(&repo, "more.txt", "More", 6 * DAY);
+    git_in(&repo, &["checkout", "-q", "work"]);
+    merged.branch("runs", "Runs", 5);
+    let place = merged.worktree("runs");
+    let _program = cfg!(target_os = "linux").then(|| Runs::within(&place));
+    let mut lapce = start(merged.fixture);
+    read_first_tab(&lapce, |tab| {
+        tab.run_workbench_command(LapceWorkbenchCommand::CleanUp, None);
+    });
+    let is_so = |o: &str| {
+        let all = boxes(o);
+        all.len() == 4 && !o.contains("Looking")
+    };
+    let o = lapce.wait_for("all", is_so);
+    let mut expected = vec![
+        "[ ] Pull request 4103, Goes on: more. 1 commit is not in pull request #4103.",
+        "[ ] Pull request 4102, Stood on: under. The branch on-it stands on it.",
+        "[ ] Pull request 4101, Closed: closed. \
+         Its pull request was closed without a merge.",
+    ];
+    if cfg!(target_os = "linux") {
+        expected.insert(
+            0,
+            "[ ] Pull request 4104, Runs: runs. sleep runs in its folder. 3 MB.",
+        );
+        assert!(has_node(&o, "Label value=\"sleep runs in it\""), "{o}");
+    }
+    let all = boxes(&o);
+    let skipped = all.len() - expected.len();
+    let all: Vec<_> = all.iter().skip(skipped).collect();
+    assert_eq!(all, expected.iter().collect::<Vec<_>>());
+    assert!(has_node(&o, "Label value=\"on-it stands on it\""), "{o}");
+}

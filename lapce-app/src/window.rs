@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     app::AppCommand,
+    clean_up::AllCleanUps,
     command::{InternalCommand, WindowCommand},
     config::LapceConfig,
     db::LapceDb,
@@ -81,6 +82,8 @@ pub struct WindowCommonData {
     pub marks: AllMarks,
     /// One for all windows.
     pub sending: Sending,
+    /// One for all windows.
+    pub clean_ups: AllCleanUps,
     pub folds: AllFolds,
 }
 
@@ -150,6 +153,7 @@ impl WindowData {
         comments: AllComments,
         marks: AllMarks,
         sending: Sending,
+        clean_ups: AllCleanUps,
         folds: AllFolds,
     ) -> Self {
         let cx = Scope::new();
@@ -197,6 +201,7 @@ impl WindowData {
             comments,
             marks,
             sending,
+            clean_ups,
             folds,
         });
 
@@ -301,6 +306,14 @@ impl WindowData {
 
     pub fn run_window_command(&self, cmd: WindowCommand) {
         match cmd {
+            WindowCommand::SetWorkspace { workspace }
+            | WindowCommand::NewWorkspaceTab { workspace, .. }
+                if self.common.clean_ups.has(&workspace) =>
+            {
+                if let Some(tab) = self.active_window_tab() {
+                    tab.say_is_cleaned_up(&workspace);
+                }
+            }
             WindowCommand::SetWorkspace { workspace } => {
                 let db = LapceDb::global();
                 db.update_recent_workspace(&workspace);
