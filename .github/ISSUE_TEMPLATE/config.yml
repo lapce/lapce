@@ -7,5 +7,5 @@ contact_links:
     url: https://matrix.to/#/#lapce-editor:matrix.org
     about: Please ask and answer questions here.
   - name: Lapce documentation
-    url: https://docs.lapce.dev/
-    about: Documentation for Lapce
+    url: https://lap.dev/lapce/docs/
+    about: How to use Lapce, and what to do when something goes wrong.
