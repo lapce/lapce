@@ -569,6 +569,7 @@ fn status_text<S: std::fmt::Display + 'static>(
                         DocContent::File { .. }
                             | DocContent::Scratch { .. }
                             | DocContent::Both { .. }
+                            | DocContent::History(_)
                     )
                 })
             })
