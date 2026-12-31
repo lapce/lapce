@@ -4306,7 +4306,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
             move |_, event| {
                 let point = event.state.logical_point();
                 if !caret_note_rect.get_untracked().contains(point) {
-                    pressed_tab.leave_caret_note();
+                    pressed_tab.begin_act();
                 }
                 EventPropagation::Continue
             },

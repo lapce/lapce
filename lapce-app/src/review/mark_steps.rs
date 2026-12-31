@@ -9,7 +9,9 @@ use lapce_core::{buffer::rope_text::RopeText, cursor::Cursor, units::Function};
 use lapce_rpc::source_control::ReviewFile;
 
 use super::{
-    ReviewData, Step, beside,
+    ReviewData, Step,
+    acts::OneAct,
+    beside,
     diff_marks::{DiffMarks, lines_of},
     done::Done,
     mark::{Lines, Reviewed, ShownLines},
@@ -597,9 +599,18 @@ impl ReviewData {
         });
     }
 
+    /// Ends what is still to come of the last act of a person.
+    pub fn begin_act(&self) {
+        self.acts.begin();
+    }
+
     /// Takes back what was done last, a mark or a deleted comment, through all files, and goes to
     /// it.
     pub fn undo(&self) {
+        self.undo_by(self.acts.begin());
+    }
+
+    fn undo_by(&self, act: OneAct) {
         let focus = self.main_split.common.focus.get_untracked();
         let is_in_the_panel = focus == Focus::Panel(PanelKind::Review);
         while let Some(done) = self.commented.take_last_done() {
@@ -613,10 +624,11 @@ impl ReviewData {
                     let lines = way_back.first().map(|(_, act)| act.lines());
                     return files.take_back(way_back, move |names| {
                         match (names.as_deref(), lines) {
-                            (None, _) => review.undo(),
+                            (None, _) => review.undo_by(act),
                             // Many files are taken back where a person is.
-                            (Some([name]), Some(lines)) => {
-                                review.go_to_marked(name, lines, is_in_the_panel);
+                            (Some([name]), Some(lines)) if act.is_last() => {
+                                let is_in = is_in_the_panel;
+                                review.go_to_marked(name, lines, is_in, act);
                             }
                             _ => {}
                         }
@@ -626,8 +638,12 @@ impl ReviewData {
                     // It can have been brought back at its place.
                     if self.commented.restore(&comment, &texts) {
                         match is_in_the_panel {
-                            true => self.at_comment.set(Some(comment.id)),
-                            false => self.brought_back.set(Some(comment.id)),
+                            true => {
+                                self.open_comment_list(true);
+                                self.at_comment.set(Some(comment.id));
+                                self.keys_to_comments.set(Some(act));
+                            }
+                            false => self.go_to_brought_back(comment.id, act),
                         }
                         return;
                     }
@@ -638,18 +654,25 @@ impl ReviewData {
     }
 
     /// Goes to a file, and in its text to the first change that has one of `lines`.
-    fn go_to_marked(&self, name: &str, lines: ShownLines, is_in_the_panel: bool) {
+    fn go_to_marked(
+        &self,
+        name: &str,
+        lines: ShownLines,
+        is_in_the_panel: bool,
+        act: OneAct,
+    ) {
         let Some(path) = self.path_of(name) else {
             return;
+        };
+        let Some(file) = self.file_in_review(&path) else {
+            return self.tell_here(Why::UndoneIn(name.to_string()));
         };
         if is_in_the_panel {
             return self.go_to_file(path);
         }
-        if let Some(file) = self.file_in_review(&path)
-            && let Some(diff) = self.open(&file)
-        {
+        if let Some(diff) = self.open(&file) {
             self.main_split.common.focus.set(Focus::Workbench);
-            diff.start_at_lines(lines);
+            diff.start_at_lines(lines, act);
         }
     }
 }

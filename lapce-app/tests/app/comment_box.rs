@@ -1086,6 +1086,39 @@ pub fn a_selection_that_is_made_beside_a_comment_stays() {
     assert_eq!(selection(&lapce), ((30, 0), (31, 0)));
 }
 
+/// The button of another line opens one that is not on the selection.
+pub fn a_selection_ends_with_no_other_comment_than_its_own() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let select = |lapce: &mut Lapce| {
+        put(lapce, DiffView::SideBySide, Side::Right, 17);
+        lapce.press_key("ArrowDown", &["shift"]);
+        lapce.settle();
+    };
+    let press_at = |lapce: &mut Lapce, line| {
+        let (x, y) = point_of(lapce, line);
+        move_pointer(lapce, x, y);
+        lapce.settle();
+        lapce.click_node(BUTTON);
+        lapce.settle();
+    };
+    let selected = ((17, 0), (18, 0));
+    select(&mut lapce);
+    press_at(&mut lapce, 22);
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["why"]);
+    assert_eq!(selection(&lapce), selected);
+
+    press(&mut lapce, "c");
+    lapce.type_keys("on it");
+    assert_eq!(selection(&lapce), selected, "it stays till then");
+    // As a press on a comment does, with this one open.
+    read_first_tab(&lapce, |tab| active(tab).comment_on_line(23));
+    lapce.settle();
+    let end = "a.txt 17".len();
+    assert_eq!(selection(&lapce), ((17, end), (17, end)));
+}
+
 pub fn a_selection_ends_as_its_comment_is_written_or_left() {
     a_selection_ends_with_its_comment(files(&["a.txt"], &[]));
 }

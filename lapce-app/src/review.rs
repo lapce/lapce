@@ -1,5 +1,6 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
+pub mod acts;
 pub mod all_comments;
 pub mod all_kept;
 pub mod all_marks;
@@ -49,6 +50,7 @@ use lapce_rpc::{
 use serde::{Deserialize, Serialize};
 
 use self::{
+    acts::{Acts, OneAct},
     all_comments::WorkComments,
     all_marks::WorkMarks,
     comment::About,
@@ -126,8 +128,9 @@ pub struct ReviewData {
     asked: RwSignal<Option<(PathBuf, MarkStep)>>,
     /// The comment whose row in the list the keys are at.
     at_comment: RwSignal<Option<String>>,
-    /// One that a person has brought back in the text, till it is known where it is.
-    brought_back: RwSignal<Option<String>>,
+    acts: Acts,
+    /// Has the list of comments take the keys, once it has the row that they are to be at.
+    keys_to_comments: RwSignal<Option<OneAct>>,
     /// Whether the first file that is not reviewed is to be shown, once it is known which that is.
     shows_first: RwSignal<bool>,
     /// The names of the files that the last step of a person has gone through by itself.
@@ -230,7 +233,8 @@ impl ReviewData {
             step: cx.create_rw_signal(None),
             asked: cx.create_rw_signal(None),
             at_comment: cx.create_rw_signal(None),
-            brought_back: cx.create_rw_signal(None),
+            acts: Acts::default(),
+            keys_to_comments: cx.create_rw_signal(None),
             shows_first: cx.create_rw_signal(false),
             passed: Rc::default(),
             active_file,
@@ -287,8 +291,6 @@ impl ReviewData {
         }
         if base.is_none() {
             self.step.set(None);
-            self.brought_back.set(None);
-            self.shows_first.set(false);
         }
         self.is_answered.set(false);
         self.main_split.reviewed.set(None);

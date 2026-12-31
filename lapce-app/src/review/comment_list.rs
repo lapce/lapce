@@ -552,34 +552,48 @@ impl ListOf {
         })
         .style(|s| s.flex_col().width_full());
         let (it, has_keys) = (self.clone(), self.has_keys);
-        focused_by_a_press(Scroll::new(list))
-            .on_event(listener::KeyDown, move |_, key| {
-                it.key(&key.key, key.modifiers)
-            })
-            .on_event_cont(listener::FocusGained, {
-                let it = self.clone();
-                move |_, _| {
-                    has_keys.set(true);
-                    if it.current().is_none() {
-                        it.go_by(|_, _| 0);
-                    }
+        let list = focused_by_a_press(Scroll::new(list));
+        let (list_id, review) = (list.id(), self.review.clone());
+        Effect::new(move |_| {
+            let has_row = current.with(|current| {
+                current
+                    .as_ref()
+                    .is_some_and(|id| ids.with(|ids| ids.contains(id)))
+            });
+            if let Some(act) = review.keys_to_comments.get().filter(|_| has_row) {
+                review.keys_to_comments.set(None);
+                if act.is_last() {
+                    list_id.request_focus();
                 }
-            })
-            .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
-            .semantics(|node| {
-                node.set_role(Role::ListBox);
-                node.set_label("Comments");
-            })
-            .style(move |s| {
-                let rows = ids.with(|ids| ids.len()) as f64;
-                // The bar of the current row says that the list has the keys.
-                s.keyboard_navigable()
-                    .focus_visible(|s| s.outline(0.0))
-                    .width_full()
-                    .margin_bottom(BELOW)
-                    .height(rows.min(ROWS_IN_SIGHT) * line_height.get())
-                    .overflow_x(Overflow::Hidden)
-            })
+            }
+        });
+        list.on_event(listener::KeyDown, move |_, key| {
+            it.key(&key.key, key.modifiers)
+        })
+        .on_event_cont(listener::FocusGained, {
+            let it = self.clone();
+            move |_, _| {
+                has_keys.set(true);
+                if it.current().is_none() {
+                    it.go_by(|_, _| 0);
+                }
+            }
+        })
+        .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
+        .semantics(|node| {
+            node.set_role(Role::ListBox);
+            node.set_label("Comments");
+        })
+        .style(move |s| {
+            let rows = ids.with(|ids| ids.len()) as f64;
+            // The bar of the current row says that the list has the keys.
+            s.keyboard_navigable()
+                .focus_visible(|s| s.outline(0.0))
+                .width_full()
+                .margin_bottom(BELOW)
+                .height(rows.min(ROWS_IN_SIGHT) * line_height.get())
+                .overflow_x(Overflow::Hidden)
+        })
     }
 }
 

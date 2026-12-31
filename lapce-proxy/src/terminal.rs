@@ -926,20 +926,20 @@ mod tests {
     fn the_program_in_front_is_told_as_it_changes() {
         for (path, shell) in shells() {
             let live = Live::start(&path);
-            let first = live.wait_for(shell, ProgramKind::RunsLines);
+            let first = live.wait_for(shell, ProgramKind::Shell);
 
             live.start_agent(3);
             let agent = live.wait_for("agent", ProgramKind::TakesText);
             assert!(!agent.is_same(&first));
             live.types("\x1a");
-            let stopped = live.wait_for(shell, ProgramKind::RunsLines);
+            let stopped = live.wait_for(shell, ProgramKind::Shell);
             assert!(stopped.is_same(&first), "{shell}: with the agent stopped");
             live.types("fg\n");
             let again = live.wait_for("agent", ProgramKind::TakesText);
             assert!(again.is_same(&agent), "{shell}: taken up again");
             // A shell can have put its own modes back, where a line has to end.
             live.types("abc\n");
-            let ended = live.wait_for(shell, ProgramKind::RunsLines);
+            let ended = live.wait_for(shell, ProgramKind::Shell);
             assert!(ended.is_same(&first), "{shell}: after the end");
 
             live.start_agent(3);
@@ -955,7 +955,7 @@ mod tests {
             live.types(&format!("{} | cat\n", Live::agent(3)));
             live.wait_for("agent", ProgramKind::TakesText);
             live.types("abc");
-            live.wait_for(shell, ProgramKind::RunsLines);
+            live.wait_for(shell, ProgramKind::Shell);
 
             live.types("true | sleep 100\n");
             wait_until("the first ends", || {
@@ -969,10 +969,10 @@ mod tests {
         for (path, shell) in shells() {
             let live = Live::start(&path);
             for (exec, name, kind) in [
-                ("", shell, ProgramKind::RunsLines),
+                ("", shell, ProgramKind::Shell),
                 ("exec env ", "agent", ProgramKind::TakesText),
             ] {
-                let first = live.wait_for(shell, ProgramKind::RunsLines);
+                let first = live.wait_for(shell, ProgramKind::Shell);
                 let script = format!("{exec}{}\ntrue\n", Live::agent(3));
                 fs::write(live.folder.path().join("script"), script).unwrap();
                 let ready = live.folder.path().join("ready");
@@ -1008,7 +1008,7 @@ mod tests {
         let agent = live.wait_for("agent", ProgramKind::TakesText);
         let answer = live.sender.paste(agent, text).unwrap().wait();
         assert_eq!(answer, PasteAnswer::Written);
-        live.wait_for("sh", ProgramKind::RunsLines);
+        live.wait_for("sh", ProgramKind::Shell);
         let read = fs::read(live.folder.path().join("read")).unwrap();
         assert_eq!(read, pasted.as_bytes());
     }
@@ -1017,7 +1017,7 @@ mod tests {
     fn nothing_is_pasted_once_another_program_is_in_front() {
         for (path, shell) in shells() {
             let live = Live::start(&path);
-            let first = live.wait_for(shell, ProgramKind::RunsLines);
+            let first = live.wait_for(shell, ProgramKind::Shell);
             live.start_agent(1);
             let agent = live.wait_for("agent", ProgramKind::TakesText);
             // Before the paste, in the same queue.
@@ -1044,7 +1044,7 @@ mod tests {
     fn nothing_is_pasted_into_what_the_program_has_become() {
         let live = Live::start("/bin/sh");
         live.types("sh -c 'sleep 1; exec sleep 100'\n");
-        let script = live.wait_for("sh", ProgramKind::RunsLines);
+        let script = live.wait_for("sh", ProgramKind::Shell);
         let sleep = live.wait_for("sleep", ProgramKind::TakesText);
         // The interactive one can have been seen first.
         if script.process == sleep.process {
@@ -1062,7 +1062,7 @@ mod tests {
     #[test]
     fn a_paste_into_a_terminal_that_has_ended_is_not_written() {
         let live = Live::start("/bin/sh");
-        let shell = live.wait_for("sh", ProgramKind::RunsLines);
+        let shell = live.wait_for("sh", ProgramKind::Shell);
         live.types("exit\n");
         wait_until("the shell ends", || {
             live.runs.as_ref().unwrap().is_finished()

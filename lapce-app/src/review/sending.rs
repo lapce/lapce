@@ -473,7 +473,7 @@ impl ReviewData {
         };
         let tab = tab.window_tab_id;
         if sending.terminals(tab).is_empty() {
-            return self.tell_of_sending(Why::NoTerminal);
+            return self.tell_here(Why::NoTerminal);
         }
         let Some(way) = sending.set_out() else {
             return;
@@ -551,7 +551,7 @@ impl ReviewData {
     ) {
         let open = self.sending().terminals(place.tab);
         if open.is_empty() {
-            return self.tell_of_sending(Why::NoTerminal);
+            return self.tell_here(Why::NoTerminal);
         }
         let own = &self.main_split.common.workspace.kind;
         let root = self
@@ -640,7 +640,7 @@ impl ReviewData {
                 command.send(InternalCommand::ChooseTerminal);
             }
             Goes::Nowhere(why) => self.copy_instead(&chosen, why),
-            Goes::NoTerminal => self.tell_of_sending(Why::NoTerminal),
+            Goes::NoTerminal => self.tell_here(Why::NoTerminal),
         }
     }
 
@@ -669,7 +669,7 @@ impl ReviewData {
     /// They stay new: nobody knows whether a person pastes them.
     fn copy_instead(&self, chosen: &Chosen, why: NotSent) {
         if self.put_on_the_clipboard(chosen) {
-            self.tell_of_sending(Why::NotSent(why));
+            self.tell_here(Why::NotSent(why));
         }
     }
 
@@ -693,7 +693,7 @@ impl ReviewData {
                 // It can still get them.
                 (None, _) => {
                     if review.put_on_the_clipboard(&chosen) {
-                        review.tell_of_sending(Why::NoAnswer);
+                        review.tell_here(Why::NoAnswer);
                     }
                 }
                 // Closed since, and what was pasted went with it.

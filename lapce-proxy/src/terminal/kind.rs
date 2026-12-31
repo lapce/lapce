@@ -5,7 +5,8 @@ use std::path::Path;
 use lapce_rpc::terminal::ProgramKind;
 
 enum Known {
-    /// Carries out what it is given.
+    Shell,
+    /// Another one that carries out what it is given.
     Lines,
     /// Passes on what it is given, or runs a terminal of its own.
     Elsewhere,
@@ -300,10 +301,13 @@ pub fn of(called: &str, file: &Path, args: &[String]) -> (String, ProgramKind) {
         "R" => true,
         "ghc" => has("--interactive"),
         "erl" | "beam.smp" => !has("-noshell") || has("+iex"),
-        _ => SHELLS.contains(&plain(&file).as_str()),
+        _ => false,
     };
     if is_prompt {
         return (name, ProgramKind::RunsLines);
+    }
+    if SHELLS.contains(&plain(&file).as_str()) {
+        return (name, ProgramKind::Shell);
     }
     kind(name, args)
 }
@@ -311,6 +315,7 @@ pub fn of(called: &str, file: &Path, args: &[String]) -> (String, ProgramKind) {
 fn kind(name: String, args: &[String]) -> (String, ProgramKind) {
     match known(&name) {
         None => (name, ProgramKind::TakesText),
+        Some(Known::Shell) => (name, ProgramKind::Shell),
         Some(Known::Lines) => (name, ProgramKind::RunsLines),
         Some(Known::Elsewhere) => (name, ProgramKind::LeadsElsewhere),
         Some(Known::Runs(runner)) => match runner.program(args) {
@@ -334,7 +339,9 @@ fn known(name: &str) -> Option<Known> {
     [plain.as_str(), without_version]
         .into_iter()
         .find_map(|name| {
-            if SHELLS.contains(&name) || PROMPTS.contains(&name) {
+            if SHELLS.contains(&name) {
+                Some(Known::Shell)
+            } else if PROMPTS.contains(&name) {
                 Some(Known::Lines)
             } else if ELSEWHERE.contains(&name) {
                 Some(Known::Elsewhere)
@@ -505,7 +512,7 @@ mod tests {
     #[test]
     fn each_known_name_has_its_kind_by_a_path_too() {
         let all = [
-            (SHELLS, RunsLines),
+            (SHELLS, Shell),
             (PROMPTS, RunsLines),
             (ELSEWHERE, LeadsElsewhere),
         ];
@@ -540,15 +547,15 @@ mod tests {
 
     #[test]
     fn a_shell_is_one_by_its_name_or_its_file() {
-        check("-zsh", "zsh", RunsLines);
-        check("/bin/bash -l", "bash", RunsLines);
-        check("bash-5.2", "bash-5.2", RunsLines);
-        check("ksh93", "ksh93", RunsLines);
-        check("/bin/sh /home/me/claude --resume", "sh", RunsLines);
-        check("bash -c claude", "bash", RunsLines);
-        assert_eq!(called("ash", "/bin/busybox"), ("ash".into(), RunsLines));
-        assert_eq!(called("login", "/bin/zsh"), ("login".into(), RunsLines));
-        assert_eq!(called("", "/bin/zsh"), ("zsh".into(), RunsLines));
+        check("-zsh", "zsh", Shell);
+        check("/bin/bash -l", "bash", Shell);
+        check("bash-5.2", "bash-5.2", Shell);
+        check("ksh93", "ksh93", Shell);
+        check("/bin/sh /home/me/claude --resume", "sh", Shell);
+        check("bash -c claude", "bash", Shell);
+        assert_eq!(called("ash", "/bin/busybox"), ("ash".into(), Shell));
+        assert_eq!(called("login", "/bin/zsh"), ("login".into(), Shell));
+        assert_eq!(called("", "/bin/zsh"), ("zsh".into(), Shell));
     }
 
     #[test]
@@ -688,7 +695,7 @@ mod tests {
             ("python -u /home/me/screen.py", "screen", TakesText),
             ("python script.py", "script", TakesText),
             ("python -m http.server", "http.server", TakesText),
-            ("python3 /usr/bin/xonsh", "xonsh", RunsLines),
+            ("python3 /usr/bin/xonsh", "xonsh", Shell),
             (
                 "python /usr/bin/docker-compose up",
                 "docker-compose",

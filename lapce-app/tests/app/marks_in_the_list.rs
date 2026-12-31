@@ -9,7 +9,7 @@ use std::{
 use floem::accesskit::Live;
 use floem::automation::AutomationHandle;
 use floem::menu::items::MenuItemKind;
-use floem::reactive::{SignalGet, SignalUpdate};
+use floem::reactive::{Effect, SignalGet, SignalUpdate};
 use lapce_app::{
     command::LapceWorkbenchCommand,
     palette::PaletteStatus,
@@ -32,7 +32,7 @@ use crate::{
     review_marks::open,
     review_on::{has_words, send, start},
     review_panel::{open_panel, rows, set_panel_width},
-    tests::{git_in, open_confirmed, pass_time, read_first_tab},
+    tests::{git_in, open_confirmed, pass_time, read_first_tab, with_first_tab},
 };
 
 const A: &str = "a.txt: modified, 2 added, 2 removed";
@@ -154,6 +154,64 @@ pub fn the_first_file_that_is_not_reviewed_is_shown_with_the_keys_on_its_row() {
     crate::review_files::wait_for_kind(&mut lapce, "b.txt", true);
     let list = "ListBox \"Changed files\" focused";
     assert!(has_node(&lapce.snapshot(), list));
+}
+
+/// What a person does goes before it.
+pub fn the_first_file_waits_till_it_is_known_and_for_no_person() {
+    let mut lapce = listed(&["a.txt", "b.txt", "c.txt"]);
+    press(&mut lapce, " ");
+    let of = |open: Option<&str>| {
+        [
+            told(A, open == Some(A), ", reviewed"),
+            told(B, open == Some(B), ""),
+            told(C, open == Some(C), ""),
+        ]
+    };
+    wait_for(&mut lapce, &of(None));
+    with_first_tab(&mut lapce, |tab| {
+        Effect::batch(|| {
+            tab.review.show_first_open();
+            tab.common.focus.set(Focus::Workbench);
+        });
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    lapce.settle();
+    wait_for(&mut lapce, &of(None));
+    let last = path_of(&lapce, "c.txt");
+    with_first_tab(&mut lapce, move |tab| {
+        Effect::batch(|| {
+            tab.review.show_first_open();
+            tab.review.go_to_file(last);
+        });
+    });
+    lapce.settle();
+    wait_for(&mut lapce, &of(Some(C)));
+
+    // One of the two changes is gone while Lapce is not there, so the marks are looked at again.
+    // Of the next file one of two is reviewed.
+    crate::review_on::turn_on(&mut lapce);
+    open(&mut lapce, "b.txt");
+    press(&mut lapce, "r");
+    let in_part = ", reviewed in part";
+    lapce.wait_for("in part", |o| rows(o)[1].ends_with(in_part));
+    crate::review_files::turn_off(&mut lapce);
+    crate::tests::close_focused_editor(&mut lapce);
+    let path = path_of(&lapce, "a.txt");
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("a.txt new 150", "a.txt 150")).unwrap();
+    let mut lapce = Lapce::start(fixture);
+    with_first_tab(&mut lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+        tab.review.show_first_open();
+    });
+    let of = [
+        "a.txt: modified, 1 added, 1 removed, reviewed".to_string(),
+        told(B, true, in_part),
+        told(C, false, ""),
+    ];
+    wait_for(&mut lapce, &of);
 }
 
 /// A file that is open as itself has no row in front. The keys are at the first one.

@@ -798,7 +798,6 @@ impl WindowTabData {
         }
         window_tab_data.review.follow_asked(cx);
         window_tab_data.review.follow_front(cx);
-        window_tab_data.review.follow_brought_back(cx);
         window_tab_data.review.follow_first_open(cx);
 
         {
@@ -2959,7 +2958,7 @@ impl WindowTabData {
                 _ if !keypress.is_in_a_sequence() => told.set(None),
                 _ => {}
             }
-            self.leave_caret_note();
+            self.begin_act();
         }
         let focus = self.common.focus.get_untracked();
         let handle = match focus {
@@ -3509,7 +3508,9 @@ impl WindowTabData {
                 _ => Opened {
                     comment: now.id().to_string(),
                     editor: now.editor,
-                    mode: mode_in(now.editor).map(|(_, mode)| mode),
+                    mode: mode_in(now.editor)
+                        .filter(|_| now.is_on_selection)
+                        .map(|(_, mode)| mode),
                 },
             })
         });
@@ -3568,7 +3569,14 @@ impl WindowTabData {
         });
     }
 
-    /// A key or a press of the pointer takes the note under the caret away, and that in the list.
+    /// Begins with a key or a press of the pointer, which takes a note away, and ends what was still
+    /// to come of the act before.
+    pub fn begin_act(&self) {
+        self.review.begin_act();
+        self.leave_caret_note();
+    }
+
+    /// Takes the note under the caret away, and that in the list.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);

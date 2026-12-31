@@ -190,7 +190,7 @@ fn end_agent(lapce: &mut Lapce, tab: usize, id: TermId) {
     let is_shell = move |lapce: &Lapce| {
         matches!(
             in_front(lapce, tab, id),
-            Some(InFront::Program(of)) if of.kind == ProgramKind::RunsLines
+            Some(InFront::Program(of)) if of.kind == ProgramKind::Shell
         )
     };
     let tell = move |lapce: &Lapce| how_it_stands(lapce, tab, id);
@@ -365,8 +365,7 @@ pub fn comments_go_to_an_agent_and_ctrl_backtick_leads_back() {
 pub fn a_shell_gets_none_of_the_comments() {
     let mut lapce = with_a_comment();
     let id = terminals(&lapce, 0)[0];
-    let not_sent =
-        |name: &str| Some(Why::NotSent(NotSent::RunsLines(name.to_string())));
+    let not_sent = |name: &str| Some(Why::NotSent(NotSent::Shell(name.to_string())));
     let assert_copied = |lapce: &mut Lapce, after: &str| {
         lapce.wait_until_app(after, move |lapce| note(lapce, 0) == not_sent("sh"));
         let copied = clipboard(lapce);
@@ -948,7 +947,7 @@ pub fn a_split_closes_while_it_gets_the_comments() {
     pass_held(&mut lapce, 100);
     held.let_go();
     lapce.wait_until_app("what is left is a shell", |lapce| {
-        note(lapce, 0) == Some(Why::NotSent(NotSent::RunsLines("sh".to_string())))
+        note(lapce, 0) == Some(Why::NotSent(NotSent::Shell("sh".to_string())))
     });
     assert_eq!(terminals(&lapce, 0), [first]);
     assert!(clipboard(&lapce).contains("Why?"));
@@ -1487,7 +1486,7 @@ pub fn what_ends_on_the_clipboard_leaves_the_comments_new() {
         press(lapce, "Escape");
         set_clipboard(lapce, "nothing of it");
     };
-    assert_copied(&mut lapce, NotSent::RunsLines("sh".into()));
+    assert_copied(&mut lapce, NotSent::Shell("sh".into()));
     for (program, out, why) in [
         ("agent", "takes-none", NotSent::NoPastes("agent".into())),
         ("tmux", "inside", NotSent::LeadsElsewhere("tmux".into())),

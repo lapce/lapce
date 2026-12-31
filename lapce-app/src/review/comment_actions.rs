@@ -16,6 +16,7 @@ use lapce_rpc::source_control::ReviewFile;
 
 use super::{
     ReviewData,
+    acts::OneAct,
     copied_text::text_to_copy,
     listed::{ListedComment, ListedComments},
     sent_text::text_to_send,
@@ -95,7 +96,7 @@ impl ReviewData {
     /// while.
     fn once_listed(
         &self,
-        is_known: fn(&ListedComments) -> bool,
+        is_known: impl Fn(&ListedComments) -> bool + 'static,
         then: impl FnOnce(&ListedComments, bool) + 'static,
     ) {
         if let Some(listed) = self.listed.get_untracked()
@@ -148,7 +149,7 @@ impl ReviewData {
         self.once_listed(ListedComments::is_settled, move |listed, is_settled| {
             match review.chosen(listed, is_settled, takes_all, sends) {
                 Ok(chosen) => then(chosen),
-                Err(why) if sends => review.tell_of_sending(why),
+                Err(why) if sends => review.tell_here(why),
                 Err(why) => review.tell(why),
             }
         });
@@ -248,7 +249,7 @@ impl ReviewData {
     }
 
     /// Says it there, or else in the list of comments.
-    pub(super) fn tell_of_sending(&self, why: Why) {
+    pub(super) fn tell_here(&self, why: Why) {
         match self.editor_with_keys() {
             Some(editor) => editor.show_note(why),
             None => self.note_in_list.set(Some(why)),
@@ -349,22 +350,18 @@ impl ReviewData {
         }
     }
 
-    /// Goes to a comment that was brought back, once it is known where it is.
-    pub fn follow_brought_back(&self, cx: Scope) {
+    /// Goes to a comment that `act` brought back, once it is known where it is.
+    pub(super) fn go_to_brought_back(&self, id: String, act: OneAct) {
         let review = self.clone();
-        cx.create_effect(move |_| {
-            let (Some(id), Some(listed)) =
-                (review.brought_back.get(), review.listed())
-            else {
-                return;
-            };
-            if listed.is_placed(&id)
-                && let Some(comment) = listed.one(&id)
-            {
-                review.brought_back.set(None);
-                Effect::untrack(|| review.go_to_comment(&comment));
-            }
-        });
+        let of = id.clone();
+        self.once_listed(
+            move |listed| listed.is_placed(&of),
+            move |listed, _| {
+                if let Some(comment) = listed.one(&id).filter(|_| act.is_last()) {
+                    review.go_to_comment(&comment);
+                }
+            },
+        );
     }
 
     pub(super) fn path_of(&self, file: &str) -> Option<PathBuf> {

@@ -60,6 +60,7 @@ use crate::{
     main_split::{Editors, MainSplitData, UnsavedText, dispose_after_update},
     review::{
         Step,
+        acts::OneAct,
         comment_box::{box_rows, text_rows},
         commented::{CommentsShown, OpenComment, ShownComment},
         diff_marks::{DiffMarks, OfDiff, ShownOf},
@@ -230,8 +231,8 @@ enum ToOpen {
     From((Side, usize)),
     /// And on to another file if it has none.
     GoesOn,
-    /// To the first that has one of these lines.
-    At(Rc<ShownLines>),
+    /// To the first that has one of these lines, if the person has done nothing since.
+    At(Rc<ShownLines>, OneAct),
 }
 
 /// What of a difference is shown.
@@ -882,18 +883,18 @@ impl DiffEditorData {
     }
 
     /// Goes to the first change that has one of `lines`, which can be of texts from before.
-    pub fn start_at_lines(&self, lines: ShownLines) {
-        self.to_open.set(Some(ToOpen::At(Rc::new(lines))));
+    pub fn start_at_lines(&self, lines: ShownLines, by: OneAct) {
+        self.to_open.set(Some(ToOpen::At(Rc::new(lines), by)));
     }
 
     fn light_one_line(&self) {
         for (side, editor) in [(Side::Left, &self.left), (Side::Right, &self.right)]
         {
-            let (front, focus_right) = (self.front, self.focus_right);
-            let is_beside = self.scope.create_memo(move |_| {
-                front.get() == Front::Sides
-                    && focus_right.get() != (side == Side::Right)
-            });
+            // One that is shown alone has the keys by this too.
+            let focus_right = self.focus_right;
+            let is_beside = self
+                .scope
+                .create_memo(move |_| focus_right.get() != (side == Side::Right));
             editor.is_beside_keys.set(Some(is_beside));
         }
     }
@@ -946,7 +947,7 @@ impl DiffEditorData {
                     let commands = diff.right.common.internal_command;
                     commands.send(InternalCommand::LeaveReviewedFile { name });
                 }
-                (_, ToOpen::At(lines)) => {
+                (_, ToOpen::At(lines, act)) if act.is_last() => {
                     let texts = [&diff.left, &diff.right].map(|side| {
                         let doc = side.doc();
                         doc.buffer.with_untracked(|buffer| buffer.text().clone())
@@ -2030,7 +2031,7 @@ impl DiffEditorData {
                             // One without marks has not used its own up.
                             if !matches!(
                                 diff.to_open.get_untracked(),
-                                Some(ToOpen::GoesOn | ToOpen::At(_))
+                                Some(ToOpen::GoesOn | ToOpen::At(..))
                             ) {
                                 let caret = diff.line_of_caret();
                                 let from = start.is_none();
