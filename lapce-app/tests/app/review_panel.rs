@@ -522,12 +522,16 @@ pub fn open_diffs_go_along_when_the_commit_moves() {
     let place = live(&lapce);
     assert!(place.0 > 0 && place.1 > 0.0, "{place:?}");
 
-    // main gets one of the two changes, so that the merge changes no file on disk.
-    git(&lapce, &["checkout", "-q", "main"]);
-    write(&lapce, "a.txt", &long(&[(50, "fifty")]));
-    git(&lapce, &["commit", "-q", "-a", "-m", "main"]);
+    // main gets one of the two changes, so that the merge changes no file on disk. The commit is
+    // made elsewhere: a checkout here writes the file, and Lapce can read it half written.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let from = lapce.fixture.workspace().to_string_lossy().into_owned();
+    let there = |args: &[&str]| git_in(elsewhere.path(), args);
+    there(&["clone", "-q", "-b", "main", &from, "."]);
+    std::fs::write(elsewhere.path().join("a.txt"), long(&[(50, "fifty")])).unwrap();
+    there(&["commit", "-q", "-a", "-m", "main"]);
+    there(&["push", "-q", "origin", "main"]);
     let after = git(&lapce, &["rev-parse", "main"]).trim().to_string();
-    git(&lapce, &["checkout", "-q", "work"]);
     git(&lapce, &["merge", "-q", "main", "-m", "merge"]);
     let moved = [(HEAD.to_string(), ours), (after, long(&[(50, "fifty")]))];
     lapce.wait_until_app("the new commit's text", |lapce| diffs(lapce) == moved);
