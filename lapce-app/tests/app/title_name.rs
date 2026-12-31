@@ -140,6 +140,8 @@ pub fn the_title_has_room_for_the_number_at_each_width() {
 pub fn the_whole_name_is_under_the_pointer() {
     let (fixture, _) = of_each_state();
     let folder = fixture.workspace().to_path_buf();
+    let beside = fixture.profile().join("beside");
+    std::fs::create_dir(&beside).unwrap();
     git_in(&folder, &["checkout", "-q", "review-panel"]);
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
@@ -165,7 +167,7 @@ pub fn the_whole_name_is_under_the_pointer() {
     };
     hover(&mut lapce, &label);
     let other = LapceWorkspace {
-        path: Some(folder.parent().unwrap().to_path_buf()),
+        path: Some(beside),
         ..Default::default()
     };
     crate::tab_names::open(&lapce, other);
