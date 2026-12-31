@@ -42,7 +42,7 @@ pub(super) struct Noted {
     pub(super) is_removed: bool,
     /// Whether what git left out was moved, or some of it.
     pub(super) has_left_out: bool,
-    /// Whether anything of it waited beside its place, as its disk was last there.
+    /// Whether anything of it can wait beside its place, by the last look at its disk.
     pub(super) waits: bool,
     pub(super) tree: Option<Tree>,
 }

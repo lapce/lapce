@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::ErrorKind,
-    path::{Component, Path, PathBuf},
+    path::{Component, MAIN_SEPARATOR, Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -147,17 +147,32 @@ fn link(worktree: &Path, own: &Path) -> Result<()> {
     Ok(())
 }
 
+impl Noted {
+    /// Whether the worktree waits beside its place, and is not what git left of one that it deleted.
+    fn is_aside(&self) -> bool {
+        let tree = self.tree.as_ref();
+        self.piece.left_over.is_none()
+            && tree.is_some_and(|tree| is_there(&tree.aside))
+    }
+}
+
 /// The folder in which the worktree was, or comes back to.
 fn has_folder(tree: &Tree) -> bool {
     tree.place.parent().is_some_and(Path::is_dir)
 }
 
-/// For the person alone.
+/// For the person alone. The one above has to be there: it can be where a disk is mounted.
+#[cfg_attr(not(unix), allow(unused_mut))]
 fn make_private_folder(folder: &Path) -> std::io::Result<()> {
     let mut maker = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
-    maker.recursive(true).create(folder)
+    match maker.create(folder) {
+        Err(err) if err.kind() == ErrorKind::AlreadyExists && folder.is_dir() => {
+            Ok(())
+        }
+        made => made,
+    }
 }
 
 #[cfg(unix)]
@@ -362,21 +377,34 @@ impl<'a> Cleaner<'a> {
         let noted = &mut note.pieces[n];
         noted.step = Step::Ended;
         noted.piece.how = how;
-        // What waits on a disk that is away is still there.
-        if let Some(tree) = noted.tree.clone().filter(|tree| !self.is_away(tree)) {
-            // What is left out of a worktree that is there still is not for the trash.
-            let is_moved = self.is_moved(noted);
-            let has_left_out = has_more(&tree.left_out);
-            noted.waits = has_left_out || is_moved && is_there(&tree.aside);
-            noted.piece.left_out =
-                (!is_moved && has_left_out).then_some(tree.left_out);
-        }
+        self.looks_beside(noted);
         // What is on the disk says as much, to a start that finds the note as it was.
         match self.notes.write(note) {
             Ok(()) => self.tidy(&note.pieces[n], note.is_closed),
             Err(err) => tracing::error!("{err:?}"),
         }
         self.outside.tell(&note.line());
+    }
+
+    /// Writes down what waits beside its place, and gives whether that is another than was known. What
+    /// was known of a disk stays while that is away.
+    fn looks_beside(&self, noted: &mut Noted) -> bool {
+        let Some(tree) = noted.tree.clone().filter(|tree| !self.is_away(tree))
+        else {
+            return false;
+        };
+        let is_aside = noted.is_aside();
+        let has_left_out = has_more(&tree.left_out);
+        // It can have gone away as it was looked at.
+        if self.is_away(&tree) {
+            return false;
+        }
+        // What is left out of a worktree that waits as well is not for the trash.
+        let left_out = (!is_aside && has_left_out).then_some(tree.left_out);
+        let waits = has_left_out || is_aside;
+        let is_other = noted.waits != waits || noted.piece.left_out != left_out;
+        (noted.waits, noted.piece.left_out) = (waits, left_out);
+        is_other
     }
 
     /// Takes away what Lapce has made for it, if nothing is in it and nothing goes by it any more.
@@ -448,6 +476,8 @@ impl<'a> Cleaner<'a> {
                 (read("info/sparse-checkout"), read("config.worktree"));
             tree.mode = mode_of(&tree.place);
             mark(&tree.own, MOVES, tree).map_err(failed)?;
+            // Until a look at its disk says that nothing does.
+            note.pieces[n].waits = true;
         }
         self.step(note, n, Step::Moves).map_err(failed)
     }
@@ -542,6 +572,7 @@ impl<'a> Cleaner<'a> {
         let noted = &note.pieces[n];
         let tree = noted.tree.clone().expect("it has one");
         let beside = tree.beside();
+        self.has_its_folder(&tree).map_err(failed)?;
         // It can be in a repository, which leaves it out by this.
         let made = make_private_folder(beside)
             .and_then(|()| fs::write(beside.join(".gitignore"), "*\n"));
@@ -683,8 +714,7 @@ impl<'a> Cleaner<'a> {
     /// git left of one that it deleted.
     fn is_moved(&self, noted: &Noted) -> bool {
         noted.tree.as_ref().is_some_and(|tree| {
-            let is_aside = is_there(&tree.aside) && noted.piece.left_over.is_none();
-            is_aside
+            noted.is_aside()
                 || self
                     .marked(MOVES, tree)
                     .is_some_and(|known| is_linked(&tree.place, &known.own))
@@ -808,7 +838,13 @@ impl<'a> Cleaner<'a> {
         self.move_back(noted, tree).map_err(|err| {
             let mut words = git_message(&err);
             let mut add = |what: &str, folder: &Path| {
-                words += &format!("\n{what} {}", folder.display());
+                let folder = folder.display().to_string();
+                let inside = format!("{folder}{MAIN_SEPARATOR}");
+                let is_told =
+                    |line: &str| line.ends_with(&folder) || line.contains(&inside);
+                if !words.lines().any(is_told) {
+                    words += &format!("\n{what} {folder}");
+                }
             };
             if is_there(&tree.aside) {
                 add("Its worktree is at", &tree.aside);
@@ -888,11 +924,15 @@ impl<'a> Cleaner<'a> {
         }
         let mut words = format!("{} is there again", tree.place.display());
         let waits = [
-            ("Its worktree waits", &tree.aside),
-            ("What git left out of it is", &tree.left_out),
+            ("Its worktree waits", &tree.aside, is_there(&tree.aside)),
+            (
+                "What git left out of it is",
+                &tree.left_out,
+                has_more(&tree.left_out),
+            ),
         ];
-        for (what, folder) in waits {
-            if is_there(folder) {
+        for (what, folder, does_wait) in waits {
+            if does_wait {
                 words += &format!("\n{what} in {}", folder.display());
             }
         }
@@ -1093,12 +1133,21 @@ impl Cleaner<'_> {
         }
         let mut note = self.note(number)?;
         self.settle(&mut note);
-        let waits = |noted: &&Noted| {
-            let is_away = noted.tree.as_ref().is_some_and(|tree| self.is_away(tree));
-            noted.step != Step::Ended || is_away && noted.waits
-        };
-        if let Some(noted) = note.pieces.iter().find(waits) {
-            bail!(noted.tree.as_ref().map(on_no_disk).unwrap_or_default());
+        self.go_back_at_last(&mut note);
+        for noted in &note.pieces {
+            let Some(tree) = &noted.tree else {
+                continue;
+            };
+            if noted.step != Step::Ended || noted.waits && self.is_away(tree) {
+                bail!(on_no_disk(tree));
+            }
+            if noted.is_aside() {
+                // No line would tell of it any more.
+                match &noted.piece.how {
+                    How::CannotComeBack(words) => bail!("{words}"),
+                    _ => bail!("Its worktree waits in {}", tree.aside.display()),
+                }
+            }
         }
         for noted in &mut note.pieces {
             let Some(tree) = &noted.tree else {
@@ -1110,10 +1159,12 @@ impl Cleaner<'_> {
                         self.outside.trash(left_out)
                     }) {
                         Ok(()) => noted.piece.left_out = None,
+                        Err(_) if self.is_away(tree) => bail!(on_no_disk(tree)),
                         Err(err) => {
                             tracing::error!("{}: {err:?}", left_out.display());
                         }
                     },
+                    false if self.is_away(tree) => bail!(on_no_disk(tree)),
                     false => noted.piece.left_out = None,
                 }
             } else if is_there(&tree.left_out) && !has_more(&tree.left_out) {
@@ -1248,10 +1299,14 @@ impl Cleaner<'_> {
 
     /// Goes by what is there, and not by how far the note says it came.
     fn settle(&self, note: &mut Note) {
+        let mut is_other = false;
         for n in 0..note.pieces.len() {
             let noted = &mut note.pieces[n];
             let how = match noted.step {
-                Step::Ended => continue,
+                Step::Ended => {
+                    is_other |= self.looks_beside(noted);
+                    continue;
+                }
                 Step::Waits => Some(How::Stays(Why::Ended)),
                 Step::Moves | Step::IsRemoved => {
                     noted.piece.how = How::IsGoing;
@@ -1260,6 +1315,12 @@ impl Cleaner<'_> {
             };
             if let Some(how) = how {
                 self.has_ended(note, n, how);
+            }
+        }
+        if is_other {
+            note.changes += 1;
+            if let Err(err) = self.notes.write(note) {
+                tracing::error!("{err:?}");
             }
         }
     }
@@ -1459,7 +1520,7 @@ fn put_all_back(noted: &Noted, tree: &Tree) -> Result<()> {
             tree.left_out.display()
         );
     }
-    let to = match is_there(&tree.aside) && noted.piece.left_over.is_none() {
+    let to = match noted.is_aside() {
         true => &tree.aside,
         false => &tree.place,
     };
@@ -1843,6 +1904,22 @@ mod tests {
                     (name.to_path_buf(), text)
                 })
                 .collect()
+        }
+
+        /// Only a line that is open can tell of what is in a folder of Lapce.
+        #[track_caller]
+        fn nothing_waits_untold(&self, about: &str) {
+            let open = self.start();
+            let is_of_lapce = |name: &PathBuf| {
+                let names = name.iter().map(|of| of.to_string_lossy());
+                names.into_iter().any(|of| of.starts_with(".lapce-"))
+            };
+            let files = self.files().into_keys();
+            let waits: Vec<_> = files
+                .filter(is_of_lapce)
+                .filter(|name| !name.ends_with(".gitignore"))
+                .collect();
+            assert!(waits.is_empty() || !open.is_empty(), "{about}: {waits:?}");
         }
 
         fn all_refs(&mut self) -> String {
@@ -3321,6 +3398,97 @@ mod tests {
         }
     }
 
+    /// While Lapce goes on. Nothing of a person is in a folder of Lapce once no line tells of it.
+    #[test]
+    fn a_disk_that_goes_away_meanwhile_keeps_its_line() {
+        for step in &EACH[2..OF_UNDO] {
+            for is_emptied in [false, true] {
+                for is_undone in [false, true] {
+                    a_line_waits_for_its_disk(*step, is_emptied, is_undone);
+                }
+            }
+        }
+    }
+
+    fn a_line_waits_for_its_disk(step: At, is_emptied: bool, is_undone: bool) {
+        let about = format!("{step:?} {is_emptied} {is_undone}");
+        let mut test = two();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        fs::create_dir(&disk).unwrap();
+        test.git("worktree move ../in ../disk/in");
+        test.rig.disk = Some(real(&disk));
+        let (mut files, refs) = (test.files(), test.refs());
+        files.retain(|name, _| !name.starts_with("disk/in/target"));
+        let shown = test.shown(&["in"]);
+        test.rig.at(step, move |rig| {
+            fs::rename(rig.beside("disk"), rig.beside("away")).unwrap();
+            if is_emptied {
+                fs::create_dir(rig.beside("disk")).unwrap();
+                rig.is_off.set(true);
+            }
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert!(test.cleaner().close(line.number).is_err(), "{about}");
+        *test.rig.now.borrow_mut() += DAY * 31;
+        assert_eq!(test.start().len(), 1, "{about}");
+        if is_emptied {
+            assert_eq!(fs::read_dir(&disk).unwrap().count(), 0, "{about}");
+            fs::remove_dir(&disk).unwrap();
+        }
+        assert!(!disk.exists(), "{about}");
+        fs::rename(&away, &disk).unwrap();
+        test.rig.is_off.set(false);
+        if is_undone {
+            let undone = test.undo(&line);
+            assert!(
+                matches!(hows(&undone)[..], [How::CameBack | How::Stays(_)]),
+                "{about}: {undone:?}"
+            );
+            assert_eq!((test.files(), test.refs()), (files, refs), "{about}");
+        } else if test.cleaner().close(line.number).is_ok() {
+            let env = ["disk/in", "trash/1-in"].map(|of| test.setup.beside(of));
+            assert!(env.iter().any(|of| of.join(".env").exists()), "{about}");
+        } else {
+            assert_eq!(test.start().len(), 1, "{about}");
+        }
+        test.nothing_waits_untold(&about);
+    }
+
+    /// The line says where the worktree waits, and once it is closed nothing says so.
+    #[test]
+    fn a_worktree_that_waits_is_told_once_and_keeps_its_line() {
+        let mut test = two();
+        let files = test.files();
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::TookOut, |rig| {
+            fs::create_dir(rig.beside("in")).unwrap();
+            fs::write(rig.moved().unwrap().join("1/new.txt"), "new\n").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        let aside = test.rig.moved().unwrap().join("1");
+        let place = test.setup.beside("in");
+        let said = |line: &CleanedUp| {
+            let words = cannot_come_back(line, 0).to_string();
+            let (first, second) = words.split_once('\n').unwrap();
+            let at = first.strip_suffix(" is there again").unwrap();
+            assert_eq!(real(Path::new(at)), real(&place), "{words}");
+            let at = second.strip_prefix("Its worktree waits in ").unwrap();
+            assert_eq!(real(Path::new(at)), real(&aside), "{words}");
+        };
+        said(&line);
+        said(&test.undo(&line));
+        let closed = test.cleaner().close(line.number);
+        let words = closed.unwrap_err().to_string();
+        assert!(words.contains("Its worktree waits in "), "{words}");
+        said(&test.start()[0]);
+        fs::remove_dir(&place).unwrap();
+        let closed = test.cleaner().close(line.number).unwrap();
+        assert_eq!(hows(&closed), [&How::Stays(Why::Ended)]);
+        test.nothing_waits_untold("");
+        fs::remove_file(place.join("new.txt")).unwrap();
+        assert_eq!(test.files(), files);
+    }
+
     #[test]
     fn a_folder_that_was_deleted_with_all_in_it_ends_the_line() {
         for is_undone in [false, true] {
@@ -3412,7 +3580,9 @@ mod tests {
     #[test]
     fn a_file_written_anew_keeps_only_the_old_one_beside() {
         for step in [At::TookOut, At::Removes] {
-            for is_killed in [false, true] {
+            for (is_killed, is_closed) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let mut test = two();
                 let shown = test.shown(&["in"]);
                 test.rig.at(step, move |rig| {
@@ -3440,6 +3610,14 @@ mod tests {
                 assert!(folder.join("target/debug/x").exists(), "{about}");
                 let status = test.setup.repo.git_in(&folder, "status --porcelain");
                 assert_eq!(status, "", "{about}");
+                if is_closed {
+                    test.cleaner().close(line.number).unwrap();
+                    let trash = test.setup.beside("trash/1-in/.env");
+                    assert_eq!(read(&trash), "KEY=1\n", "{about}");
+                    assert_eq!(read(&folder.join(".env")), "KEY=2\n", "{about}");
+                    test.nothing_waits_untold(&about);
+                    continue;
+                }
                 fs::remove_file(folder.join(".env")).unwrap();
                 assert_eq!(hows(&test.undo(&line)), [&How::CameBack], "{about}");
                 assert_eq!(read(&folder.join(".env")), "KEY=1\n", "{about}");
@@ -4057,12 +4235,14 @@ mod tests {
         assert!(test.delete(&["bare"]).number > line.number);
     }
 
-    /// Of branches made by chance, all go that can, and Lapce is killed at some step or not. What a
-    /// name or a log led to has a name that leads to it, and each file is there or in a commit.
+    /// Of branches made by chance, all go that can, and Lapce is killed at some step or not, or their
+    /// disk goes away. What a name or a log led to has a name that leads to it, each file is there or
+    /// in a commit, and none is in a folder of Lapce once the line is gone.
     #[test]
     fn nothing_is_lost_of_any_repository() {
-        let (mut gone, mut stay) = (0, 0);
-        for seed in 1..=12_u64 {
+        let (mut gone, mut stay, mut closes) = (0, 0, 0);
+        for seed in 1..=20_u64 {
+            let has_disk = seed > 12;
             let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut below = move |n: u64| {
                 random ^= random << 13;
@@ -4142,9 +4322,19 @@ mod tests {
                 }
             }
             let mut test = Test::of(setup);
+            let names: Vec<_> = (0..6).map(|n| format!("b{n}")).collect();
+            let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+            if has_disk {
+                fs::create_dir(&disk).unwrap();
+                test.rig.disk = Some(real(&disk));
+                for name in &names {
+                    if test.setup.beside(name).exists() {
+                        test.git(&format!("worktree move ../{name} ../disk/{name}"));
+                    }
+                }
+            }
             let commits = test.commits("--all --reflog");
             let files = test.files();
-            let names: Vec<_> = (0..6).map(|n| format!("b{n}")).collect();
             let work = names.iter().map(|name| DoneWork {
                 id: id(name),
                 pull_request: None,
@@ -4164,17 +4354,41 @@ mod tests {
             let shown: Vec<_> = shown.collect();
             let steps = &EACH[..OF_UNDO + 2];
             let step = steps.get(below(steps.len() as u64 * 2) as usize);
+            // As it goes for one, and then for all that come after that.
+            let at_disk = &EACH[2..OF_UNDO];
+            let at_disk = at_disk[below(at_disk.len() as u64) as usize];
+            let step = step.filter(|_| !has_disk);
             if let Some(step) = step {
                 test.rig.kill_at(*step);
+            } else if has_disk {
+                test.rig.at(at_disk, |rig| {
+                    fs::rename(rig.beside("disk"), rig.beside("away")).unwrap();
+                });
             }
-            let about = format!("{seed}, {step:?}: {done:#?}");
-            test.delete_shown(&shown);
+            let about = format!("{seed}, {step:?} {at_disk:?}: {done:#?}");
+            let line = test.delete_shown(&shown);
             *test.rig.does.borrow_mut() = None;
+            if away.exists() {
+                let line = line.unwrap();
+                let is_closed = test.cleaner().close(line.number).is_ok();
+                if !is_closed {
+                    *test.rig.now.borrow_mut() += DAY * 31;
+                    assert_eq!(test.start().len(), 1, "{about}");
+                    *test.rig.now.borrow_mut() -= DAY * 31;
+                }
+                fs::rename(&away, &disk).unwrap();
+                // Nothing of those that had ended waited there.
+                if is_closed {
+                    test.nothing_waits_untold(&about);
+                    continue;
+                }
+            }
             let line = test.start().pop().unwrap();
             for how in hows(&line) {
                 match how {
                     How::Gone => gone += 1,
                     How::Stays(Why::Ended) => stay += 1,
+                    How::Stays(_) | How::CannotComeBack(_) if has_disk => {}
                     _ => panic!("{how:?} in {about}"),
                 }
             }
@@ -4196,6 +4410,18 @@ mod tests {
                 }
             };
             check(&mut test);
+            if has_disk {
+                let is_undone = below(3) == 0;
+                if is_undone {
+                    let _ = test.cleaner().undo(line.number);
+                    assert_eq!(test.files(), files, "{about}");
+                }
+                let closed = test.cleaner().close(line.number);
+                closes += usize::from(!is_undone && closed.is_ok());
+                test.nothing_waits_untold(&about);
+                check(&mut test);
+                continue;
+            }
             let of_undo = &EACH[OF_UNDO..];
             if let Some(step) = of_undo.get(below(10) as usize) {
                 test.rig.kill_at(*step);
@@ -4232,7 +4458,10 @@ mod tests {
                 check(&mut test);
                 assert_eq!(test.files(), files, "{about}");
             }
+            let _ = test.cleaner().close(line.number);
+            test.nothing_waits_untold(&about);
         }
-        assert!(gone > 8 && stay > 1, "{gone} {stay}");
+        let about = format!("{gone} {stay} {closes}");
+        assert!(gone > 8 && stay > 1 && closes > 1, "{about}");
     }
 }
