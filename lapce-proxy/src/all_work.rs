@@ -3169,6 +3169,7 @@ mod tests {
     #[test]
     fn a_link_to_a_worktree_is_told_once_git_has_it() {
         let mut repo = Repo::new();
+        repo.add("old", 1);
         repo.git("checkout -q -b work");
         repo.write("new", "new\n");
         repo.git("add new");
@@ -3187,6 +3188,24 @@ mod tests {
         repo.git("reset -q --hard");
         repo.git("checkout -q main");
         assert_eq!(content_of(&repo, "work").lines, staged.lines);
+
+        // The base has it, and it was taken out of the index alone.
+        repo.git("merge -q --ff-only work");
+        repo.git("checkout -q work");
+        repo.add("newer", 1);
+        let before = content_of(&repo, "work");
+        repo.git("rm -q --cached tree");
+        let taken_out = content_of(&repo, "work");
+        assert_eq!(taken_out.state, before.state, "it is there");
+        let tree = repo.root.join("tree");
+        repo.git_in(&tree, "commit -q --allow-empty -m other");
+        let moved = content_of(&repo, "work");
+        assert_ne!(moved.lines, taken_out.lines);
+        assert_ne!(moved.state, taken_out.state);
+        repo.git_in(&tree, "commit -q --allow-empty -m another");
+        let again = content_of(&repo, "work");
+        assert_ne!(again.lines, moved.lines);
+        assert_ne!(again.state, moved.state);
     }
 
     #[test]
