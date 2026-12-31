@@ -118,8 +118,7 @@ pub(super) fn id_from_patch(patch: &Patch) -> Result<Oid, git2::Error> {
     for hunk in 0..patch.num_hunks() {
         for n in 0..patch.num_lines_in_hunk(hunk)? {
             let line = patch.line_in_hunk(hunk, n)?;
-            // '<' and '>' say that the last line has no end.
-            if ['+', '-', '<', '>'].contains(&line.origin()) {
+            if ['+', '-'].contains(&line.origin()) {
                 lines.push(line.origin() as u8);
                 lines.extend(line.content());
             }

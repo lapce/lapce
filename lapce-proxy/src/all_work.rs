@@ -4281,6 +4281,30 @@ mod tests {
     }
 
     #[test]
+    fn all_is_looked_at_anew_in_a_repository_that_comes_back() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let is_all = |heard: &CoreNotification| {
+            matches!(heard, CoreNotification::WorkChanged { is_all: true, .. })
+        };
+        wait_for(&core_rpc, "that it is all", is_all);
+        let [git, away] = [".git", "away"].map(|name| repo.root.join(name));
+        move_folder(&git, &away);
+        wait_for(&core_rpc, "that it is gone", |heard| {
+            matches!(heard, CoreNotification::AllWork { all: Err(_), .. })
+        });
+        move_folder(&away, &git);
+        wait_for(&core_rpc, "that it is back", |heard| {
+            matches!(heard, CoreNotification::AllWork { all: Ok(all), .. }
+                if !all.is_all)
+        });
+        wait_for(&core_rpc, "that it is all again", is_all);
+    }
+
+    #[test]
     fn that_all_was_looked_at_is_told_without_a_change() {
         let repo = Repo::new();
         let core_rpc = CoreRpcHandler::new();

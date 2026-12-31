@@ -180,7 +180,7 @@ pub struct WorkContent {
     /// whatever else the base has.
     pub lines: String,
     /// Of its last commit and what is not committed. Lines that are others while this is the same are
-    /// so by another base.
+    /// so by another base, or by a file of a filter that was staged.
     pub state: String,
 }
 

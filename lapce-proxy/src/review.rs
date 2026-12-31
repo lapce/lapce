@@ -1006,10 +1006,8 @@ fn compare(
         .collect();
     // The id that git has for the text of a file that was not written since it was staged.
     let staged_id = |path: &Path| {
-        let entry = index
-            .get_path(path, 0)
-            .filter(|_| !written.contains(path))?;
-        (entry.mode != u32::from(FileMode::Commit)).then_some(entry.id)
+        let entry = index.get_path(path, 0)?;
+        (!written.contains(path)).then_some(entry.id)
     };
 
     let counts = std::mem::take(&mut seen.counts);
@@ -1125,7 +1123,7 @@ fn compare(
                         is_counted,
                         lines: None,
                         is_same_text: matches!(change.at, Some(Place::SameText))
-                            || is_same_file(files, change),
+                            || is_on_disk(files, change),
                     }),
                     Some(Place::Diff(at)) => {
                         let diff = diff.as_ref().expect("it was found in it");
@@ -1427,7 +1425,7 @@ fn count_lines(
             id_of_lines: None,
             is_counted: true,
             lines: None,
-            is_same_text: is_same_file(files, change),
+            is_same_text: is_on_disk(files, change),
         });
     };
     // A repository in this one is a folder.
@@ -1671,13 +1669,8 @@ fn count_texts(files: &WorkspaceRepository, change: &Change) -> Result<Count> {
     })
 }
 
-/// Whether the new file has the bytes that the old one had.
-fn is_same_file(files: &WorkspaceRepository, change: &Change) -> bool {
-    if let (Some((_, old)), Some(new), None) =
-        (&change.old, change.staged, change.kept)
-    {
-        return *old == new;
-    }
+/// Whether the file on disk has the bytes that the old one had.
+fn is_on_disk(files: &WorkspaceRepository, change: &Change) -> bool {
     let (Some((_, id)), Some(path), None) = (&change.old, &change.new, change.kept)
     else {
         return false;
@@ -3274,6 +3267,8 @@ mod tests {
         let lines = LARGEST_COUNTED as usize / line.len();
         assert_eq!(told["less.txt"], ('A', None, Some((lines, 0))));
         repo.commit("they are git's now");
+        let review = repo.against("HEAD~1");
+        assert_eq!(repo.told(&review)["large.txt"], ('A', None, None));
         repo.write("large.txt", large.replacen("many", "some", 1));
         let review = repo.against("HEAD");
         assert_eq!(repo.told(&review)["large.txt"], ('M', None, None));
@@ -3313,6 +3308,10 @@ mod tests {
         let seen = &mut Seen::default();
         let all = changed_work(&files, head, Now::Disk, seen, None).unwrap();
         assert_eq!(all.content, None);
+        let commit = Oid::from_str(&repo.second_opinion("HEAD").1).unwrap();
+        let of = Now::Commit(commit);
+        let all = changed_work(&files, head, of, &mut Seen::default(), None);
+        assert_eq!(all.unwrap().content, None);
         for n in 0..3 {
             repo.remove(&format!("many/{n}"));
         }
@@ -4186,6 +4185,12 @@ mod tests {
         }
         assert!(known[0] != known[1] && known[2] != known[3]);
         assert!(known[0] == known[2] && known[2] == known[4]);
+
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let before = repo.content(&first, &head)[0].state.clone();
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(repo.folder.path().join("b.txt"), mode).unwrap();
+        assert_ne!(repo.content(&first, &head)[0].state, before);
     }
 
     /// As that of Git LFS, whose content is not what a commit has: this one keeps an id alone.
@@ -4217,6 +4222,14 @@ mod tests {
         repo.write("a.txt", "one\r\nthree\r\n");
         repo.write("new.txt", "new\r\n");
         repo.write("new.bin", "\0one\r\n");
+        let state = |repo: &mut Repo| {
+            let (_, all) = repo.second_opinion(&first);
+            repo.content(&first, &all)[0].state.clone()
+        };
+        let with = state(&mut repo);
+        repo.write("a.txt", "one\nthree\n");
+        assert_eq!(state(&mut repo), with);
+        repo.write("a.txt", "one\r\nthree\r\n");
         let known = repo.known_by(&first, "with \\r");
         repo.write("a.txt", "one\nthree\n");
         repo.write("new.txt", "new\n");
@@ -4283,6 +4296,17 @@ mod tests {
         assert!(
             then[0].lines != before[0].lines && then[0].state != before[0].state
         );
+
+        repo.write("b.txt", lines("b.txt"));
+        let there = repo.content(&first, &head)[0].state.clone();
+        assert_ne!(there, then[0].state, "it was not on disk");
+
+        // Staged, and then not there as in a sparse checkout.
+        repo.git(&["add", "-A"]);
+        let staged = repo.content(&first, &head)[0].clone();
+        repo.git(&["update-index", "--skip-worktree", "a.txt"]);
+        repo.remove("a.txt");
+        assert_eq!(repo.content(&first, &head)[0], staged);
     }
 
     /// The parting commit is worked out again only when one of the two is another.
