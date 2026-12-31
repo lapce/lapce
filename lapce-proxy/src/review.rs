@@ -1462,7 +1462,7 @@ fn count_lines(
         && change.kept.is_none()
         && files.path_of(change.path()).symlink_metadata()?.is_dir();
     Ok(Count {
-        id_of_lines: id_of_lines.filter(|_| !is_folder),
+        id_of_lines,
         is_counted: true,
         lines: (!is_folder).then_some(ChangedLines { added, removed }),
         is_same_text: added + removed == 0,
@@ -2666,6 +2666,43 @@ mod tests {
         });
     }
 
+    /// Nothing that is asked of the disk or the index can be the same in both folders.
+    #[test]
+    fn a_commit_is_told_of_the_same_whatever_the_folder_has() {
+        for seed in 1..5 {
+            let mut random = Random(seed);
+            let repo = Repo::with(&["0.txt", "1.txt", "sub/2.txt", "3.log"]);
+            let first = repo.git(&["rev-parse", "HEAD"]);
+            repo.git(&["checkout", "-q", "-b", "work"]);
+            let beside = tempfile::tempdir().unwrap();
+            let empty = beside.path().join("empty");
+            let add = ["worktree", "add", "-q", "--no-checkout", "--detach"];
+            repo.git(&[&add[..], &[empty.to_str().unwrap()]].concat());
+            let (mut done, mut commits) = (Vec::new(), Vec::new());
+            for n in 0..25 {
+                done.push(step(&repo, &mut random, n));
+                commits.push(repo.second_opinion(&first).1);
+                let commit = random.of(&commits).unwrap();
+                let [base, head] =
+                    [&first, &commit].map(|id| Oid::from_str(id).unwrap());
+                let told = [repo.folder.path(), &empty].map(|folder| {
+                    let files = WorkspaceRepository::of(folder).unwrap();
+                    let now = Now::Commit(head);
+                    let told =
+                        super::work_files(&files, Some(base), Some(head), now);
+                    let told = told.unwrap().unwrap();
+                    let files = told.files.into_iter().map(|file| {
+                        let path = file.diff.path().strip_prefix(&told.root);
+                        let path = path.unwrap().to_path_buf();
+                        (path, file.diff.kind(), file.texts, file.not_committed)
+                    });
+                    (files.collect::<Vec<_>>(), told.content)
+                });
+                assert_eq!(told[0], told[1], "seed {seed}: {done:#?}");
+            }
+        }
+    }
+
     /// A file that was taken out of git and one that is ignored too, a mode, a link, a conflict.
     #[test]
     fn each_path_has_one_entry_whatever_became_of_it() {
@@ -3348,6 +3385,21 @@ mod tests {
         repo.against("HEAD");
         let review = repo.assert_is_gits("HEAD", "within the bound now");
         assert_eq!(review.files.len(), COUNTED_AT_MOST - 1);
+
+        // Few are others than in the base, and many than in the last commit.
+        let base = files.repo.head().unwrap().target();
+        repo.write("many/more", "more\n");
+        repo.write("many/most", "most\n");
+        repo.write("many/last", "last\n");
+        repo.commit("many");
+        let of = |now| {
+            let seen = &mut Seen::default();
+            changed_work(&files, base, now, seen, None).unwrap()
+        };
+        fs::remove_dir_all(repo.folder.path().join("many")).unwrap();
+        let all = of(Now::Disk);
+        assert!(all.files.len() < 5, "{}", all.files.len());
+        assert_eq!(all.content, None);
     }
 
     #[test]

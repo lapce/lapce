@@ -4394,7 +4394,8 @@ mod tests {
     fn a_file_that_is_staged_and_edited_again_is_listed_once() {
         let (folder, repo) = repository(&["a", "b"]);
         let root = folder.path();
-        for text in ["staged", "edited"] {
+        // Of another length, as git goes by that and the time.
+        for text in ["staged", "edited again"] {
             write(root, "a", text);
             write(root, "new", text);
             if text == "staged" {
@@ -5510,6 +5511,42 @@ mod tests {
             .unwrap();
         fs::write(&file, "first\nsecond\nthird\n").unwrap();
         wait_until("and again", &|rpc| has(rpc, "work", 2));
+    }
+
+    #[test]
+    fn a_review_is_told_as_github_says_another_base() {
+        let repo = crate::piece_of_work::tests::Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let dispatcher = Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        let base = lapce_rpc::source_control::ReviewBase::Automatic;
+        dispatcher.reviews.want(Some(base));
+        let wait_until = |is_known: bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match core_rpc.rx().recv_deadline(end) {
+                    Ok(CoreRpc::Notification(rpc)) => match *rpc {
+                        CoreNotification::Review {
+                            review: Ok(review), ..
+                        } if review.content.is_some() == is_known => return,
+                        _ => {}
+                    },
+                    Ok(_) => {}
+                    Err(_) => panic!("it is not told: {is_known}"),
+                }
+            }
+        };
+        dispatcher.reviews.look(&repo.root, &core_rpc);
+        wait_until(true);
+        let on_bases = dispatcher.tells_of_bases(&repo.root);
+        let low = crate::github::Base {
+            name: "low".to_string(),
+            remotes: vec!["origin".to_string()],
+            commit: String::new(),
+        };
+        let bases = [("refs/heads/high".to_string(), low)].into();
+        dispatcher.github.bases().put(Arc::new(bases));
+        on_bases();
+        wait_until(false);
     }
 
     #[test]

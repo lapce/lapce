@@ -1231,7 +1231,9 @@ mod tests {
         source_control::WorkId,
     };
 
-    use super::{Group, Head, Told, told_of, words_that_fit};
+    use floem::reactive::{RwSignal, SignalGet};
+
+    use super::{Group, Head, Hold, Told, told_of, words_that_fit};
     use crate::{
         clean_up::{Asked, GoRow, Line as CleanUpLine, LineId, Sum},
         panel::review_view::{Kind, Said, Text},
@@ -1260,6 +1262,35 @@ mod tests {
         assert!(!fits(&odd, 99).contains(['\u{202e}', '\n']));
     }
 
+    #[test]
+    fn a_button_is_held_till_neither_the_keys_nor_the_pointer_are_on_it() {
+        let is_held = RwSignal::new(false);
+        let hold = Hold::of(is_held);
+        let mut steps = 0;
+        let mut then = |is: bool, step: &dyn Fn()| {
+            step();
+            steps += 1;
+            assert_eq!(is_held.get_untracked(), is, "step {steps}");
+        };
+        let goes_off = || hold.is_off.set(true);
+        then(true, &|| hold.has_keys(true));
+        then(true, &|| hold.has_pointer(true));
+        then(true, &|| hold.has_keys(false));
+        then(true, &|| hold.has_keys(true));
+        then(true, &|| hold.has_pointer(false));
+        then(false, &|| hold.has_keys(false));
+        // The layout can have the button go from under a pointer that rests.
+        then(true, &|| hold.has_pointer(true));
+        then(true, &|| hold.pointer_moves());
+        then(true, &goes_off);
+        then(false, &|| hold.pointer_moves());
+        then(true, &|| hold.has_pointer(true));
+        then(true, &|| hold.has_keys(true));
+        then(true, &goes_off);
+        then(true, &|| hold.pointer_moves());
+        then(false, &|| hold.has_keys(false));
+    }
+
     fn branch(name: &str) -> WorkId {
         WorkId::Branch(format!("refs/heads/{name}"))
     }
@@ -1283,7 +1314,11 @@ mod tests {
                 row
             };
         let env = Reason::LeftOut(vec![".env".to_string()]);
+        // Its worktree has another place now, and nobody has walked through it there.
+        let mut moved = row("d", Some(3_000_000_000), vec![], true);
+        moved.walked = None;
         let head = Head::of(&[
+            moved,
             row("a", Some(2_000_000_000), vec![env], true),
             row("b", None, vec![], true),
             row("c", Some(5_000_000_000), vec![], false),
