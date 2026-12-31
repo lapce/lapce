@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use git2::{Diff, FileMode, Index, ObjectType, Oid, Patch, Repository};
-use lapce_rpc::source_control::{WorkContent, text_id};
+use lapce_rpc::source_control::WorkContent;
+use sha2::{Digest, Sha256};
 
 use super::{
     COUNTED_AT_MOST, Change, Count, Kind, Stamp, commit_of, is_binary, is_converted,
@@ -70,6 +71,11 @@ impl OnDisk {
 fn put(hashed: &mut Vec<u8>, part: &[u8]) {
     hashed.extend((part.len() as u64).to_le_bytes());
     hashed.extend(part);
+}
+
+/// The whole of it: of a part, somebody could make two pieces of work that have the same.
+fn hash_from(hashed: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(hashed))
 }
 
 fn id_from_size(size: u64) -> Result<Oid> {
@@ -163,9 +169,19 @@ impl<'a> Content<'a> {
         }
     }
 
-    pub(super) fn add(&mut self, change: &Change, count: &Count) -> Result<()> {
+    /// `is_in_git` says whether the index, or the commit that is looked at, has a file at its path.
+    pub(super) fn add(
+        &mut self,
+        change: &Change,
+        count: &Count,
+        is_in_git: bool,
+    ) -> Result<()> {
         let path = change.path();
-        if change.is_repository && is_worktree_of_it(self.files, path) {
+        if change.is_repository
+            && change.old.is_none()
+            && !is_in_git
+            && is_worktree_of_it(self.files, path)
+        {
             return Ok(());
         }
         let kind = match change.kind {
@@ -221,7 +237,7 @@ impl<'a> Content<'a> {
     pub(super) fn done(self, state: String) -> WorkContent {
         self.on_disk.keep(&self.paths);
         WorkContent {
-            lines: format!("{VERSION}-{}", text_id(&self.lines)),
+            lines: format!("{VERSION}-{}", hash_from(&self.lines)),
             state,
         }
     }
@@ -257,14 +273,14 @@ impl<'a> Content<'a> {
             for path in paths {
                 let was = tree.as_ref().and_then(|tree| tree.get_path(&path).ok());
                 let was = was.map(|was| (was.filemode() as u32, was.id()));
-                let now = self.now(index, &path, runs)?;
+                let now = self.now(index, &path, was.is_some(), runs)?;
                 if was != now {
                     put(&mut all, format!("{now:?}").as_bytes());
                     put(&mut all, &name_in_git(&path));
                 }
             }
         }
-        Ok(Some(text_id(&all)))
+        Ok(Some(hash_from(&all)))
     }
 
     /// The mode and the id that `git add` would give the file at `path`.
@@ -272,6 +288,7 @@ impl<'a> Content<'a> {
         &mut self,
         index: &Index,
         path: &Path,
+        is_in_head: bool,
         has_modes: bool,
     ) -> Result<Option<(u32, Oid)>> {
         let staged = index.get_path(path, 0);
@@ -283,9 +300,11 @@ impl<'a> Content<'a> {
         };
         if stamp.kind.is_dir() {
             let on_disk = self.files.path_of(path);
-            let is_other = Repository::open(&on_disk).is_ok()
-                && !is_worktree_of_it(self.files, path);
-            let commit = is_other.then(|| commit_of(&on_disk));
+            let is_part = Repository::open(&on_disk).is_ok()
+                && (is_in_head
+                    || staged.is_some()
+                    || !is_worktree_of_it(self.files, path));
+            let commit = is_part.then(|| commit_of(&on_disk));
             return Ok(commit.map(|of| (REPOSITORY, of.unwrap_or(Oid::ZERO_SHA1))));
         }
         self.paths.insert(path.to_path_buf());

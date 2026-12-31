@@ -3137,6 +3137,59 @@ mod tests {
     }
 
     #[test]
+    fn small_texts_have_one_value_where_git_has_one_difference() {
+        let mut texts = vec![String::new()];
+        for n in 0..40 {
+            for letter in ["x", "\n", "+"] {
+                texts.push(format!("{}{letter}", texts[n]));
+            }
+        }
+        let mut values = BTreeMap::new();
+        for base in ["x\n", "x+\nx"] {
+            let mut repo = Repo::new();
+            repo.write("a", base);
+            repo.git("add a");
+            repo.git("commit -q -m a");
+            repo.git("checkout -q -b work");
+            for text in texts.iter().filter(|text| *text != base) {
+                fs::write(repo.root.join("a"), text).unwrap();
+                let value = content_of(&repo, "work").lines;
+                let of_git = repo.git("diff -U0 --no-color HEAD -- a");
+                let lines =
+                    of_git.lines().skip_while(|line| !line.starts_with("@@"));
+                let lines = lines.filter(|line| !line.starts_with("@@"));
+                let lines: Vec<_> = lines.map(str::to_string).collect();
+                let known = values.entry(value).or_insert_with(|| lines.clone());
+                assert_eq!(*known, lines, "{base:?} to {text:?}");
+            }
+        }
+    }
+
+    /// A link to it is no part of the work before somebody gives it to git.
+    #[test]
+    fn a_link_to_a_worktree_is_told_once_git_has_it() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        repo.write("new", "new\n");
+        repo.git("add new");
+        repo.git("commit -q -m new");
+        let first = content_of(&repo, "work");
+        repo.git("worktree add -q tree -b other main");
+        assert_eq!(content_of(&repo, "work"), first);
+        repo.git("-c advice.addEmbeddedRepo=false add tree");
+        let staged = content_of(&repo, "work");
+        assert_ne!(staged.lines, first.lines);
+        assert_ne!(staged.state, first.state);
+        repo.git("commit -q -m tree");
+        assert_eq!(content_of(&repo, "work").lines, staged.lines);
+        repo.git("rm -q --cached tree");
+        assert_eq!(content_of(&repo, "work").lines, first.lines, "taken out");
+        repo.git("reset -q --hard");
+        repo.git("checkout -q main");
+        assert_eq!(content_of(&repo, "work").lines, staged.lines);
+    }
+
+    #[test]
     fn a_name_is_not_taken_for_the_end_of_the_one_before() {
         let mut repo = Repo::new();
         for name in ["a", "ab"] {

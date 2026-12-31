@@ -1153,8 +1153,10 @@ fn compare(
                 .insert(change.path().to_path_buf(), (sides, count));
         }
         if let Some(diff) = change.file_diff(files, count) {
+            let is_in_git =
+                to.is_some() || index.get_path(change.path(), 0).is_some();
             if let Some(of) = &mut content
-                && let Err(err) = of.add(change, &count)
+                && let Err(err) = of.add(change, &count, is_in_git)
             {
                 tracing::debug!("{}: {err}", change.path().display());
                 content = None;
