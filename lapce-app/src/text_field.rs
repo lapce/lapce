@@ -7,7 +7,7 @@ use floem::{
         EventCallbackConfig, EventPropagation, ImeEvent, KeyEvent, Phases, listener,
     },
     menu::Menu,
-    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{Effect, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
     style::{CursorColor, CursorStyle, SelectionColor},
     ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, TextArea, TextFieldHandle, TextInput},
@@ -26,12 +26,14 @@ pub struct TextField {
     text: Box<dyn Fn() -> String>,
     on_change: Box<dyn Fn(String)>,
     name: &'static str,
+    placeholder: Option<&'static str>,
     target: FocusTarget,
     common: Rc<CommonData>,
     is_multiline: bool,
     begins_at_end: bool,
     composed: Option<Composed>,
     selection: Option<LastSelection>,
+    selects: Option<RwSignal<usize>>,
 }
 
 /// What an input method composes in a field, which has it in no text yet. A field that is taken away
@@ -159,13 +161,21 @@ impl TextField {
             text: Box::new(text),
             on_change: Box::new(on_change),
             name,
+            placeholder: None,
             target,
             common,
             is_multiline: false,
             begins_at_end: false,
             composed: None,
             selection: None,
+            selects: None,
         }
+    }
+
+    /// Says something else than its name while it is empty.
+    pub fn placeholder(mut self, placeholder: &'static str) -> Self {
+        self.placeholder = Some(placeholder);
+        self
     }
 
     /// Makes it a field of several lines, as high as its text or its style.
@@ -191,6 +201,12 @@ impl TextField {
         self.selection = Some(selection);
         self
     }
+
+    /// Selects all of the text each time that `when` is another number.
+    pub fn selects_all(mut self, when: RwSignal<usize>) -> Self {
+        self.selects = Some(when);
+        self
+    }
 }
 
 impl IntoView for TextField {
@@ -207,17 +223,18 @@ impl IntoView for TextField {
             composed.follow(&now);
             on_change(now);
         };
+        let placeholder = self.placeholder.unwrap_or(self.name);
         let (field, handle, role) = if self.is_multiline {
             let area = TextArea::new(self.text)
                 .on_change(on_change)
-                .placeholder(self.name)
+                .placeholder(placeholder)
                 .rows(1);
             let handle = area.handle();
             (area.into_any(), handle, Role::MultilineTextInput)
         } else {
             let input = TextInput::new(self.text)
                 .on_change(on_change)
-                .placeholder(self.name);
+                .placeholder(placeholder);
             let handle = input.handle();
             (input.into_any(), handle, Role::TextInput)
         };
@@ -226,6 +243,15 @@ impl IntoView for TextField {
             Some(selection) => handle.select(selection),
             None if self.begins_at_end => handle.move_to_end(),
             None => {}
+        }
+        if let Some(when) = self.selects {
+            Effect::new(move |before: Option<usize>| {
+                let now = when.get();
+                if before.unwrap_or(0) != now {
+                    handle.select(0..handle.text().len());
+                }
+                now
+            });
         }
         let config = self.common.config;
         let common = self.common.clone();

@@ -20,7 +20,7 @@ const SIGN_IN: &str = "Button \"Sign In to GitHub\"";
 const CROSS: &str = "Button \"Close for This Repository\"";
 const NOT_LISTED: &str = "Label value=\"Pull requests are not listed.\"";
 
-fn put(folder: &Path, name: &str, text: &str) {
+pub fn put(folder: &Path, name: &str, text: &str) {
     std::fs::write(folder.join(name), text).unwrap();
 }
 
@@ -198,7 +198,7 @@ pub fn github_that_is_not_reached_is_told_of() {
 }
 
 /// `count` of ann's from number `first`, with what the next page is asked for with.
-fn page(first: u64, count: u64, next: Option<&str>) -> Value {
+pub fn page(first: u64, count: u64, next: Option<&str>) -> Value {
     let node = |number| {
         let mut node = pull_request(number, &format!("of-{number}"));
         node["author"]["login"] = "ann".into();

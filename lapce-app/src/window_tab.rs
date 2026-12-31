@@ -870,6 +870,7 @@ impl WindowTabData {
             let bases = move || review.chosen_bases();
             all_work.ask_while(cx, move || sight.get(), bases);
             all_work.ask_github_while(cx, move || sight.get() == Sight::Front);
+            all_work.search_while(cx, move || sight.get() == Sight::Front);
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1585,6 +1586,9 @@ impl WindowTabData {
             }
             ToggleBranchesFocus => {
                 self.toggle_panel_focus(PanelKind::Branches);
+                if self.is_panel_focused(PanelKind::Branches) {
+                    self.all_work.search.takes_keys();
+                }
             }
             ToggleReviewFocus => {
                 self.toggle_panel_focus(PanelKind::Review);
@@ -2774,6 +2778,12 @@ impl WindowTabData {
             }
             Focus::Panel(PanelKind::Plugin) => FocusTarget::ExtensionSearch,
             Focus::Panel(PanelKind::SourceControl) => FocusTarget::CommitMessage,
+            Focus::Panel(PanelKind::Branches)
+                if self.all_work.search.has_keys.get()
+                    && self.all_work.search.is_shown.get() =>
+            {
+                FocusTarget::BranchSearch
+            }
             Focus::Panel(kind) => FocusTarget::Panel(kind),
         })
     }
@@ -2783,6 +2793,13 @@ impl WindowTabData {
     pub fn follow_floem_focus(&self, target: &FocusTarget) {
         if !matches!(target, FocusTarget::Comment(_)) {
             self.common.commented.close();
+        }
+        let is_search = *target == FocusTarget::BranchSearch;
+        let has_keys = self.all_work.search.has_keys;
+        if (is_search || *target == FocusTarget::Panel(PanelKind::Branches))
+            && has_keys.get_untracked() != is_search
+        {
+            has_keys.set(is_search);
         }
         let focus = match target {
             FocusTarget::Editor(id) if *id == self.palette.input_editor.id() => {
@@ -2815,6 +2832,7 @@ impl WindowTabData {
             }
             FocusTarget::CommitMessage => Focus::Panel(PanelKind::SourceControl),
             FocusTarget::ExtensionSearch => Focus::Panel(PanelKind::Plugin),
+            FocusTarget::BranchSearch => Focus::Panel(PanelKind::Branches),
             FocusTarget::CodeAction => Focus::CodeAction,
             FocusTarget::About => Focus::AboutPopup,
             FocusTarget::Alert => return,
@@ -3796,6 +3814,9 @@ impl WindowTabData {
             self.terminal.new_tab(self.terminal.default_profile());
         }
         self.panel.show_panel(&kind);
+        if kind == PanelKind::Branches {
+            self.all_work.search.has_keys.set(false);
+        }
         if kind == PanelKind::Search {
             let is_in_an_editor =
                 self.common.focus.get_untracked() == Focus::Workbench;

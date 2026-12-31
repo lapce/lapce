@@ -107,7 +107,7 @@ pub const PANEL: &str =
     "review-panel: List the files, 1 added, 0 removed, 3 hours ago";
 pub const WORK: &str = "*work: Work of the window, This window, 1 added, 0 removed, \
                     2 days ago";
-const WENT_IN: &str =
+pub const WENT_IN: &str =
     "went-in: What went in, merged, 1 added, 0 removed, 5 hours ago";
 const MERGED: &str = "ListBoxOption \"1 merged\"";
 
@@ -123,7 +123,7 @@ pub fn wait_for_rows(lapce: &mut Lapce, what: &str, expected: &[&str]) {
 }
 
 /// The row that has the bar of the keys.
-fn at(lapce: &mut Lapce) -> Option<String> {
+pub fn at(lapce: &mut Lapce) -> Option<String> {
     let caret = read_first_tab(lapce, |tab| {
         let config = tab.common.config.get_untracked();
         let color = config.color(LapceColor::EDITOR_CARET).to_rgba8();
@@ -229,7 +229,6 @@ pub fn the_keys_go_through_the_work_and_open_what_is_merged() {
         ("ArrowLeft", merged),
         ("ArrowDown", merged),
         ("Home", loose),
-        ("ArrowUp", loose),
         ("ArrowDown", keys),
         ("ArrowLeft", keys),
         ("End", merged),
