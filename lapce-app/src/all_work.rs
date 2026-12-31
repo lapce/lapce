@@ -1248,6 +1248,7 @@ mod tests {
             is_merged: false,
             has_changes: false,
             lines: None,
+            content: None,
         }
     }
 

@@ -165,6 +165,43 @@ pub struct ListedWork {
     pub has_changes: bool,
     /// None till they are counted.
     pub lines: Option<ChangedLines>,
+    /// Against the base that it has by itself. None as long as that was not looked at, and for work
+    /// with more files than are counted.
+    pub content: Option<WorkContent>,
+}
+
+/// By what a piece of work is known again.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct WorkContent {
+    /// Of its changed lines, committed or not. It is the same wherever in a file they are, and
+    /// whatever else the base has.
+    pub lines: String,
+    /// Of its last commit and what is not committed. Lines that are others while this is the same are
+    /// so by another base.
+    pub state: String,
+}
+
+/// A piece of work as it is at one moment, against the base that it has by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkFiles {
+    /// The one of [`ListedWork`].
+    pub content: WorkContent,
+    /// The folder that the paths of `files` are in.
+    pub root: PathBuf,
+    /// The commits that have the old texts, and the new ones of what is committed.
+    pub commit: Option<String>,
+    pub head: Option<String>,
+    /// Empty where they were not asked for.
+    pub files: Vec<WorkFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkFile {
+    pub diff: FileDiff,
+    /// None if one cannot be read.
+    pub texts: Option<TextIds>,
+    /// The new text where no commit has it, but for one that is no text or too large.
+    pub not_committed: Option<String>,
 }
 
 /// What the lines of a piece of work are counted against.
@@ -244,6 +281,9 @@ pub struct Review {
     /// Whether HEAD and the base have a commit in common. `commit` is the base's own if not.
     pub is_related: bool,
     pub files: Vec<ReviewFile>,
+    /// As the list of all work has it for the branch, but only against the base that it has by itself.
+    /// None for the default branch and where there is no branch.
+    pub content: Option<WorkContent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

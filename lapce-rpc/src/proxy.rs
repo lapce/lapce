@@ -37,7 +37,7 @@ use crate::{
     plugin::{PluginId, VoltInfo, VoltMetadata},
     source_control::{
         FileDiff, MadeWorktree, NewWorktree, NotMade, OldText, PlaceOfWorktree,
-        Reference, ReviewBase, ReviewText, WorkId, WorktreeOf,
+        Reference, ReviewBase, ReviewText, WorkFiles, WorkId, WorktreeOf,
     },
     style::SemanticStyles,
     terminal::{InFront, PasteAnswer, TermId, TerminalProfile, TerminalProgram},
@@ -145,6 +145,11 @@ pub enum ProxyRequest {
     MakeWorktree {
         of: WorktreeOf,
         new: NewWorktree,
+    },
+    /// Asks for a piece of work as it is now, with its files and their texts only if it `has_files`.
+    WorkFiles {
+        id: WorkId,
+        has_files: bool,
     },
     /// Asks what of the work that is done can be deleted, by what git and the disk have now.
     WhatCanGo {
@@ -535,6 +540,10 @@ pub enum ProxyResponse {
     },
     WhatCanGo {
         can_go: Vec<CanGo>,
+    },
+    /// None for work that is not here, that is merged, and that has more files than are counted.
+    WorkFiles {
+        work: Option<WorkFiles>,
     },
     CleanUp {
         line: CleanedUp,
@@ -1436,6 +1445,15 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::PlaceWorktree { of, folder }, f);
+    }
+
+    pub fn work_files(
+        &self,
+        id: WorkId,
+        has_files: bool,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::WorkFiles { id, has_files }, f);
     }
 
     pub fn what_can_go(&self, of: WhatCanGo, f: impl ProxyCallback + 'static) {

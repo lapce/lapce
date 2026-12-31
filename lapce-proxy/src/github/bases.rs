@@ -69,7 +69,7 @@ impl LastBases {
         self.now_or(|| Self::kept(workspace))
     }
 
-    pub(super) fn now_or(&self, kept: impl FnOnce() -> Bases) -> Bases {
+    pub(crate) fn now_or(&self, kept: impl FnOnce() -> Bases) -> Bases {
         let told = self.0.lock().clone();
         told.unwrap_or_else(kept)
     }
