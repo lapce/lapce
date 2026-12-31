@@ -5139,7 +5139,7 @@ pub fn launch() {
     clean_up_after_an_update(app_data.windows);
 
     #[cfg(feature = "updater")]
-    {
+    if app_data.config.get_untracked().core.check_for_updates {
         let (tx, rx) = sync_channel(1);
         let notification = ChannelSignal::new(rx);
         let latest_release = app_data.latest_release;

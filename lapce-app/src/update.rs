@@ -40,6 +40,22 @@ pub struct ReleaseInfo {
     pub version: String,
 }
 
+impl ReleaseInfo {
+    pub fn is_update_for(&self, current: &str) -> bool {
+        if self.tag_name == "nightly" {
+            return self.version != current;
+        }
+
+        match (
+            semver::Version::parse(&self.version),
+            semver::Version::parse(current),
+        ) {
+            (Ok(release), Ok(current)) => release.cmp_precedence(&current).is_gt(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Debug)]
 pub struct ReleaseAsset {
     pub name: String,
@@ -288,7 +304,7 @@ pub fn get_ready(
         (release, _) => (release?, None),
     };
     tell(release.clone());
-    if release.version == meta::VERSION {
+    if !release.is_update_for(meta::VERSION) {
         return Err(refusal.unwrap_or(Failure::IsLatest));
     }
     let folder = Folder::new(&place.folder_for_update())?;

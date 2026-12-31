@@ -177,6 +177,9 @@
                 "custom-titlebar": {
                     "type": "boolean"
                 },
+                "check-for-updates": {
+                    "type": "boolean"
+                },
                 "file-explorer-double-click": {
                     "type": "boolean"
                 },

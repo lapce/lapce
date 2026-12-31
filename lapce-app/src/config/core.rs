@@ -15,6 +15,10 @@ pub struct CoreConfig {
     )]
     pub custom_titlebar: bool,
     #[field_names(
+        desc = "Check for Lapce updates automatically (takes effect after restart)"
+    )]
+    pub check_for_updates: bool,
+    #[field_names(
         desc = "Only allow double-click to open files in the file explorer"
     )]
     pub file_explorer_double_click: bool,
