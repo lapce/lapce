@@ -34,13 +34,17 @@ pub(crate) struct Job(OwnedHandle);
 
 impl Job {
     /// Starts the command in a job of its own. `flags` are its creation flags, in place of those
-    /// that it has.
+    /// that it has. It runs outside of the job where Windows does not take it in.
     pub(crate) fn start(command: &mut Command, flags: u32) -> Result<(Child, Job)> {
         // SAFETY: neither attributes nor a name are given.
         let job = Job(unsafe { owned(CreateJobObjectW(ptr::null(), ptr::null())) }?);
         // Nothing that it starts can be outside of the job.
         let mut child = command.creation_flags(flags | CREATE_SUSPENDED).start()?;
-        match job.take(&child).and_then(|()| resume(child.id())) {
+        // A job with limits on windows, which a sandbox can have Lapce in, has none within it.
+        if let Err(err) = job.take(&child) {
+            tracing::error!("{err:?}");
+        }
+        match resume(child.id()) {
             Ok(()) => Ok((child, job)),
             Err(err) => {
                 let _ = child.kill();

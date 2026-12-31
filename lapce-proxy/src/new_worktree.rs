@@ -283,8 +283,11 @@ impl WithAll {
             unsafe { libc::kill(group, libc::SIGKILL) };
         }
         #[cfg(windows)]
-        if let Err(err) = self.job.end() {
-            tracing::error!("{err:?}");
+        {
+            if let Err(err) = self.job.end() {
+                tracing::error!("{err:?}");
+            }
+            // It can be outside of the job.
             let _ = self.program.kill();
         }
         if let Err(err) = self.program.wait() {
