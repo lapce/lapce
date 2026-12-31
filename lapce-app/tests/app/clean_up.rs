@@ -194,6 +194,13 @@ pub fn open_clean_up(lapce: &mut Lapce, head: &str) {
 }
 
 /// Refs, but for those that Lapce keeps for its undo, and the worktrees.
+/// The text a node shows. The outline has it escaped, a path's `\` too.
+fn value_of(line: &str) -> String {
+    let (_, value) = line.split_once(" value=").unwrap();
+    let mut values = serde_json::Deserializer::from_str(value).into_iter();
+    values.next().unwrap().unwrap()
+}
+
 fn state(repo: &Path) -> (String, String) {
     let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
     let refs = git_in(repo, &refs);
@@ -405,12 +412,16 @@ pub fn a_line_of_a_worktree_that_waits_has_try_again_and_no_cross() {
     let again = "Button \"Try Again\"";
     let o = lapce.wait_for("why", |o| o.contains(first));
     let line = o.lines().find(|line| line.contains(first)).unwrap();
-    let said = line.split("value=\"").nth(1).unwrap();
-    let said = said.split('"').next().unwrap();
-    assert!(said.contains(" is there again. It waits in "), "{line}");
+    let said = value_of(line);
+    let said = said.strip_prefix(first).and_then(|of| of.strip_suffix('.'));
+    let paths = said.unwrap().split_once(" is there again. It waits in ");
+    let (stands, waits) = paths.unwrap_or_else(|| panic!("{line}"));
     let beside = aside.parent().unwrap().file_name().unwrap();
-    let ends = Path::new(beside).join(name).display().to_string();
-    assert!(said.ends_with(&format!("{ends}.")), "{line}");
+    assert!(Path::new(stands).ends_with("worktrees/in"), "{line}");
+    assert!(
+        Path::new(waits).ends_with(Path::new(beside).join(name)),
+        "{line}"
+    );
     let undo = "Button \"Undo. ";
     let has = |o: &str| {
         // The tab of the terminal has a cross too.
@@ -579,9 +590,11 @@ pub fn one_that_cannot_come_back_yet_does_once_there_is_room() {
     assert!(has_node(&o, "Label value=\"1 branch is back.\""), "{o}");
     // Only a reader and who points at it get where the rest is.
     let line = o.lines().find(|line| line.contains(first)).unwrap();
-    let said = line.split("value=\"").nth(1).unwrap();
-    let said = said.split('"').next().unwrap();
-    assert!(said.ends_with("/in is there again."), "{line}");
+    let said = value_of(line);
+    let stands = said.strip_prefix(first);
+    let stands = stands.and_then(|of| of.strip_suffix(" is there again."));
+    let stands = Path::new(stands.unwrap_or_else(|| panic!("{line}")));
+    assert!(stands.ends_with("worktrees/in"), "{line}");
     let waits = left_out(&place).remove(0);
     let waits = waits.file_name().unwrap().to_str().unwrap();
     assert!(line.contains(waits) && !said.contains(waits), "{line}");
@@ -1169,8 +1182,7 @@ pub fn what_a_row_has_no_room_for_is_counted() {
     };
     let o = lapce.wait_for("why", |o| o.contains(ends) && has_node(o, more));
     let line = o.lines().find(|line| line.contains(ends)).unwrap();
-    let words = line.split("value=\"").nth(1).unwrap();
-    let words = words.split('"').next().unwrap().to_string();
+    let words = value_of(line);
     let (x, _, width, _) = bounds(line).unwrap();
     let needs = lapce.with_app(move |app| {
         let config = app.window_tabs()[0].common.config.get_untracked();
