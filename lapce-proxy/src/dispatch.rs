@@ -4356,7 +4356,8 @@ mod tests {
     fn a_file_that_is_staged_and_edited_again_is_listed_once() {
         let (folder, repo) = repository(&["a", "b"]);
         let root = folder.path();
-        for text in ["staged", "edited"] {
+        // Of another length, as git goes by that and the time.
+        for text in ["staged", "edited again"] {
             write(root, "a", text);
             write(root, "new", text);
             if text == "staged" {

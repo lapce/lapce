@@ -15,7 +15,7 @@ use lapce_app::{
 };
 use lapce_core::process::Start as _;
 use lapce_rpc::{
-    clean_up::{CleanedUp, How, Piece, Walked, Why},
+    clean_up::{CleanedUp, How, Piece, ToGo, Walked, Why},
     source_control::WorkId,
 };
 use serde_json::{Value, json};
@@ -470,6 +470,20 @@ pub fn no_tick_comes_by_itself_while_delete_has_the_keys() {
     let o = lapce.wait_for("one more", |o| is_ticked(o).is_some());
     assert_eq!(is_ticked(&o), Some(false), "{o}");
     assert!(has_node(&o, "Label value=\"Delete 1\""), "{o}");
+    // One that a person has pressed keeps what they left there.
+    let own = git(&[&of_main[..], &["-m", "Own"]].concat());
+    git(&["branch", "own", &own]);
+    let merge = git(&[&of_main[..], &["-p", &own, "-m", "Merge"]].concat());
+    git(&["update-ref", "refs/heads/main", &merge]);
+    lapce.wait_for("their own", |o| o.contains("ListBoxOption \"own\""));
+    read_first_tab(&lapce, |tab| {
+        let own = WorkId::Branch("refs/heads/own".to_string());
+        for is_ticked in [true, false] {
+            tab.clean_up.toggle(&own);
+            let row = tab.clean_up.rows.by_key(own.clone());
+            assert_eq!(row.is_ticked().get_untracked(), is_ticked);
+        }
+    });
     lapce.press_key("Tab", &[]);
     let o = lapce.wait_for("its tick", |o| is_ticked(o) == Some(true));
     assert!(has_node(&o, "Label value=\"Delete 2\""), "{o}");
@@ -480,7 +494,7 @@ pub fn a_click_on_delete_deletes_what_it_said_as_the_pointer_came() {
     let (mut merged, _) = two();
     let repo = merged.repo();
     let git = |args: &[&str]| git_in(&repo, args).trim().to_string();
-    let late = ["first", "second"].map(|name| {
+    let late = ["first", "second", "third"].map(|name| {
         let of_main = ["commit-tree", "main^{tree}", "-p", "main", "-m", name];
         let commit = git(&of_main);
         git(&["branch", name, &commit]);
@@ -517,25 +531,40 @@ pub fn a_click_on_delete_deletes_what_it_said_as_the_pointer_came() {
     let o = lapce.wait_for("one more", |o| is_there(o, "first").is_some());
     assert_eq!(is_there(&o, "first"), Some(false), "{o}");
     assert_eq!(button(&o, "Delete 1"), at, "{o}");
-    // Its tick comes once the pointer has gone.
-    move_pointer(&lapce, 700.0, 500.0);
+    // Its tick comes once the pointer has gone off, within the panel here.
+    move_pointer(&lapce, on_it.0, 600.0);
+    move_pointer(&lapce, on_it.0, 602.0);
     if !SEES_PROGRAMS {
         lapce.click_node("ListBoxOption \"first\"");
     }
     let o = lapce.wait_for("its tick", |o| is_there(o, "first") == Some(true));
     assert!(button(&o, "Delete 2").is_some(), "{o}");
 
+    // It ends too as the pointer goes out of the panel at once.
     move_pointer(&lapce, on_it.0, on_it.1);
     lapce.settle();
     merge(&late[1]);
     let o = lapce.wait_for("another", |o| is_there(o, "second").is_some());
-    assert!(button(&o, "Delete 2").is_some(), "{o}");
+    assert_eq!(is_there(&o, "second"), Some(false), "{o}");
+    assert_eq!(button(&o, "Delete 2"), at, "{o}");
+    move_pointer(&lapce, 700.0, 500.0);
+    if !SEES_PROGRAMS {
+        lapce.click_node("ListBoxOption \"second\"");
+    }
+    let o = lapce.wait_for("its tick", |o| is_there(o, "second") == Some(true));
+    assert!(button(&o, "Delete 3").is_some(), "{o}");
+
+    move_pointer(&lapce, on_it.0, on_it.1);
+    lapce.settle();
+    merge(&late[2]);
+    let o = lapce.wait_for("the last", |o| is_there(o, "third").is_some());
+    assert_eq!(button(&o, "Delete 3"), at, "{o}");
     lapce.pointer_down("primary", on_it.0, on_it.1);
     lapce.pointer_up("primary", on_it.0, on_it.1);
-    let done = "Deleted 2 branches and 1 worktree, 3\u{a0}MB.";
+    let done = "Deleted 3 branches and 2 worktrees, 6";
     lapce.wait_for("what went", |o| o.contains(done));
     let left = git(&["branch", "--format=%(refname:short)"]);
-    assert_eq!(left, "in\nmain\nsecond\nwork");
+    assert_eq!(left, "in\nmain\nthird\nwork");
 }
 
 pub fn what_git_left_out_goes_to_the_trash_as_the_line_is_closed() {
@@ -696,6 +725,71 @@ pub fn a_shell_that_ends_with_its_tab_takes_no_tick() {
     drop(shell);
     pass_time(&mut lapce, 1_000);
     wait_for_boxes(&mut lapce, "as it was", &[&row, &bare]);
+}
+
+/// Of two presses, and of one on a box while the answer is on its way.
+pub fn only_the_first_press_of_delete_counts() {
+    let (merged, _) = two();
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "2 merged");
+    let bare = with_box("[x]", BARE);
+    let with_env = with_box("[ ]", &in_with_env());
+    wait_for_boxes(&mut lapce, "what can go", &[&with_env, &bare]);
+    read_first_tab(&lapce, |tab| {
+        let of = &tab.clean_up;
+        let rows = of.rows.get_untracked();
+        let to_go = rows.iter().filter(|row| row.goes()).map(|row| ToGo {
+            can_go: row.can_go.clone(),
+            walked: row.walked.clone(),
+        });
+        let to_go: Vec<_> = to_go.collect();
+        of.delete(to_go.clone());
+        of.delete(to_go);
+        for row in &rows {
+            of.toggle(&row.id);
+        }
+        assert!(of.rows.get_untracked() == rows, "no box has changed");
+    });
+    let done = "Label value=\"Deleted 1 branch.\"";
+    lapce.wait_for("what went", |o| has_node(o, done));
+    lapce.settle();
+    let lines = read_first_tab(&lapce, |tab| {
+        assert_eq!(tab.clean_up.failed.get_untracked(), None);
+        tab.clean_up.lines().len()
+    });
+    assert_eq!(lines, 1);
+}
+
+pub fn a_folder_that_another_lapce_deletes_opens_in_no_window_tab() {
+    let (merged, place) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    // Of this one the line says that all has ended.
+    let note = note_of(&lapce);
+    let text = std::fs::read_to_string(&note).unwrap();
+    let mut json: Value = serde_json::from_str(&text).unwrap();
+    for piece in json["pieces"].as_array_mut().unwrap() {
+        piece["step"] = "Moves".into();
+    }
+    std::fs::write(&note, json.to_string()).unwrap();
+    std::fs::create_dir(&place).unwrap();
+    // The other one has it for as long as it is at work.
+    let _lock = lock_notes(&lapce);
+    let tabs = folders(&lapce);
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        window.run_window_command(WindowCommand::GoToWorkspace {
+            workspace: LapceWorkspace {
+                path: Some(place),
+                ..Default::default()
+            },
+            in_new_window: false,
+            message: None,
+        });
+    });
+    lapce.wait_for("why not", |o| o.contains("is being deleted by Clean Up."));
+    assert_eq!(folders(&lapce), tabs);
 }
 
 /// Opens `place` in a window tab of its own, or closes that one again.
@@ -870,9 +964,11 @@ pub fn a_folder_that_is_deleted_opens_in_no_window_tab() {
         lapce.wait_for("why not", |o| o.contains("is being deleted by Clean Up."));
         assert_eq!(folders(&lapce), tabs);
     }
-    let mut of = of;
-    of.changes = 2;
-    of.pieces[0].how = How::Stays(Why::ChangedSince);
+    let mut later = of.clone();
+    later.changes = 2;
+    later.pieces[0].how = How::Stays(Why::ChangedSince);
+    tell(&lapce, &later);
+    // An answer that comes after that says no more how it is.
     tell(&lapce, &of);
     open(&lapce, false);
     assert_ne!(folders(&lapce), tabs);
@@ -1157,8 +1253,15 @@ pub fn a_worktree_whose_folder_is_gone_has_no_size() {
     wait_for_boxes(&mut lapce, "what it says", &[row]);
     let o = lapce.wait_for("its folder", |o| !o.contains("Looking"));
     assert_eq!(boxes(&o), [row]);
-    assert!(has_node(&o, "Label value=\"Delete\""), "{o}");
     assert!(has_node(&o, "Button \"Delete\""), "{o}");
+    // As wide as with three figures, so that Cancel stays where it is.
+    let delete = find_node(&o, "Label value=\"Delete\"").and_then(bounds);
+    let widest = lapce.with_app(|app| {
+        let config = app.window_tabs()[0].common.config.get_untracked();
+        text_width("Delete 100", &config)
+    });
+    let width = delete.unwrap().2;
+    assert!((width - widest).abs() < 1.0, "{width} for {widest}");
 }
 
 /// The name in the first is cut for it, and none of the words.

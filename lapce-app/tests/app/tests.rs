@@ -1406,6 +1406,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_worktree_whose_folder_is_gone_has_no_size", crate::clean_up::a_worktree_whose_folder_is_gone_has_no_size),
     Test::headless_only("what_a_row_has_no_room_for_is_counted", crate::clean_up::what_a_row_has_no_room_for_is_counted),
     Test::headless_only("an_undo_waits_for_a_window_tab_of_its_repository", crate::clean_up::an_undo_waits_for_a_window_tab_of_its_repository),
+    Test::headless_only("only_the_first_press_of_delete_counts", crate::clean_up::only_the_first_press_of_delete_counts),
+    Test::headless_only("a_folder_that_another_lapce_deletes_opens_in_no_window_tab", crate::clean_up::a_folder_that_another_lapce_deletes_opens_in_no_window_tab),
     Test::headless_only("much_room_is_said_while_the_row_is_closed", crate::clean_up::much_room_is_said_while_the_row_is_closed),
     Test::headless_only("a_branch_that_runs_or_goes_on_cannot_go", crate::clean_up::a_branch_that_runs_or_goes_on_cannot_go),
     Test::headless_only("the_whole_name_is_under_the_pointer", crate::title_name::the_whole_name_is_under_the_pointer),
