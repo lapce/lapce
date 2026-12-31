@@ -66,6 +66,7 @@
 
 ### Bug Fixes
 
+- "Install Lapce to PATH" on macOS works when Lapce is in a folder whose name has an apostrophe, a quote or a backslash. It made no link
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
 - On macOS a window that Lapce takes out of the Dock, as to ask about its unsaved text, comes to the front and has the keys. It stayed behind the app that was in front
