@@ -3353,11 +3353,22 @@ mod tests {
         repo.git("config core.fileMode false");
         repo.write("a", "new\n");
         let first = content_of(&repo, "work");
-        let runs = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(repo.root.join("a"), runs).unwrap();
+        let file = repo.root.join("a");
+        let set = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&file, mode).unwrap();
+        };
+        set(0o755);
         assert_eq!(content_of(&repo, "work"), first);
+        // git has it as one that runs.
+        repo.git("add a");
+        repo.git("update-index --chmod=+x a");
+        repo.write("a", "newer\n");
+        let runs = content_of(&repo, "work");
+        set(0o644);
+        assert_eq!(content_of(&repo, "work"), runs);
         repo.git("config core.fileMode true");
-        assert_ne!(content_of(&repo, "work").state, first.state);
+        assert_ne!(content_of(&repo, "work").state, runs.state);
     }
 
     #[test]
