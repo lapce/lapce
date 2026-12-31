@@ -208,6 +208,16 @@ impl Told {
                 (PullRequestId { repository, number }, (from, of))
             })
             .collect();
+        // A worktree can be made of one of another person, which GitHub's side tells of alone.
+        let find = |id: &PullRequestId| {
+            all.get(id).copied().or_else(|| {
+                let is_its = |of: &GithubRepository| *of == id.repository;
+                let from = self.github.iter().find(|of| is_its(&of.repository))?;
+                let open = self.open.iter().find(|open| is_its(&open.of))?;
+                let mut open = open.pull_requests.iter();
+                Some((from, open.find(|of| of.number == id.number)?))
+            })
+        };
         let row_of = |from: &FromGithub, of: &PullRequest, not_pushed| {
             let default = from.default_branch.as_ref();
             PullRequestOfRow {
@@ -234,7 +244,7 @@ impl Told {
             pr
         };
         let of_row = |id: &PullRequestId, not_pushed| {
-            let (from, of) = all.get(id)?;
+            let (from, of) = find(id)?;
             Some(row_of(from, of, not_pushed))
         };
         let made = self.made_for.iter();
@@ -293,7 +303,7 @@ impl Told {
             })
             .chain(has_a_branch.into_iter().cloned())
             .filter(|id| {
-                let of = all.get(id).map(|(_, of)| of.state);
+                let of = find(id).map(|(_, of)| of.state);
                 of == Some(PullRequestState::Open)
             })
             .collect();
@@ -1329,6 +1339,34 @@ mod tests {
         assert_eq!(shown(&data), ["b1", "b2 #3"]);
         data.receive_from_github(&github, &[], "gh");
         assert_eq!(shown(&data), ["b1", "b2", "#3"]);
+        cx.dispose();
+    }
+
+    /// GitHub's side tells of it with those that are open alone.
+    #[test]
+    fn the_row_of_a_new_worktree_has_the_pull_request_of_another_person() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        let github = [told(Vec::new())];
+        data.receive_from_github(&github, &[], "gh");
+        data.receive(&all(vec![work(1)]), 1);
+        let repository = told(Vec::new()).repository;
+        let answer = OpenPullRequests {
+            pull_requests: vec![pull_request(4, "ann"), pull_request(3, "ann")],
+            next: None,
+        };
+        data.receive_others(repository.clone(), None, Ok(answer));
+        assert_eq!(shown(&data), ["b1", "#4", "#3"]);
+        let number = 3;
+        let id = RowId::PullRequest(PullRequestId { repository, number });
+        data.begin_worktree(&id, "refs/heads/b2");
+        data.receive_changes(&[work(2)], &[], 2);
+        assert_eq!(shown(&data), ["b1", "b2 #3", "#4"]);
+        assert_eq!(data.others.get_untracked().known, 1);
+        // Who looks which one is of a branch knows it better.
+        let answers = [of_branch(2, 4)];
+        data.receive_from_github(&github, &answers, "gh");
+        assert_eq!(shown(&data), ["b1", "b2 #4", "#3"]);
         cx.dispose();
     }
 

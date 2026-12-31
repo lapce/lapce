@@ -2133,7 +2133,7 @@ mod tests {
             let of = item(title);
             PaletteItem { content, ..of }
         };
-        let shell = terminal("fish", ProgramKind::RunsLines);
+        let shell = terminal("fish", ProgramKind::Shell);
         let agent = terminal("fix this house", ProgramKind::TakesText);
         let filtered = super::PaletteData::filter_items(
             Default::default(),

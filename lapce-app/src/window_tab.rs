@@ -798,6 +798,7 @@ impl WindowTabData {
         }
         window_tab_data.review.follow_asked(cx);
         window_tab_data.review.follow_front(cx);
+        window_tab_data.review.follow_first_open(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -2970,7 +2971,7 @@ impl WindowTabData {
                 _ if !keypress.is_in_a_sequence() => told.set(None),
                 _ => {}
             }
-            self.leave_caret_note();
+            self.begin_act();
         }
         let focus = self.common.focus.get_untracked();
         let handle = match focus {
@@ -3316,10 +3317,12 @@ impl WindowTabData {
         self.begin_review();
     }
 
-    /// Has review on from the start, before git is looked at, and the keys in its list.
+    /// Has review on from the start, before git is looked at, with the keys in its list, at the first
+    /// file that is not reviewed.
     pub(crate) fn open_in_review(&self) {
         self.begin_review();
         self.common.focus.set(Focus::Panel(PanelKind::Review));
+        self.review.show_first_open();
     }
 
     fn begin_review(&self) {
@@ -3528,7 +3531,9 @@ impl WindowTabData {
                 _ => Opened {
                     comment: now.id().to_string(),
                     editor: now.editor,
-                    mode: mode_in(now.editor).map(|(_, mode)| mode),
+                    mode: mode_in(now.editor)
+                        .filter(|_| now.is_on_selection)
+                        .map(|(_, mode)| mode),
                 },
             })
         });
@@ -3587,12 +3592,29 @@ impl WindowTabData {
         });
     }
 
-    /// A key or a press of the pointer takes the note under the caret away, and that in the list.
+    /// Begins with a key or a press of the pointer, which takes a note away, and ends what was still
+    /// to come of the act before.
+    pub fn begin_act(&self) {
+        self.review.begin_act();
+        self.leave_caret_note();
+    }
+
+    /// As [`Self::begin_act`] for a key, before a list or a field takes it. A note under the caret
+    /// goes as Lapce hears the key, which can ask what it was.
+    pub fn begin_act_by_key<'a>(&self, event: impl Into<EventRef<'a>> + Copy) {
+        // Shift is held for the key that comes.
+        if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
+            self.review.begin_act();
+            self.review.leave_note_in_panel();
+        }
+    }
+
+    /// Takes the note under the caret away, and that in the panel.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);
         }
-        self.review.leave_note_in_list();
+        self.review.leave_note_in_panel();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.

@@ -3,7 +3,7 @@ use floem::{
     context::PaintCx,
     event::{EventCx, EventPropagation, listener::EventListenerTrait},
     peniko::kurbo::{Point, Rect, Size},
-    reactive::{Memo, SignalGet, SignalWith},
+    reactive::{Effect, Memo, SignalGet, SignalWith},
     text::{Attrs, AttrsList, FamilyOwned, TextLayout},
     views::editor::view::DiffSectionKind,
 };
@@ -212,11 +212,13 @@ impl View for EditorGutterView {
             .color(config.color(LapceColor::EDITOR_DIM))
             .font_size(config.editor.font_size() as f32);
         let attrs_list = AttrsList::new(attrs.clone());
-        let current_line_attrs_list = AttrsList::new(
-            attrs
-                .clone()
-                .color(config.color(LapceColor::EDITOR_FOREGROUND)),
-        );
+        let is_lit = Effect::untrack(|| self.editor.lights_current_line());
+        let current_line_color = match is_lit {
+            true => LapceColor::EDITOR_FOREGROUND,
+            false => LapceColor::EDITOR_DIM,
+        };
+        let current_line_attrs_list =
+            AttrsList::new(attrs.clone().color(config.color(current_line_color)));
         let show_relative = config.core.modal
             && config.editor.modal_mode_relative_line_numbers
             && mode != Mode::Insert

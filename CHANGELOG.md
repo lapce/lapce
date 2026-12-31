@@ -58,6 +58,7 @@
 - Typing in a file with thousands of errors and warnings is quicker
 - Typing and scrolling in a large file are quicker: the brackets around the caret are looked for once for each place of it, and within 100,000 bytes where a file has no highlighting
 - Typing after thousands of edits without a save is quicker
+- Side by side, only the side with the keyboard focus highlights its current line
 - "Go to Next Difference" and "Go to Previous Difference" work again, in a diff
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 

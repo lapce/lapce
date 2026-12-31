@@ -28,6 +28,7 @@ use crate::{
     action_button::{Action, ActionButton, ActionKey},
     alert::wrapped,
     app::tooltip_label,
+    caret_note::Why,
     command::LapceWorkbenchCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{focused_by_a_press, navigable},
@@ -112,6 +113,57 @@ impl CommentList {
     }
 }
 
+/// What is told in the panel: under the head of the comments what is of them, and over the list of
+/// the files what is of those.
+pub struct NoteInPanel {
+    note: Memo<Option<Why>>,
+    is_of_files: bool,
+    config: ReadSignal<Arc<LapceConfig>>,
+}
+
+impl NoteInPanel {
+    pub fn new(
+        review: &ReviewData,
+        is_of_files: bool,
+        config: ReadSignal<Arc<LapceConfig>>,
+    ) -> Self {
+        let review = review.clone();
+        let is_its = move |why: &Why| matches!(why, Why::UndoneIn(_)) == is_of_files;
+        Self {
+            note: Memo::new(move |_| review.note_in_panel().filter(is_its)),
+            is_of_files,
+            config,
+        }
+    }
+}
+
+impl IntoView for NoteInPanel {
+    type V = Label;
+    type Intermediate = Label;
+
+    fn into_intermediate(self) -> Label {
+        let Self {
+            note,
+            is_of_files,
+            config,
+        } = self;
+        Label::new(move || note.get().map(|why| why.words()).unwrap_or_default())
+            .style(move |s| {
+                wrapped(s)
+                    .width_full()
+                    .flex_shrink(0.0f32)
+                    .line_height(1.4)
+                    .padding_horiz(PADDING)
+                    .apply_if(is_of_files, |s| s.padding_top(5.0))
+                    .padding_bottom(5.0)
+                    .selectable(false)
+                    .color(config.get().color(LapceColor::PANEL_FOREGROUND))
+                    .apply_if(note.with(Option::is_none), |s| s.hide())
+            })
+            .semantics(|node| node.set_live(Live::Polite))
+    }
+}
+
 /// Between the sign of the list and its words.
 const BEFORE_WORDS: f64 = 6.0;
 
@@ -144,7 +196,7 @@ impl IntoView for CommentList {
                             review: self.review.clone(),
                             common: self.common.clone(),
                             panel_width: self.panel_width,
-                            current: RwSignal::new(None),
+                            current: self.review.at_comment,
                             has_keys: RwSignal::new(false),
                         }
                         .view(),
@@ -182,7 +234,8 @@ impl ListOf {
         Stack::vertical()
             .children((
                 self.head(),
-                self.note(),
+                NoteInPanel::new(&self.review, false, self.common.config)
+                    .into_view(),
                 self.rows()
                     .style(move |s| s.apply_if(!is_open.get(), |s| s.hide())),
             ))
@@ -371,25 +424,6 @@ impl ListOf {
         })
     }
 
-    /// Why nothing was sent.
-    fn note(&self) -> impl View + use<> {
-        let config = self.common.config;
-        let review = self.review.clone();
-        let note = Memo::new(move |_| review.note_in_list());
-        Label::new(move || note.get().map(|why| why.words()).unwrap_or_default())
-            .style(move |s| {
-                wrapped(s)
-                    .width_full()
-                    .line_height(1.4)
-                    .padding_horiz(PADDING)
-                    .padding_bottom(5.0)
-                    .selectable(false)
-                    .color(config.get().color(LapceColor::PANEL_FOREGROUND))
-                    .apply_if(note.with(Option::is_none), |s| s.hide())
-            })
-            .semantics(|node| node.set_live(Live::Polite))
-    }
-
     fn more(&self) -> impl View + use<> {
         let config = self.common.config;
         let counts = self.counts();
@@ -552,34 +586,48 @@ impl ListOf {
         })
         .style(|s| s.flex_col().width_full());
         let (it, has_keys) = (self.clone(), self.has_keys);
-        focused_by_a_press(Scroll::new(list))
-            .on_event(listener::KeyDown, move |_, key| {
-                it.key(&key.key, key.modifiers)
-            })
-            .on_event_cont(listener::FocusGained, {
-                let it = self.clone();
-                move |_, _| {
-                    has_keys.set(true);
-                    if it.current().is_none() {
-                        it.go_by(|_, _| 0);
-                    }
+        let list = focused_by_a_press(Scroll::new(list));
+        let (list_id, review) = (list.id(), self.review.clone());
+        Effect::new(move |_| {
+            let has_row = current.with(|current| {
+                current
+                    .as_ref()
+                    .is_some_and(|id| ids.with(|ids| ids.contains(id)))
+            });
+            if let Some(act) = review.keys_to_comments.get().filter(|_| has_row) {
+                review.keys_to_comments.set(None);
+                if act.is_last() {
+                    list_id.request_focus();
                 }
-            })
-            .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
-            .semantics(|node| {
-                node.set_role(Role::ListBox);
-                node.set_label("Comments");
-            })
-            .style(move |s| {
-                let rows = ids.with(|ids| ids.len()) as f64;
-                // The bar of the current row says that the list has the keys.
-                s.keyboard_navigable()
-                    .focus_visible(|s| s.outline(0.0))
-                    .width_full()
-                    .margin_bottom(BELOW)
-                    .height(rows.min(ROWS_IN_SIGHT) * line_height.get())
-                    .overflow_x(Overflow::Hidden)
-            })
+            }
+        });
+        list.on_event(listener::KeyDown, move |_, key| {
+            it.key(&key.key, key.modifiers)
+        })
+        .on_event_cont(listener::FocusGained, {
+            let it = self.clone();
+            move |_, _| {
+                has_keys.set(true);
+                if it.current().is_none() {
+                    it.go_by(|_, _| 0);
+                }
+            }
+        })
+        .on_event_cont(listener::FocusLost, move |_, _| has_keys.set(false))
+        .semantics(|node| {
+            node.set_role(Role::ListBox);
+            node.set_label("Comments");
+        })
+        .style(move |s| {
+            let rows = ids.with(|ids| ids.len()) as f64;
+            // The bar of the current row says that the list has the keys.
+            s.keyboard_navigable()
+                .focus_visible(|s| s.outline(0.0))
+                .width_full()
+                .margin_bottom(BELOW)
+                .height(rows.min(ROWS_IN_SIGHT) * line_height.get())
+                .overflow_x(Overflow::Hidden)
+        })
     }
 }
 

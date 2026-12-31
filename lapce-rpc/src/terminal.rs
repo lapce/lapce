@@ -29,7 +29,9 @@ impl TerminalProfile {}
 #[derive(Eq, PartialEq, Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum ProgramKind {
     TakesText,
-    /// A shell or another prompt, which carries out what it is given.
+    /// It carries out what it is given.
+    Shell,
+    /// Another prompt, which does so too.
     RunsLines,
     /// It gets to another machine, to a program of another person, or into a terminal of its own.
     LeadsElsewhere,

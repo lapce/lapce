@@ -1025,6 +1025,7 @@ impl AppData {
                     typing.act(key_event.repeat);
                     let tab = capture_window_data.active_window_tab();
                     let taken = tab.is_some_and(|tab| {
+                        tab.begin_act_by_key(key_event);
                         let holder =
                             tab.common.focus_targets.holding_focus(|view| {
                                 cx.window_state.is_focus_within(view.element_id())
@@ -4306,7 +4307,7 @@ fn window_tab(window_tab_data: Rc<WindowTabData>) -> impl View {
             move |_, event| {
                 let point = event.state.logical_point();
                 if !caret_note_rect.get_untracked().contains(point) {
-                    pressed_tab.leave_caret_note();
+                    pressed_tab.begin_act();
                 }
                 EventPropagation::Continue
             },

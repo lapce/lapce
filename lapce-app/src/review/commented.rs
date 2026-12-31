@@ -85,6 +85,8 @@ pub struct OpenComment {
     /// As it was when it was opened. A new one is kept from its first letter on.
     comment: Comment,
     is_new: bool,
+    /// Whether it is on what is selected.
+    pub is_on_selection: bool,
     comments: WorkComments,
     /// What an input method composes in its box.
     pub composed: Composed,
@@ -210,7 +212,13 @@ impl CommentedWork {
     }
 
     /// Opens a kept one in the difference `view`.
-    fn open_kept(&self, id: &str, view: EditorId, editor: EditorId) {
+    fn open_kept(
+        &self,
+        id: &str,
+        view: EditorId,
+        editor: EditorId,
+        is_on_selection: bool,
+    ) {
         let comments = self.comments.get_untracked();
         let kept = comments
             .as_ref()
@@ -218,14 +226,14 @@ impl CommentedWork {
         if let Some(comment) = kept
             && let Some(comments) = comments
         {
-            self.open_one(comment, false, comments, view, editor);
+            self.open_one(comment, (false, is_on_selection), comments, view, editor);
         }
     }
 
     fn open_one(
         &self,
         comment: Comment,
-        is_new: bool,
+        (is_new, is_on_selection): (bool, bool),
         comments: WorkComments,
         view: EditorId,
         editor: EditorId,
@@ -236,6 +244,7 @@ impl CommentedWork {
             view,
             comment,
             is_new,
+            is_on_selection,
             comments,
             composed: self.composed,
             selection: LastSelection::default(),
@@ -666,7 +675,7 @@ impl CommentsShown {
 
     /// Opens one that is shown.
     pub fn open(&self, id: &str, editor: EditorId) {
-        self.work.open_kept(id, self.id, editor);
+        self.work.open_kept(id, self.id, editor, false);
     }
 
     /// Has the comments go along with the lines of an edit, till they are looked for in the new text.
@@ -774,14 +783,15 @@ impl CommentsShown {
             there.last().map(|of| of.id.clone())
         });
         if let Some(id) = there {
-            self.open(&id, editor.id());
+            let work = &self.work;
+            work.open_kept(&id, self.id, editor.id(), is_selection);
             return Ok(());
         }
         if !editor.common.is_reviewing_untracked() {
             return Err(NoComment::NotInReview);
         }
         editor.hold_line(last);
-        self.write(about, editor.id())
+        self.write(about, editor.id(), is_selection)
     }
 
     /// Opens a new one on lines of the sides, or says why there is none.
@@ -789,6 +799,7 @@ impl CommentsShown {
         &self,
         lines: Vec<(Side, Range<usize>)>,
         editor: EditorId,
+        is_on_selection: bool,
     ) -> Result<(), NoComment> {
         let (work, comments) = self.work.to_write()?;
         let here = self.here.get_untracked();
@@ -829,7 +840,8 @@ impl CommentsShown {
             });
         }
         let comment = Comment::new(String::new(), about, had_changes);
-        self.work.open_one(comment, true, comments, self.id, editor);
+        let is = (true, is_on_selection);
+        self.work.open_one(comment, is, comments, self.id, editor);
         Ok(())
     }
 }

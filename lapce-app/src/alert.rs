@@ -203,11 +203,9 @@ pub fn alert_box(
                                         ))
                                         .border_color(ground)
                                         .background(ground)
-                                        .hover(|s| {
-                                            s.background(ground.multiply_alpha(0.8))
-                                        })
+                                        .hover(|s| s.background(ground))
                                         .active(|s| {
-                                            s.background(ground.multiply_alpha(0.6))
+                                            s.background(ground.multiply_alpha(0.8))
                                         })
                                     })
                                         })
