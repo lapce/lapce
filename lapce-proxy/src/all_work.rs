@@ -204,7 +204,7 @@ fn run(
         }
         for of in asked {
             looker.at_github = at_github.now();
-            (of.answer)(looker.files_of(&of.id, of.has_files));
+            looker.answer(of);
         }
         if !is_asked {
             continue;
@@ -394,6 +394,22 @@ enum Merged {
     By(Oid),
     /// This default branch lacks it, but can have all that it changes.
     ByContentOf(Oid),
+}
+
+/// Where one piece of work is, and what it is compared with.
+struct PlaceOfWork {
+    row: usize,
+    folder: PathBuf,
+    commit: Option<Oid>,
+    head: Option<Oid>,
+    now: Now,
+}
+
+impl PlaceOfWork {
+    fn files(&self) -> Result<Option<WorkFiles>> {
+        let files = WorkspaceRepository::of(&self.folder)?;
+        work_files(&files, self.commit, self.head, self.now)
+    }
 }
 
 /// What was found of a commit against another.
@@ -1942,55 +1958,71 @@ impl Looker {
         self.worktrees.insert(folder, looked);
     }
 
-    /// A piece of work as it is now. None for one that is not here, that is merged without a worktree,
-    /// and that has more files than are counted, and without `has_files` for one that cannot be read.
-    fn files_of(
-        &mut self,
-        id: &WorkId,
-        has_files: bool,
-    ) -> Result<Option<WorkFiles>> {
+    /// Its files are read beside the list, as they can be many.
+    fn answer(&mut self, asked: WorkAsked) {
+        let WorkAsked {
+            id,
+            has_files,
+            answer,
+        } = asked;
+        match self.place_of(&id) {
+            Ok(Some(place)) if has_files => {
+                thread::spawn(move || answer(place.files()));
+            }
+            Ok(Some(place)) => answer(self.content_at(&place)),
+            Ok(None) => answer(Ok(None)),
+            Err(err) => answer(Err(err)),
+        }
+    }
+
+    /// Where a piece of work is now. None for one that is not here, and that is merged without a
+    /// worktree.
+    fn place_of(&mut self, id: &WorkId) -> Result<Option<PlaceOfWork>> {
         self.look_at_branches()?;
         let Some(n) = self.rows.iter().position(|row| row.id == *id) else {
             return Ok(None);
         };
         let row = &self.rows[n];
-        let Some(commit) = self.own_commit_of(row) else {
-            return Ok(None);
-        };
-        let (head, folder) = (row.head, row.worktree.clone());
         let is_entry = row.has_commits && !self.is_in_default(row);
-        if !is_entry && folder.is_none() {
-            return Ok(None);
-        }
-        let own = match row.is_this_windows {
-            true => &self.workspace,
-            false => folder.as_ref().unwrap_or(&self.workspace),
-        };
-        let files = WorkspaceRepository::of(own)?;
-        let now = match (&folder, head) {
+        let now = match (&row.worktree, row.head) {
             (Some(_), _) => Now::Disk,
-            (None, Some(head)) => Now::Commit(head),
-            (None, None) => return Ok(None),
+            (None, Some(head)) if is_entry => Now::Commit(head),
+            _ => return Ok(None),
         };
-        if has_files {
-            return work_files(&files, commit, head, now);
-        }
-        let content = if let Some(folder) = folder {
-            self.look_at_worktree(n);
-            let looked = self.worktrees.get(&folder);
-            looked.and_then(|looked| looked.content.clone())
-        } else {
-            let of = (commit, head.expect("it is compared"));
-            if let hash_map::Entry::Vacant(place) = self.counts.entry(of) {
-                place.insert(count(&files, of.0, of.1)?);
+        let own = row.worktree.as_ref().filter(|_| !row.is_this_windows);
+        Ok(self.own_commit_of(row).map(|commit| PlaceOfWork {
+            row: n,
+            folder: own.unwrap_or(&self.workspace).clone(),
+            commit,
+            head: row.head,
+            now,
+        }))
+    }
+
+    /// By what the work at `place` is known, without its files. None too if it cannot be read.
+    fn content_at(&mut self, place: &PlaceOfWork) -> Result<Option<WorkFiles>> {
+        let files = WorkspaceRepository::of(&place.folder)?;
+        let commit = place.commit;
+        let content = match place.now {
+            Now::Disk => {
+                self.look_at_worktree(place.row);
+                let folder = self.rows[place.row].worktree.as_ref();
+                let looked = folder.and_then(|folder| self.worktrees.get(folder));
+                looked.and_then(|looked| looked.content.clone())
             }
-            self.counts[&of].content.clone()
+            Now::Commit(head) => {
+                let of = (commit, head);
+                if let hash_map::Entry::Vacant(counted) = self.counts.entry(of) {
+                    counted.insert(count(&files, commit, head)?);
+                }
+                self.counts[&of].content.clone()
+            }
         };
         Ok(content.map(|content| WorkFiles {
             content,
             root: files.root().to_path_buf(),
             commit: commit.map(|commit| commit.to_string()),
-            head: head.map(|head| head.to_string()),
+            head: place.head.map(|head| head.to_string()),
             files: Vec::new(),
         }))
     }
@@ -2468,7 +2500,11 @@ mod tests {
         for work in list.iter().filter(|work| !work.is_merged) {
             assert!(work.content.is_some(), "{}", work.short);
             for has_files in [false, true] {
-                let now = looker.files_of(&work.id, has_files).unwrap();
+                let now = looker.place_of(&work.id).unwrap().unwrap();
+                let now = match has_files {
+                    true => now.files().unwrap(),
+                    false => looker.content_at(&now).unwrap(),
+                };
                 let content = now.map(|now| now.content);
                 assert_eq!(content, work.content, "{} {has_files}", work.short);
             }
@@ -3146,7 +3182,7 @@ mod tests {
         let mut looker = Looker::new(&repo.root);
         let id = |name: &str| WorkId::Branch(format!("refs/heads/{name}"));
         let mut files_of = |name: &str| {
-            let work = looker.files_of(&id(name), true).unwrap()?;
+            let work = looker.place_of(&id(name)).unwrap()?.files().unwrap()?;
             let files = work.files.iter().map(|file| {
                 let name = file.diff.path().strip_prefix(&work.root).unwrap();
                 let [old, new] = file.texts.clone().unwrap();
@@ -3197,7 +3233,13 @@ mod tests {
         fs::write(folder.join("small"), "small\n").unwrap();
         let mut looker = Looker::new(&repo.root);
         let id = WorkId::Branch("refs/heads/work".to_string());
-        let work = looker.files_of(&id, true).unwrap().unwrap();
+        let work = looker
+            .place_of(&id)
+            .unwrap()
+            .unwrap()
+            .files()
+            .unwrap()
+            .unwrap();
         assert!(work.files.iter().all(|file| file.texts.is_some()));
         let texts = work.files.iter().map(|file| file.not_committed.as_ref());
         let texts: Vec<_> = texts.map(|text| text.map(String::len)).collect();
@@ -3212,18 +3254,22 @@ mod tests {
         let repo = Repo::with_stack();
         let core_rpc = CoreRpcHandler::new();
         let tells = TellsAllWork::default();
-        let ask = |name: &str| {
+        let ask_with = |name: &str, has_files| {
             let (sender, answer) = unbounded();
             let asked = WorkAsked {
                 id: WorkId::Branch(format!("refs/heads/{name}")),
-                has_files: false,
+                has_files,
                 answer: Box::new(move |work| sender.send(work).unwrap()),
             };
             tells.files_of(asked, &repo.root, &core_rpc);
             let answer = answer.recv_timeout(Duration::from_secs(20));
             answer.unwrap().unwrap()
         };
+        let ask = |name: &str| ask_with(name, false);
         let low = ask("low").unwrap();
+        let with_files = ask_with("low", true).unwrap();
+        assert_eq!(with_files.content, low.content);
+        assert!(!with_files.files.is_empty());
         assert_eq!(
             Some(&low.content),
             seen(&repo, &repo.root)["low"].content.as_ref()
