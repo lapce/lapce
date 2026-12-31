@@ -1425,6 +1425,14 @@ pub fn the_status_bar_tells_the_place_in_the_old_text() {
     lapce.settle();
     lapce.type_keys("1");
     lapce.settle();
+    let previewed = read_first_tab(&lapce, |tab| {
+        let left = tab.main_split.active_diff().unwrap().left;
+        let preview = &tab.palette.preview_editor;
+        let offset = preview.cursor().with_untracked(|cursor| cursor.offset());
+        std::rc::Rc::ptr_eq(&preview.doc(), &left.doc())
+            .then(|| preview.editor.line_of_offset(offset))
+    });
+    assert_eq!(previewed, Some(0), "the old text at its first line");
     lapce.press_key("Enter", &[]);
     lapce.settle();
     let outline = lapce.snapshot();

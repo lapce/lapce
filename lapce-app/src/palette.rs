@@ -1728,11 +1728,13 @@ impl PaletteData {
                     let path = doc
                         .content
                         .with_untracked(|content| content.path().cloned());
-                    let path = match path {
-                        Some(path) => path,
-                        None => return,
-                    };
                     self.preview_editor.update_doc(doc);
+                    // The old side of a difference has none.
+                    let Some(path) = path else {
+                        let position = EditorPosition::Line(*line);
+                        self.preview_editor.go_to_position(position, None, None);
+                        return;
+                    };
                     self.preview_editor.go_to_location(
                         EditorLocation {
                             path,
