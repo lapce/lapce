@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_app::{
     command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
+    panel::review_view::text_width,
     workspace::LapceWorkspace,
 };
 use lapce_core::process::Start as _;
@@ -424,7 +425,7 @@ pub fn a_line_of_a_worktree_that_waits_has_try_again_and_no_cross() {
     assert_eq!(has(&o), [false, true, true], "{o}");
     std::fs::remove_dir(&place).unwrap();
     lapce.click_node(again);
-    let is_back = "Label value=\"in stays: it is at its place again.\"";
+    let is_back = "Label value=\"in is back.\"";
     let o = lapce.wait_for("it is back", |o| has_node(o, is_back));
     assert_eq!(has(&o), [true, false, true], "{o}");
     let env = std::fs::read_to_string(place.join(".env")).unwrap();
@@ -964,6 +965,65 @@ pub fn an_undo_goes_on_in_another_window_tab_as_its_own_closes() {
     lapce.wait_for("no line", |o| !o.contains("are back"));
 }
 
+/// It is asked for once a window tab of its own repository is there.
+pub fn an_undo_waits_for_a_window_tab_of_its_repository() {
+    let (merged, place) = two();
+    let repo = merged.repo();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    let [other, foreign] =
+        ["other", "foreign"].map(|name| beside(&lapce.fixture, name));
+    let to = other.to_str().unwrap();
+    git_in(&repo, &["worktree", "add", "-q", "--detach", to, "main"]);
+    std::fs::create_dir(&foreign).unwrap();
+    git_in(&foreign, &["init", "-q", "-b", "main"]);
+    commit(&foreign, "a.txt", "First", 60);
+    turn_tab_of(&mut lapce, Some(&foreign));
+    let go_to = |lapce: &Lapce, tab: usize| {
+        lapce.with_app(move |app| {
+            for window in app.windows.get_untracked().values() {
+                window.active.set(tab);
+            }
+        });
+    };
+    go_to(&lapce, 1);
+    open_panel(&mut lapce);
+    lapce.settle();
+    let is_known = lapce.with_app(|app| {
+        let tab = app.window_tabs().pop().unwrap();
+        let repository = tab.all_work.repository.get_untracked();
+        repository.is_some_and(|found| found.is_ok())
+    });
+    assert!(is_known, "{}", lapce.snapshot());
+    go_to(&lapce, 0);
+    let lock = lock_notes(&lapce);
+    read_first_tab(&lapce, |tab| {
+        let id = tab.clean_up.lines().remove(0);
+        tab.clean_up.undo(&id);
+    });
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            let index = Some(0);
+            window.run_window_command(WindowCommand::CloseWorkspaceTab { index });
+        }
+    });
+    drop(lock);
+    pass_time(&mut lapce, 1);
+    let of_line = lapce.with_app(|app| {
+        let all = app.window_tabs().pop().unwrap().clean_up.all.clone();
+        let line = all.lines.by_key(all.lines.keys().remove(0));
+        (line.asked().get_untracked(), line.failed().get_untracked())
+    });
+    assert_eq!(of_line, (None, None), "nobody else has asked");
+    turn_tab_of(&mut lapce, Some(&other));
+    go_to(&lapce, 1);
+    open_panel(&mut lapce);
+    lapce.wait_for("undone", |o| {
+        has_node(o, "Label value=\"2 branches and 1 worktree are back.\"")
+    });
+    assert!(place.join(".env").exists());
+}
+
 /// Another Lapce can close it, or let go of it after its time.
 pub fn a_line_that_nobody_knows_any_more_goes() {
     let (merged, _) = two();
@@ -1040,6 +1100,85 @@ pub fn escape_and_cancel_leave_all_as_it_is() {
     lapce.click_node("Button \"Cancel\"");
     lapce.wait_for("the list at last", |o| is_out(o) && has_keys(o));
     assert_eq!(state(&repo), before);
+}
+
+/// A tick that a person took is not known any more as it is opened anew.
+pub fn an_untouched_list_opens_after_escape() {
+    let mut merged = Merged::new();
+    merged.branch("bare", "Without a folder", 3);
+    let repo = merged.repo();
+    let mut lapce = start(merged.fixture);
+    let [taken, first] = ["[ ]", "[x]"].map(|is| with_box(is, BARE));
+    let open = |lapce: &mut Lapce| {
+        read_first_tab(lapce, |tab| {
+            tab.run_workbench_command(LapceWorkbenchCommand::CleanUp, None);
+        });
+        wait_for_boxes(lapce, "at first", &[&first]);
+    };
+    open(&mut lapce);
+    lapce.press_key("Space", &[]);
+    wait_for_boxes(&mut lapce, "none", &[&taken]);
+    // It is looked at once more, with the tick as it is now.
+    let git = |args: &[&str]| git_in(&repo, args).trim().to_string();
+    let of_main = ["commit-tree", "main^{tree}", "-p", "main"];
+    let late = git(&[&of_main[..], &["-m", "Late"]].concat());
+    git(&["branch", "late", &late]);
+    let merge = git(&[&of_main[..], &["-p", &late, "-m", "Merge"]].concat());
+    git(&["update-ref", "refs/heads/main", &merge]);
+    // It has nothing told of it, so it is none of `boxes`.
+    lapce.wait_for("another", |o| o.contains("ListBoxOption \"late\""));
+    wait_for_boxes(&mut lapce, "none still", &[&taken]);
+    lapce.press_key("Escape", &[]);
+    lapce.wait_for("the list of all work", |o| boxes(o).is_empty());
+    open(&mut lapce);
+}
+
+pub fn a_worktree_whose_folder_is_gone_has_no_size() {
+    let mut merged = Merged::new();
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    std::fs::remove_dir_all(&place).unwrap();
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "1 merged");
+    let row = "[ ] Pull request 4101, With a folder: in. Its folder is not there.";
+    wait_for_boxes(&mut lapce, "what it says", &[row]);
+    let o = lapce.wait_for("its folder", |o| !o.contains("Looking"));
+    assert_eq!(boxes(&o), [row]);
+    assert!(has_node(&o, "Label value=\"Delete\""), "{o}");
+    assert!(has_node(&o, "Button \"Delete\""), "{o}");
+}
+
+/// The name in the first is cut for it, and none of the words.
+pub fn what_a_row_has_no_room_for_is_counted() {
+    let mut merged = Merged::new();
+    let repo = merged.repo();
+    merged.branch("under", "Stood on", 8);
+    let above = "a-branch-with-a-name-for-which-no-panel-has-the-room";
+    git_in(&repo, &["checkout", "-q", "-b", above, "under"]);
+    commit(&repo, "on.txt", "On it", 60);
+    git_in(&repo, &["checkout", "-q", "work"]);
+    let place = merged.worktree("under");
+    std::fs::write(place.join(".env"), "KEY=1\n").unwrap();
+    age(&place);
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "1 merged");
+    let ends = "\u{2026} stands on it\"";
+    let more = match SEES_PROGRAMS {
+        true => "Label value=\"+1\"",
+        false => "Label value=\"+2\"",
+    };
+    let o = lapce.wait_for("why", |o| o.contains(ends) && has_node(o, more));
+    let line = o.lines().find(|line| line.contains(ends)).unwrap();
+    let words = line.split("value=\"").nth(1).unwrap();
+    let words = words.split('"').next().unwrap().to_string();
+    let (x, _, width, _) = bounds(line).unwrap();
+    let needs = lapce.with_app(move |app| {
+        let config = app.window_tabs()[0].common.config.get_untracked();
+        text_width(&words, &config)
+    });
+    assert!(needs <= width + 1.0, "{needs} in {width}: {line}");
+    let more = find_node(&o, more).and_then(bounds).unwrap();
+    assert!(more.0 >= x + width, "{o}");
 }
 
 pub fn much_room_is_said_while_the_row_is_closed() {

@@ -344,7 +344,7 @@ impl Reason {
             Self::LeftOut(names) => format!("{} not in git", some_of(names)),
             Self::Closed => "closed without a merge".to_string(),
             Self::StoodOnBy(_) => format!("{name} stands on it"),
-            Self::ChangedToday => "changed in the last day".to_string(),
+            Self::ChangedToday => "changed recently".to_string(),
             Self::ProgramsNotSeen => "can't see what runs in it".to_string(),
         }
     }

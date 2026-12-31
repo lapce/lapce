@@ -13,7 +13,7 @@ use floem::{
 };
 use floem_store::Store;
 use lapce_rpc::{
-    clean_up::{How, Piece, Reason, Tick, Why, all_of},
+    clean_up::{How, Piece, Reason, Tick, ToGo, Why, all_of},
     github::clean,
     source_control::WorkId,
 };
@@ -104,6 +104,8 @@ struct HeadButton {
     is_enabled: Rc<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
     hold: Option<Hold>,
+    /// The least width is that of these words.
+    room_for: &'static str,
     config: Config,
 }
 
@@ -117,12 +119,18 @@ impl HeadButton {
             is_enabled: Rc::new(|| true),
             on_press: Box::new(|| {}),
             hold: None,
+            room_for: "",
             config,
         }
     }
 
     fn hold(mut self, hold: Hold) -> Self {
         self.hold = Some(hold);
+        self
+    }
+
+    fn room_for(mut self, words: &'static str) -> Self {
+        self.room_for = words;
         self
     }
 
@@ -159,6 +167,7 @@ impl IntoView for HeadButton {
             is_enabled,
             on_press,
             hold,
+            room_for,
             config,
         } = self;
         let (of_press, of_style) = (is_enabled.clone(), is_enabled.clone());
@@ -176,7 +185,10 @@ impl IntoView for HeadButton {
         let off_pointer = tells(|hold| hold.is_off.set(true));
         Stack::horizontal()
             .children((
-                Label::new(move || name()),
+                Label::new(move || name()).style(move |s| {
+                    let least = text_width(room_for, &config.get());
+                    s.apply_if(!room_for.is_empty(), |s| s.min_width(least))
+                }),
                 Label::new(key).style(move |s| {
                     s.margin_left(8.0)
                         .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
@@ -227,6 +239,8 @@ impl IntoView for HeadButton {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Head {
     sum: Sum,
+    /// Those of `sum`, so that a press takes what its button has in its words.
+    to_go: Vec<ToGo>,
     /// What git leaves out in them.
     to_trash: Vec<String>,
     /// How many folders are still walked through.
@@ -247,6 +261,10 @@ impl Head {
             }
             let size = row.walked.as_ref().map_or(0, |walked| walked.size);
             head.sum.add(row.can_go.worktree.is_some(), size);
+            head.to_go.push(ToGo {
+                can_go: row.can_go.clone(),
+                walked: row.walked.clone(),
+            });
             for reason in row.against() {
                 if let Reason::LeftOut(names) = reason {
                     head.to_trash.extend(names.iter().map(|name| clean(name)));
@@ -356,7 +374,10 @@ impl IntoView for CleanUpList {
             .enabled(move || {
                 !is_asked.get() && head.with(|head| head.sum.branches > 0)
             })
-            .on_press(move || of_press.delete())
+            .on_press(move || {
+                of_press.delete(head.with_untracked(|head| head.to_go.clone()));
+            })
+            .room_for("Delete 100")
             .hold(hold.clone())
             .into_view()
         };
@@ -861,7 +882,16 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
     let gone = sum(|how| *how == How::Gone);
     let back = sum(|how| *how == How::CameBack);
     let cannot = sum(|how| matches!(how, How::CannotComeBack(_)));
+    // After an undo that is told of all.
+    let back_at_last = match back.branches {
+        0 => sum(|how| *how == How::Stays(Why::IsBack)),
+        _ => Sum::default(),
+    };
     let waits = of.pieces.iter().any(|piece| piece.waits_in.is_some());
+    let are = |sum: Sum| match (sum.branches, sum.worktrees) {
+        (1, 0) => "is",
+        _ => "are",
+    };
     let plain = |text: String| Said::new(Kind::Plain, text);
     let only = |said: Said| Told {
         said,
@@ -896,7 +926,7 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
         _ if back.branches > 0 => None,
         How::Stays(Why::ChangedSince) => Some("changed since.".into()),
         How::Stays(Why::Ended) => Some("Lapce ended meanwhile.".into()),
-        How::Stays(Why::IsBack) => Some("it is at its place again.".into()),
+        How::Stays(Why::IsBack) => None,
         How::Stays(Why::Failed(why)) => Some(shown(why).into()),
         _ => None,
     });
@@ -917,19 +947,28 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
     let mut texts: Vec<Text> = Vec::new();
     match () {
         () if back.branches > 0 => {
-            let are = match (back.branches, back.worktrees) {
-                (1, 0) => "is",
-                _ => "are",
-            };
-            texts.push(format!("{} {are} back.", back.words()).into());
+            texts.push(format!("{} {} back.", back.words(), are(back)).into());
+            if gone.branches > 0 {
+                let words = gone.words();
+                texts.push(format!("{words} {} still deleted.", are(gone)).into());
+            }
         }
         () if gone.branches > 0 => {
             texts.push(format!("Deleted {}.", gone.words_with_size()).into());
         }
-        () if cannot_yet.is_empty() => {
+        () if cannot_yet.is_empty() && back_at_last.branches == 0 => {
             texts.push("Nothing was deleted.".into());
         }
         () => {}
+    }
+    match back_at_last.branches {
+        0 => {}
+        1 => {
+            let is_it = |piece: &&Piece| piece.how == How::Stays(Why::IsBack);
+            let names = of.pieces.iter().filter(is_it).map(short);
+            texts.extend(names.map(|name| format!("{name} is back.").into()));
+        }
+        _ => texts.push(format!("{} are back.", back_at_last.words()).into()),
     }
     let mut names: Vec<_> = of
         .pieces
@@ -1243,6 +1282,8 @@ mod tests {
             bytes: 2_000_000_000,
         };
         assert_eq!(head.sum, sum);
+        let ids: Vec<_> = head.to_go.iter().map(|of| of.can_go.id.clone()).collect();
+        assert_eq!(ids, [branch("a"), branch("b")]);
         let ok = Some(Ok(()));
         assert_eq!(
             head.words(ok.as_ref()),
@@ -1414,9 +1455,31 @@ mod tests {
             &[],
         );
         let is_back = piece("a", true, How::Stays(Why::IsBack));
-        let said =
-            plain("Nothing was deleted.").more("a stays: it is at its place again.");
-        is_told(&[is_back], None, said, &[]);
+        is_told(
+            std::slice::from_ref(&is_back),
+            None,
+            plain("a is back."),
+            &[],
+        );
+        let two = [is_back.clone(), is_back.clone()];
+        let said = plain("2 branches and 2 worktrees are back.");
+        is_told(&two, None, said, &[]);
+        let gone = piece("b", false, How::Gone);
+        let said = plain("Deleted 1 branch.").more("a is back.").action("Undo");
+        is_told(&[is_back, gone], None, said, &[]);
+        let mut gone = piece("b", true, How::Gone);
+        gone.left_out = Some("/home/ann/y".into());
+        gone.left_out_names = vec![".env".to_string()];
+        let came = piece("a", false, How::CameBack);
+        let said = plain("1 branch is back.")
+            .more("1 branch and 1 worktree are still deleted.")
+            .more(".env goes to the trash when you close this.")
+            .action("Undo");
+        is_told(&[came.clone(), gone], None, said, &[]);
+        let said = plain("1 branch is back.")
+            .more("1 branch is still deleted.")
+            .action("Undo");
+        is_told(&[came, piece("b", false, How::Gone)], None, said, &[]);
         let why = Text::from("~/b is there again")
             .whole("~/b is there again. Its worktree waits in ~/x".to_string());
         let group = Group {

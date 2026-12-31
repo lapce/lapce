@@ -1085,22 +1085,8 @@ impl CleanUpData {
     }
 
     /// Those that are ticked, tracked.
-    pub fn to_go(&self) -> Vec<ToGo> {
-        self.rows.with(|rows| {
-            let ticked = rows
-                .iter()
-                .filter(|row| row.is_ticked && row.can_be_ticked());
-            ticked
-                .map(|row| ToGo {
-                    can_go: row.can_go.clone(),
-                    walked: row.walked.clone(),
-                })
-                .collect()
-        })
-    }
-
-    pub fn delete(&self) {
-        let (what, to_go) = (self.what_now(), Effect::untrack(|| self.to_go()));
+    pub fn delete(&self, to_go: Vec<ToGo>) {
+        let what = self.what_now();
         if to_go.is_empty() || self.is_asked.get_untracked() {
             return;
         }
