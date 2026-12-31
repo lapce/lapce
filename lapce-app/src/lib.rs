@@ -74,6 +74,7 @@ pub mod wave;
 pub mod web_link;
 pub mod window;
 pub mod window_tab;
+pub mod work_search;
 pub mod workspace;
 
 #[cfg(windows)]

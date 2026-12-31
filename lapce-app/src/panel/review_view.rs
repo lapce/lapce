@@ -15,7 +15,7 @@ use floem::{
         Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
     style::{CursorStyle, FlexWrap, Style},
-    text::{Attrs, AttrsList, TextLayout},
+    text::{Attrs, AttrsList, FontWeight, TextLayout},
     ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
     views::{
         Decorators, Empty, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
@@ -832,9 +832,19 @@ impl IntoView for Message {
 
 /// How wide a label of `text` is in the font of the panels.
 pub fn text_width(text: &str, config: &LapceConfig) -> f64 {
+    width_in(text, config, FontWeight::NORMAL)
+}
+
+/// As [`text_width`], of what is lit in it.
+pub fn bold_width(text: &str, config: &LapceConfig) -> f64 {
+    width_in(text, config, FontWeight::BOLD)
+}
+
+fn width_in(text: &str, config: &LapceConfig, weight: FontWeight) -> f64 {
     let family = config.ui.font_family();
     let attrs = Attrs::new()
         .family(&family)
+        .weight(weight)
         .font_size(config.ui.font_size() as f32);
     let layout = TextLayout::new_with_text(text, AttrsList::new(attrs), None);
     layout.size().width + LABEL_SLACK

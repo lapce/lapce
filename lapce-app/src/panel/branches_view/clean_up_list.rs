@@ -11,7 +11,7 @@ use floem::{
     ui_events::keyboard::{Key, NamedKey},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
 };
-use floem_store::Store;
+use floem_store::{Field, Store};
 use lapce_rpc::{
     clean_up::{How, Piece, Reason, Tick, ToGo, Why, all_of},
     github::clean,
@@ -309,6 +309,8 @@ impl Head {
 pub(super) struct CleanUpList {
     tab: Rc<WindowTabData>,
     panel_width: RwSignal<f64>,
+    /// The keys that come to the panel are the list's while it is there.
+    panel_has_keys: RwSignal<bool>,
 }
 
 impl CleanUpList {
@@ -316,11 +318,17 @@ impl CleanUpList {
         Self {
             tab,
             panel_width: RwSignal::new(f64::INFINITY),
+            panel_has_keys: RwSignal::new(false),
         }
     }
 
     pub(super) fn panel_width(mut self, width: RwSignal<f64>) -> Self {
         self.panel_width = width;
+        self
+    }
+
+    pub(super) fn takes_keys_as(mut self, panel_has_keys: RwSignal<bool>) -> Self {
+        self.panel_has_keys = panel_has_keys;
         self
     }
 }
@@ -342,7 +350,11 @@ impl IntoView for CleanUpList {
     type Intermediate = Stack;
 
     fn into_intermediate(self) -> Stack {
-        let Self { tab, panel_width } = self;
+        let Self {
+            tab,
+            panel_width,
+            panel_has_keys,
+        } = self;
         let config = tab.common.config;
         let data = tab.clean_up.clone();
         let rows = data.rows;
@@ -393,8 +405,8 @@ impl IntoView for CleanUpList {
         let list_id = list.id();
         let is_open = data.is_open;
         Effect::new(move |was_open: Option<bool>| {
-            let is_open = is_open.get();
-            if is_open && was_open == Some(false) {
+            let (is_open, has_keys) = (is_open.get(), panel_has_keys.get());
+            if is_open && (was_open == Some(false) || has_keys) {
                 list_id.request_focus();
             }
             is_open
@@ -502,7 +514,7 @@ impl IntoView for CleanUpList {
 
 struct GoList {
     data: CleanUpData,
-    work: Store<Vec<WorkRow>>,
+    work: Field<Vec<WorkRow>>,
     panel_width: RwSignal<f64>,
     /// What Tab leads to.
     after: ViewId,
@@ -640,7 +652,7 @@ fn words_that_fit(
 /// A branch with its box, in two lines.
 struct GoRowView {
     row: Store<Vec<GoRow>>,
-    work: Store<Vec<WorkRow>>,
+    work: Field<Vec<WorkRow>>,
     id: WorkId,
     panel_width: RwSignal<f64>,
     has_keys: Box<dyn Fn() -> bool>,

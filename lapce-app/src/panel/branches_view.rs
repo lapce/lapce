@@ -9,7 +9,8 @@ use floem::{
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
     menu::Menu,
     reactive::{
-        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
     },
     style::{CursorStyle, Style},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
@@ -18,7 +19,7 @@ use floem::{
     },
     window::Window,
 };
-use floem_store::Store;
+use floem_store::Field;
 use lapce_rpc::{
     github::{Checks, PullRequestState, clean},
     source_control::{
@@ -27,12 +28,14 @@ use lapce_rpc::{
 };
 
 use self::clean_up_list::{CleanUpLines, CleanUpList};
+use self::looked::{Help, search_at_github};
+use self::search_field::{Move, Moves, SearchField};
 use super::{
     github_note::{self, GithubNote},
     kind::PanelKind,
     review_view::{
         Counts, GAP, Kind, ListKey, Message, MessageButton, PADDING, RowParts, Said,
-        counts_width, list_key, text_width,
+        bold_width, counts_width, list_key, text_width,
     },
 };
 use crate::{
@@ -43,13 +46,17 @@ use crate::{
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{focused_by_a_press, navigable},
+    focus_text::{FocusText, focus_text},
     review::{Step, comment_list::bar_of_keys},
     short_name::end_that_fits,
     title_name::PrState,
     window_tab::{Focus, WindowTabData},
+    work_search::{Marks, Query, Searched, in_sight, take_keys},
 };
 
 mod clean_up_list;
+mod looked;
+mod search_field;
 
 type Config = ReadSignal<Arc<LapceConfig>>;
 
@@ -117,23 +124,43 @@ impl IntoView for BranchesPanel {
         };
         let not_in_clean_up =
             move |s: Style| s.apply_if(is_cleaned.get(), |s| s.hide());
-        let note = GithubNote::new(&tab).into_view();
+        let note = GithubNote::new(&tab);
+        let has_buttons = note.has_buttons();
+        let is_told_why = note.is_shown();
         let note = Stack::new()
-            .children(note)
+            .children(note.into_view())
             .style(move |s| not_in_clean_up(s.width_full().flex_shrink(0.0f32)));
         let lines = CleanUpLines::new(tab.clone()).into_view();
-        let clean_up = CleanUpList::new(tab.clone()).panel_width(width).into_view();
+        let is_focused = RwSignal::new(false);
+        let clean_up = CleanUpList::new(tab.clone())
+            .takes_keys_as(is_focused)
+            .panel_width(width)
+            .into_view();
         let clean_up = Stack::new()
             .children(clean_up)
             .style(move |s| s.size_full().apply_if(!is_cleaned.get(), |s| s.hide()));
-        let has_list =
-            move || in_place_of_list.with(Option::is_none) && !is_cleaned.get();
-        let list = WorkList::new(tab).panel_width(width).into_view();
+        let search = tab.all_work.search;
+        let has_list = Memo::new(move |_| {
+            in_place_of_list.with(Option::is_none) && !is_cleaned.get()
+        });
+        Effect::new(move |_| search.is_shown().set(has_list.get()));
+        let list = WorkList::new(tab.clone(), has_buttons)
+            .told_why_over_it(is_told_why)
+            .panel_width(width);
+        let moves = list.moves.clone();
+        let list = list.into_view();
         let list_id = list.id();
-        let is_focused = RwSignal::new(false);
+        let field = SearchField::new(
+            &tab,
+            moves,
+            move || list_id.request_focus(),
+            has_buttons,
+        )
+        .into_view()
+        .style(move |s| s.apply_if(!has_list.get(), |s| s.hide()));
         // The keys that come to the panel are the list's, also once there is one.
         Effect::new(move |_| {
-            if has_list() && is_focused.get() {
+            if has_list.get() && is_focused.get() {
                 list_id.request_focus();
             }
         });
@@ -144,10 +171,10 @@ impl IntoView for BranchesPanel {
             s.width_full()
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)
-                .apply_if(!has_list(), |s| s.hide())
+                .apply_if(!has_list.get(), |s| s.hide())
         });
         Stack::new()
-            .children((note, lines, message, list, clean_up))
+            .children((field, note, lines, message, list, clean_up))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
                 let now = event.new_box.width();
                 if width.get_untracked() != now {
@@ -212,7 +239,10 @@ struct Order {
 
 impl Order {
     /// The work of the window stands in the list, merged or not.
-    fn of(rows: &[WorkRow], own: Option<&RowId>) -> Self {
+    fn of<'a>(
+        rows: impl IntoIterator<Item = &'a WorkRow>,
+        own: Option<&RowId>,
+    ) -> Self {
         let mut order = Self::default();
         for row in rows {
             let list = match row {
@@ -228,12 +258,13 @@ impl Order {
 
     /// The rows of `self` where they stood in `before`, and the new ones at the end.
     fn keep_places_of(self, before: &Order) -> Self {
-        let has = |order: &Order, id: &RowId| {
-            let mut lists = [&order.list, &order.others, &order.done].into_iter();
-            lists.any(|list| list.contains(id))
+        let all = |order: &Order| {
+            let lists = [&order.list, &order.others, &order.done].into_iter();
+            lists.flatten().cloned().collect::<HashSet<_>>()
         };
+        let (of_now, of_before) = (all(&self), all(before));
         let stay = |of: &[RowId]| {
-            let stay = of.iter().filter(|id| has(&self, id));
+            let stay = of.iter().filter(|id| of_now.contains(*id));
             stay.cloned().collect::<Vec<_>>()
         };
         let mut order = Self {
@@ -241,11 +272,15 @@ impl Order {
             others: stay(&before.others),
             done: stay(&before.done),
         };
-        let is_new = |id: &RowId| !has(before, id);
+        let is_new = |id: &RowId| !of_before.contains(id);
         order.list.extend(self.list.into_iter().filter(is_new));
         order.others.extend(self.others.into_iter().filter(is_new));
         order.done.extend(self.done.into_iter().filter(is_new));
         order
+    }
+
+    fn is_empty(&self) -> bool {
+        self.list.is_empty() && self.others.is_empty() && self.done.is_empty()
     }
 
     fn items(&self, shown: Shown, own: Option<&RowId>) -> Rc<[Item]> {
@@ -269,6 +304,7 @@ impl Order {
         if shown.done {
             items.extend(self.done.iter().map(work));
         }
+        items.extend(shown.is_looked_through.then_some(Item::Looked));
         items.into()
     }
 }
@@ -281,6 +317,8 @@ struct Shown {
     /// Whether some of the others are not known yet.
     has_more: bool,
     done: bool,
+    /// Whether the last row says how far they were looked through for a search.
+    is_looked_through: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -293,6 +331,8 @@ enum Item {
     More(usize),
     /// The row that opens and closes what is merged or closed.
     Done,
+    /// How far the pull requests of others were looked through for a search.
+    Looked,
 }
 
 struct Items(Rc<[Item]>);
@@ -307,23 +347,35 @@ impl VirtualVector<Item> for Items {
     }
 }
 
-/// Where the keys are: at `wanted`, or where that was if it has gone, and before any was wanted at
-/// the work of the window.
+/// Where the keys are before any row was wanted.
+#[derive(Clone, Copy)]
+enum Begins<'a> {
+    AtOwn(Option<&'a RowId>),
+    /// At the first one that matches, and then they stay there.
+    AtMatch,
+}
+
+/// Where the keys are: at `wanted`, or where that was if it has gone.
 fn at(
     items: &[Item],
     before: Option<&(usize, Item)>,
     wanted: Option<&Item>,
-    own: Option<&RowId>,
+    begins_at: Begins,
 ) -> Option<(usize, Item)> {
     let place = |of: &Item| items.iter().position(|item| item == of);
     let last = items.len().checked_sub(1)?;
-    let at = match wanted {
-        Some(wanted) => place(wanted)
+    let is_work = |item: &Item| matches!(item, Item::Work(_));
+    let at = match (wanted, begins_at) {
+        (None, Begins::AtOwn(own)) => own
+            .and_then(|own| place(&Item::Work(own.clone())))
+            .unwrap_or(0),
+        (None, Begins::AtMatch) if before.is_none_or(|(_, of)| !is_work(of)) => {
+            items.iter().position(is_work).unwrap_or(0)
+        }
+        (wanted, _) => wanted
+            .and_then(place)
             .or_else(|| before.and_then(|(_, item)| place(item)))
             .or(before.map(|(at, _)| *at))
-            .unwrap_or(0),
-        None => own
-            .and_then(|own| place(&Item::Work(own.clone())))
             .unwrap_or(0),
     }
     .min(last);
@@ -337,21 +389,29 @@ struct WorkList {
     /// Whether what is merged or closed is.
     shows_done: RwSignal<bool>,
     wanted: RwSignal<Option<Item>>,
+    moves: Moves,
     has_keys: RwSignal<bool>,
     /// Whether a key was used since the list has them. A panel that opens has them before the
     /// worktrees are told, which then go to their places.
     has_used_keys: RwSignal<bool>,
     /// Whether the pointer moved here and is here still.
     is_under_pointer: RwSignal<bool>,
+    /// Whether there are buttons between the field of the search and the list.
+    has_buttons_over: Memo<bool>,
+    /// Whether the line over it says why GitHub did not answer.
+    is_told_why: Memo<bool>,
 }
 
 impl WorkList {
-    fn new(tab: Rc<WindowTabData>) -> Self {
+    fn new(tab: Rc<WindowTabData>, has_buttons_over: Memo<bool>) -> Self {
         Self {
             tab,
+            has_buttons_over,
+            is_told_why: Memo::new(|_| false),
             panel_width: RwSignal::new(f64::INFINITY),
             shows_done: RwSignal::new(false),
             wanted: RwSignal::new(None),
+            moves: Moves::default(),
             has_keys: RwSignal::new(false),
             has_used_keys: RwSignal::new(false),
             is_under_pointer: RwSignal::new(false),
@@ -360,6 +420,11 @@ impl WorkList {
 
     fn panel_width(mut self, width: RwSignal<f64>) -> Self {
         self.panel_width = width;
+        self
+    }
+
+    fn told_why_over_it(mut self, is_told: Memo<bool>) -> Self {
+        self.is_told_why = is_told;
         self
     }
 
@@ -423,31 +488,74 @@ impl WorkList {
         })
     }
 
-    /// Whether the row `item` is open, if it is one that opens.
-    fn is_open(&self, item: &Item) -> Option<RwSignal<bool>> {
-        match item {
-            Item::Others => Some(self.tab.all_work.shows_others),
-            Item::Done => Some(self.shows_done),
-            Item::Work(_) | Item::More(_) => None,
-        }
+    /// Whether the row `item` is open, if it is one that opens, tracked. Under a text both are, until
+    /// one is closed.
+    fn is_open(&self, item: &Item) -> Option<bool> {
+        let search = self.tab.all_work.search;
+        let (at, is_open) = match item {
+            Item::Others => (0, self.tab.all_work.shows_others),
+            Item::Done => (1, self.shows_done),
+            Item::Work(_) | Item::More(_) | Item::Looked => return None,
+        };
+        let is_searched =
+            search.text().with(|text| Query::from_text(text).is_some());
+        Some(match is_searched {
+            true => !search.closed().get()[at],
+            false => is_open.get(),
+        })
     }
 
     fn set_open(&self, item: &Item, opens: bool) {
-        let Some(is_open) = self.is_open(item) else {
-            return;
-        };
-        if is_open.get_untracked() == opens {
+        let is_open = Effect::untrack(|| self.is_open(item));
+        if is_open.is_none_or(|is_open| is_open == opens) {
             return;
         }
-        is_open.set(opens);
-        if opens && *item == Item::Others {
-            self.tab.all_work.ask_for_others_anew();
+        let all_work = &self.tab.all_work;
+        let is_others = *item == Item::Others;
+        let search = all_work.search;
+        let is_word = |text: &String| Query::from_text(text).is_some();
+        if search.text().with_untracked(is_word) {
+            let at = if is_others { 0 } else { 1 };
+            search.closed().update(|closed| closed[at] = !opens);
+        } else if is_others {
+            all_work.shows_others.set(opens);
+            if opens {
+                all_work.ask_for_others_anew();
+            }
+        } else {
+            self.shows_done.set(opens);
         }
     }
 
     fn toggle(&self, item: &Item) {
-        if let Some(is_open) = self.is_open(item) {
-            self.set_open(item, !is_open.get_untracked());
+        if let Some(is_open) = Effect::untrack(|| self.is_open(item)) {
+            self.set_open(item, !is_open);
+        }
+    }
+
+    fn enter(&self, item: &Item) {
+        match item {
+            Item::Work(id) => self.open(id, false),
+            Item::More(_) => self.tab.all_work.try_for_others(),
+            Item::Others | Item::Done => self.toggle(item),
+            Item::Looked => self.help_the_search(),
+        }
+    }
+
+    /// What the button of the last row of a search does, if it has one.
+    fn help_the_search(&self) {
+        let all_work = &self.tab.all_work;
+        let help = all_work.looked.with_untracked(Help::from_looked);
+        match help {
+            Some(Help::Try) => all_work.try_to_search(),
+            Some(Help::Search(at)) => {
+                let text = all_work.search.text().get_untracked();
+                let command = self.tab.common.internal_command;
+                if let Some(uri) = search_at_github(&at, &text) {
+                    command.send(InternalCommand::OpenWebUri { uri });
+                }
+            }
+            None => {}
         }
     }
 
@@ -459,17 +567,31 @@ impl WorkList {
         items: &[Item],
         now: Option<(usize, Item)>,
     ) -> EventPropagation {
+        // Told each key, or a "g" from before the search would count.
+        let of_list = list_key(key, modifiers, had_g);
         let Some((at, item)) = now else {
             return EventPropagation::Continue;
         };
         let go = |to: usize| self.wanted.set(items.get(to).cloned());
+        let is_tab = matches!(key, Key::Named(NamedKey::Tab));
+        if goes_to_the_field(key, modifiers)
+            && !(is_tab && self.has_buttons_over.get_untracked())
+        {
+            let search = self.tab.all_work.search;
+            match is_tab {
+                true => search.has_keys().set(true),
+                false => take_keys(search),
+            }
+            return EventPropagation::Stop;
+        }
         let arrow = match key {
             Key::Named(NamedKey::ArrowLeft) => Some(false),
             Key::Named(NamedKey::ArrowRight) => Some(true),
             _ => None,
         };
         if let Some(opens) = arrow.filter(|_| modifiers.is_empty()) {
-            let opens_and_closes = |item: &Item| self.is_open(item).is_some();
+            let opens_and_closes =
+                |item: &Item| matches!(item, Item::Others | Item::Done);
             match items[..=at].iter().rposition(opens_and_closes) {
                 Some(head) if at == head => self.set_open(&item, opens),
                 Some(head) if !opens => go(head),
@@ -477,23 +599,44 @@ impl WorkList {
             }
             return EventPropagation::Stop;
         }
-        match list_key(key, modifiers, had_g) {
+        match of_list {
             ListKey::Step(Step::Next) => go((at + 1).min(items.len() - 1)),
+            // K would type itself there as it is held.
+            ListKey::Step(Step::Previous)
+                if at == 0 && matches!(key, Key::Named(_)) =>
+            {
+                self.tab.all_work.search.has_keys().set(true);
+            }
             ListKey::Step(Step::Previous) => go(at.saturating_sub(1)),
             ListKey::End { is_first: true } => go(0),
             ListKey::End { is_first: false } => go(items.len() - 1),
             ListKey::Enter => {
                 go(at);
-                match &item {
-                    Item::Work(id) => self.open(id, false),
-                    Item::More(_) => self.tab.all_work.try_for_others(),
-                    Item::Others | Item::Done => self.toggle(&item),
-                }
+                self.enter(&item);
             }
             ListKey::Waits => {}
             ListKey::Other => return EventPropagation::Continue,
         }
         EventPropagation::Stop
+    }
+}
+
+fn goes_to_the_field(key: &Key, modifiers: Modifiers) -> bool {
+    let of_find = match cfg!(target_os = "macos") {
+        true => Modifiers::META,
+        false => Modifiers::CONTROL,
+    };
+    match key {
+        // It is a big one with Caps Lock.
+        Key::Character(letter) if letter.eq_ignore_ascii_case("f") => {
+            modifiers == of_find
+        }
+        // It is on another key with Shift in some layouts.
+        Key::Character(letter) if letter == "/" => {
+            !modifiers.intersects(!Modifiers::SHIFT)
+        }
+        Key::Named(NamedKey::Tab) => modifiers == Modifiers::SHIFT,
+        _ => false,
     }
 }
 
@@ -507,6 +650,10 @@ impl IntoView for WorkList {
         let rows = self.tab.all_work.rows;
         let (has_keys, under) = (self.has_keys, self.is_under_pointer);
         let has_used_keys = self.has_used_keys;
+        let search = self.tab.all_work.search;
+        let query =
+            Memo::new(move |_| search.text().with(|text| Query::from_text(text)));
+        let has_query = Memo::new(move |_| query.with(Option::is_some));
         let own = Memo::new(move |_| {
             rows.with(|rows| {
                 let is_own = |row: &&WorkRow| {
@@ -515,41 +662,84 @@ impl IntoView for WorkList {
                 rows.iter().find(is_own).map(|row| row.id.clone())
             })
         });
-        let order = Memo::new(move |before: Option<&Order>| {
-            let now = rows.with(|rows| Order::of(rows, own.get().as_ref()));
-            match before.filter(|_| has_used_keys.get() || under.get()) {
-                Some(before) => now.keep_places_of(before),
+        // With what was searched for, which can be another before all of the rest has followed.
+        let order = Memo::new(move |before: Option<&(Option<Query>, Order)>| {
+            let (query, own) = (query.get(), own.get());
+            let matches = |row: &&WorkRow| {
+                let mut query = query.iter();
+                query.all(|query| query.matches(&Searched::from(*row)))
+            };
+            let now = rows
+                .with(|rows| Order::of(rows.iter().filter(matches), own.as_ref()));
+            let stands = query.is_some() || has_used_keys.get() || under.get();
+            let before = before.filter(|(of, _)| stands && *of == query);
+            let now = match before {
+                Some((_, before)) => now.keep_places_of(before),
                 None => now,
-            }
+            };
+            (query, now)
         });
         let others = self.tab.all_work.others;
-        let (shows_others, is_open) =
-            (self.tab.all_work.shows_others, self.shows_done);
+        let [of_others, of_done] = [Item::Others, Item::Done].map(|head| {
+            let it = self.clone();
+            Memo::new(move |_| it.is_open(&head) == Some(true))
+        });
+        let (shows_others, is_open) = (of_others, of_done);
         let of_others = Memo::new(move |_| {
             others.with(|others| (others.count > 0, others.more.is_some()))
         });
+        let looked = self.tab.all_work.looked;
+        let is_told_why = self.is_told_why;
+        let looked = Memo::new(move |_| {
+            let has_matches = order
+                .with(|(query, order)| query.is_some().then(|| !order.is_empty()))?;
+            let text = search.text().get();
+            others.with(|others| {
+                let is_told_why = is_told_why.get();
+                looked.with(|looked| {
+                    looked::note(looked, others, &text, has_matches, is_told_why)
+                })
+            })
+        });
+        let is_looked_through = Memo::new(move |_| looked.with(Option::is_some));
         let items = Memo::new(move |_| {
             let own = own.get();
             let (has_others, has_more) = of_others.get();
-            let shown = Shown {
-                has_others,
-                others: shows_others.get(),
-                has_more,
-                done: is_open.get(),
-            };
-            order.with(|order| order.items(shown, own.as_ref()))
+            order.with(|(query, order)| {
+                let is_searched = query.is_some();
+                let shown = Shown {
+                    has_others: match is_searched {
+                        true => !order.others.is_empty(),
+                        false => has_others,
+                    },
+                    others: shows_others.get(),
+                    has_more: has_more && !is_searched,
+                    done: is_open.get(),
+                    is_looked_through: is_looked_through.get(),
+                };
+                (query.clone(), order.items(shown, own.as_ref()))
+            })
         });
         let done = Memo::new(move |_| {
             let own = own.get();
             // The window's stands in the list while the row is closed.
             let is_out = |id: &RowId| !is_open.get() && Some(id) == own.as_ref();
-            let done = order.with(|order| order.done.clone());
-            let done: HashSet<_> =
-                done.into_iter().filter(|id| !is_out(id)).collect();
+            let done: HashSet<_> = order.with(|(_, order)| {
+                let done = order.done.iter().filter(|id| !is_out(id));
+                done.cloned().collect()
+            });
             rows.with(|rows| {
-                let done = rows.iter().filter(|row| done.contains(&row.id));
-                let closed = done.clone().filter(|row| row.is_closed()).count();
-                (done.count() - closed, closed)
+                let is_one = |row: &&WorkRow| {
+                    done.contains(&row.id)
+                        || has_query.get()
+                            && row.is_done()
+                            && !row.is_others
+                            && Some(&row.id) != own.as_ref()
+                };
+                let all = rows.iter().filter(is_one);
+                let closed = all.clone().filter(|row| row.is_closed()).count();
+                let of_all = (all.count() - closed, closed);
+                (has_query.get().then_some(done.len()), of_all)
             })
         });
         let clean_up = self.tab.clean_up.clone();
@@ -558,14 +748,29 @@ impl IntoView for WorkList {
         let can_clean_up = Memo::new(move |_| clean_up.has_any());
         let wanted = self.wanted;
         let used_keys = RwSignal::new(0_usize);
-        let at = Memo::new(move |before: Option<&Option<(usize, Item)>>| {
+        type At = (Option<Query>, Option<(usize, Item)>);
+        let at = Memo::new(move |before: Option<&At>| {
             let (wanted, own) = (wanted.get(), own.get());
-            let before = before.and_then(Option::as_ref);
-            items.with(|items| at(items, before, wanted.as_ref(), own.as_ref()))
+            items.with(|(query, items)| {
+                let before = before.filter(|(of, _)| of == query);
+                let before = before.and_then(|(_, at)| at.as_ref());
+                let begins_at = match query {
+                    Some(_) => Begins::AtMatch,
+                    None => Begins::AtOwn(own.as_ref()),
+                };
+                (query.clone(), at(items, before, wanted.as_ref(), begins_at))
+            })
         });
+        let focus = self.tab.common.focus;
+        let field_has_keys = Memo::new(move |_| {
+            search.has_keys().get()
+                && search.is_shown().get()
+                && focus.get() == Focus::Panel(PanelKind::Branches)
+        });
+        let has_bar = Memo::new(move |_| has_keys.get() || field_has_keys.get());
         let is_at = move |item: &Item| {
-            has_keys.get()
-                && at.with(|at| at.as_ref().is_some_and(|(_, at)| at == item))
+            has_bar.get()
+                && at.with(|(_, at)| at.as_ref().is_some_and(|(_, at)| at == item))
         };
         let height_of_why = RwSignal::new(0.0);
         let row = {
@@ -581,16 +786,27 @@ impl IntoView for WorkList {
                     };
                     let is_done = item == Item::Done;
                     let words = move || match is_done {
-                        false => by_others(others.with(|of| of.count)),
+                        false => {
+                            let found = order.with(|(query, order)| {
+                                query.as_ref().map(|_| order.others.len())
+                            });
+                            by_others(found, others.with(|of| of.count))
+                        }
                         true => {
                             let much = much.get().filter(|_| !is_open.get());
-                            merged_or_closed(done.get(), much)
+                            let (found, all) = done.get();
+                            merged_or_closed(found, all, much)
                         }
                     };
                     let clean_up = it.tab.clean_up.clone();
                     HeadRow::new(words, config)
                         .clean_up(
-                            move || is_done && is_open.get() && can_clean_up.get(),
+                            move || {
+                                is_done
+                                    && is_open.get()
+                                    && can_clean_up.get()
+                                    && !has_query.get()
+                            },
                             move || clean_up.open(),
                         )
                         .open(move || is_open.get())
@@ -611,19 +827,39 @@ impl IntoView for WorkList {
                         .into_view()
                         .style(move |s| s.min_height(line_height.get() as f32))
                 }
+                Item::Looked => {
+                    let it = it.clone();
+                    NoteRow::new(
+                        move || looked.get().unwrap_or_default(),
+                        height_of_why,
+                        config,
+                    )
+                    .has_keys(move || {
+                        let has_button = |note: &Option<RowNote>| {
+                            note.as_ref().is_some_and(|note| note.button.is_some())
+                        };
+                        // Alone and without one there is nothing to press.
+                        let is_alone = || items.with(|(_, items)| items.len() == 1);
+                        is_at(&item) && (looked.with(has_button) || !is_alone())
+                    })
+                    .on_press(move || it.help_the_search())
+                    .into_view()
+                    .style(move |s| s.min_height(line_height.get() as f32))
+                }
                 Item::Work(id) => {
                     let id = id.clone();
                     let [of_open, of_own, of_done] =
                         [id.clone(), id.clone(), id.clone()];
                     let (it, of_menu) = (it.clone(), (it.clone(), id.clone()));
-                    WorkRowView::new(id, rows, it.tab.all_work.now, config)
+                    WorkRowView::new(id, rows, it.tab.all_work.now, query, config)
                         .panel_width(it.panel_width)
                         .selected(move || {
                             own.with(|own| own.as_ref() == Some(&of_own))
                         })
                         .under_done(move || {
-                            let is_under =
-                                |order: &Order| order.done.contains(&of_done);
+                            let is_under = |(_, order): &(_, Order)| {
+                                order.done.contains(&of_done)
+                            };
                             is_open.get() && order.with(is_under)
                         })
                         .has_keys(move || is_at(&item))
@@ -649,8 +885,13 @@ impl IntoView for WorkList {
         let last_look = Cell::new((0, None));
         let shown = move || {
             let used = used_keys.get();
-            let (at, _) = at.get().filter(|_| has_keys.get())?;
-            let (head, more) = items.with_untracked(|items| {
+            let (_, at) = at.get();
+            let (at, item) = at.filter(|_| has_bar.get())?;
+            // How high it is is known once it is there.
+            if matches!(item, Item::More(_) | Item::Looked) {
+                height_of_why.track();
+            }
+            let (head, more) = items.with_untracked(|(_, items)| {
                 let more = items.iter().find(|item| matches!(item, Item::More(_)));
                 let head = items.iter().position(|item| *item == Item::Others);
                 (head, more.cloned())
@@ -661,14 +902,45 @@ impl IntoView for WorkList {
             let is_under = head.is_some_and(|head| at > head);
             (!has_come || !is_under).then_some(at)
         };
-        let list = VirtualStack::full(move || Items(items.get()), Item::clone, row)
-            .item_size_fn(move |item| match item {
-                Item::Work(_) => row_height(&config.get()),
-                Item::More(_) => line_height.get().max(height_of_why.get()),
-                Item::Others | Item::Done => line_height.get(),
-            })
-            .scroll_to_item(shown)
-            .style(|s| s.flex_col().width_full());
+        let list = VirtualStack::full(
+            move || Items(items.with(|(_, items)| items.clone())),
+            Item::clone,
+            row,
+        )
+        .item_size_fn(move |item| match item {
+            Item::Work(_) => row_height(&config.get()),
+            Item::More(_) | Item::Looked => {
+                line_height.get().max(height_of_why.get())
+            }
+            Item::Others | Item::Done => line_height.get(),
+        })
+        .scroll_to_item(shown)
+        .style(|s| s.flex_col().width_full());
+        let it = self.clone();
+        self.moves.on(move |to| {
+            let step = match to {
+                Move::Anew => {
+                    it.wanted.set(None);
+                    // For a list that was scrolled away from what is the first match still.
+                    used_keys.update(|used| *used += 1);
+                    return;
+                }
+                Move::Step(Step::Next) => 1,
+                Move::Step(Step::Previous) => -1,
+                Move::Enter => 0,
+            };
+            let (_, items) = items.get_untracked();
+            let (_, Some((at, item))) = at.get_untracked() else {
+                return;
+            };
+            if step == 0 {
+                it.enter(&item);
+                return;
+            }
+            let to = at.saturating_add_signed(step).min(items.len() - 1);
+            it.wanted.set(items.get(to).cloned());
+            used_keys.update(|used| *used += 1);
+        });
         let had_g = Cell::new(false);
         // A worktree that is made comes in front although the list was gone through meanwhile.
         let typing = self.tab.common.window_common.typing.clone();
@@ -683,8 +955,8 @@ impl IntoView for WorkList {
             .on_event(listener::KeyDown, move |_, key| {
                 typing.leave_out();
                 has_used_keys.set(true);
-                let items = items.get_untracked();
-                let at = at.get_untracked();
+                let (_, items) = items.get_untracked();
+                let (_, at) = at.get_untracked();
                 let heard = self.key(&key.key, key.modifiers, &had_g, &items, at);
                 used_keys.update(|used| *used += 1);
                 heard
@@ -711,21 +983,30 @@ impl IntoView for WorkList {
     }
 }
 
-fn by_others(count: usize) -> String {
+/// `found` is how many of them match what is searched for.
+fn by_others(found: Option<usize>, count: usize) -> String {
     let s = if count == 1 { "" } else { "s" };
-    format!("{count} pull request{s} by others")
+    match found {
+        Some(found) => format!("{found} of {count} by others"),
+        None => format!("{count} pull request{s} by others"),
+    }
 }
 
 /// `size` is what their worktrees take, where that is to be said.
-fn merged_or_closed((merged, closed): (usize, usize), size: Option<u64>) -> String {
-    let words = match (merged, closed) {
+fn merged_or_closed(
+    found: Option<usize>,
+    (merged, closed): (usize, usize),
+    size: Option<u64>,
+) -> String {
+    let all = match (merged, closed) {
         (merged, 0) => format!("{merged} merged"),
         (0, closed) => format!("{closed} closed"),
         (merged, closed) => format!("{} merged or closed", merged + closed),
     };
-    match size {
-        Some(size) => format!("{words}, {}", size_words(size)),
-        None => words,
+    match (found, size) {
+        (Some(found), _) => format!("{found} of {all}"),
+        (None, Some(size)) => format!("{all}, {}", size_words(size)),
+        (None, None) => all,
     }
 }
 
@@ -945,32 +1226,120 @@ impl IntoView for MoreRow {
                 _ => None,
             })
         });
-        let has_failed = move || why.with(Option::is_some);
-        let words =
-            move || why.get().unwrap_or_else(|| "Asking GitHub...".to_string());
-        let press = Rc::new(move || {
-            on_press();
-            all_work.try_for_others();
-        });
+        let note = move || match why.get() {
+            Some(why) => RowNote::told(why, Some("Try Again")),
+            None => RowNote::waits("Asking GitHub...".to_string()),
+        };
+        NoteRow::new(note, height, config)
+            .has_keys(has_keys)
+            .on_press(move || {
+                on_press();
+                all_work.try_for_others();
+            })
+            .into_intermediate()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RowNote {
+    text: String,
+    /// Whether something is waited for.
+    waits: bool,
+    /// The name of what helps.
+    button: Option<&'static str>,
+}
+
+impl RowNote {
+    fn waits(text: String) -> Self {
+        Self {
+            text,
+            waits: true,
+            button: None,
+        }
+    }
+
+    fn told(text: String, button: Option<&'static str>) -> Self {
+        Self {
+            text,
+            waits: false,
+            button,
+        }
+    }
+}
+
+/// A row that says something about the list, with what helps.
+struct NoteRow {
+    note: Memo<RowNote>,
+    /// Of what is told, and of nothing where it waits.
+    height: RwSignal<f64>,
+    has_keys: Box<dyn Fn() -> bool>,
+    on_press: Box<dyn Fn()>,
+    config: Config,
+}
+
+impl NoteRow {
+    fn new(
+        note: impl Fn() -> RowNote + 'static,
+        height: RwSignal<f64>,
+        config: Config,
+    ) -> Self {
+        Self {
+            note: Memo::new(move |_| note()),
+            height,
+            has_keys: Box::new(|| false),
+            on_press: Box::new(|| {}),
+            config,
+        }
+    }
+
+    fn has_keys(mut self, has_keys: impl Fn() -> bool + 'static) -> Self {
+        self.has_keys = Box::new(has_keys);
+        self
+    }
+
+    fn on_press(mut self, on_press: impl Fn() + 'static) -> Self {
+        self.on_press = Box::new(on_press);
+        self
+    }
+}
+
+impl IntoView for NoteRow {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let Self {
+            note,
+            height,
+            has_keys,
+            on_press,
+            config,
+        } = self;
+        let is_told = move || note.with(|note| !note.waits);
+        let words = move || note.with(|note| note.text.clone());
+        let press: Rc<dyn Fn()> = on_press.into();
         let of_button = press.clone();
         // Not for Tab: the list has the keys, and Enter in it does the same.
         let button = MessageButton::new(
-            || "Try Again".to_string(),
+            move || note.with(|note| note.button.unwrap_or_default().to_string()),
             move || of_button(),
             config,
         )
         .into_view()
-        .style(move |s| s.focus_none().apply_if(!has_failed(), |s| s.hide()));
-        let text = Label::new(words).style(move |s| match has_failed() {
+        .style(move |s| {
+            let has_none = note.with(|note| note.button.is_none());
+            s.focus_none().apply_if(has_none, |s| s.hide())
+        });
+        let text = Label::new(words).style(move |s| match is_told() {
             true => wrapped(s).line_height(1.4).max_width_full(),
             false => s.max_width_full().text_ellipsis(),
         });
         let content = Stack::vertical()
             .children((text, button))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
-                let now = match why.with_untracked(Option::is_some) {
-                    true => event.new_box.height(),
-                    false => 0.0,
+                let now = match note.with_untracked(|note| note.waits) {
+                    true => 0.0,
+                    false => event.new_box.height(),
                 };
                 if height.get_untracked() != now {
                     height.set(now);
@@ -980,21 +1349,19 @@ impl IntoView for MoreRow {
                 s.width_full()
                     .min_width(0.0)
                     .items_start()
-                    .apply_if(has_failed(), |s| {
-                        s.padding_top(2.0).padding_bottom(6.0)
-                    })
+                    .apply_if(is_told(), |s| s.padding_top(2.0).padding_bottom(6.0))
             });
         Stack::horizontal()
             .children((bar_of_keys(has_keys, config), content))
             .on_event_stop(listener::Click, move |_, _| press())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
-                node.set_label(words());
+                node.set_label(words().replace('\n', " "));
             })
             .style(move |s| {
                 let config = config.get();
                 let icon = config.ui.icon_size() as f64;
-                let color = match has_failed() {
+                let color = match is_told() {
                     true => LapceColor::PANEL_FOREGROUND,
                     false => LapceColor::PANEL_FOREGROUND_DIM,
                 };
@@ -1168,6 +1535,10 @@ struct Words {
     /// Whether git makes a worktree of it now.
     is_made: bool,
     lines: Option<ChangedLines>,
+    /// Who has made the pull request, also where the row does not say it.
+    author: Option<String>,
+    /// Where the words that are searched for are.
+    marks: Marks,
 }
 
 impl Words {
@@ -1189,8 +1560,19 @@ impl Words {
         }
         words.title = Some(pr.of.title.clone());
         words.shows_merged = false;
+        words.author = pr.of.author.clone();
         words.by = pr.of.author.clone().filter(|_| !pr.is_own);
         words
+    }
+
+    fn searched_for(mut self, query: &Query) -> Self {
+        self.marks = query.marks(&Searched {
+            number: self.pr.as_ref().map(|pr| pr.number),
+            title: self.title.as_deref().unwrap_or_default(),
+            branch: &self.name,
+            author: self.author.as_deref().unwrap_or_default(),
+        });
+        self
     }
 
     fn of_git(work: &ListedWork) -> Self {
@@ -1231,6 +1613,8 @@ impl Words {
             is_here: work.is_this_windows,
             is_made: false,
             lines: work.lines,
+            author: None,
+            marks: Marks::default(),
         }
     }
 
@@ -1239,6 +1623,7 @@ impl Words {
         match &self.pr {
             Some(_) => Line {
                 text: self.title.clone().unwrap_or_default(),
+                marks: self.marks.title.clone(),
                 ..Line::default()
             },
             None => self.of_branch(),
@@ -1251,11 +1636,29 @@ impl Words {
             text: text.to_string(),
             ..Line::default()
         };
-        match (&self.pr, &self.by, &self.title) {
+        let by = |author: &str| Line {
+            marks: moved(&self.marks.author, "by ".len()),
+            ..of(&format!("by {author}"))
+        };
+        let author = self.author.as_ref().filter(|_| self.marks.needs_author);
+        match (&self.pr, self.by.as_ref().or(author), &self.title) {
             _ if self.is_made => of(MAKING),
-            (Some(_), Some(by), _) => of(&format!("by {by}")),
+            // What matches is to be seen.
+            (Some(_), Some(author), _) if self.marks.needs_branch => {
+                let before = author.len() + 1;
+                let mut marks = self.marks.author.clone();
+                marks.extend(moved(&self.marks.branch, before));
+                Line {
+                    marks,
+                    ..of(&format!("{author}:{}", self.name))
+                }
+            }
+            (Some(_), Some(author), _) => by(author),
             (Some(_), None, _) => self.of_branch(),
-            (None, _, Some(title)) => of(title),
+            (None, _, Some(title)) => Line {
+                marks: self.marks.title.clone(),
+                ..of(title)
+            },
             (None, ..) => Line {
                 is_dim: true,
                 ..of(match self.no_title {
@@ -1270,6 +1673,7 @@ impl Words {
         Line {
             place: Some(self.place),
             text: self.name.clone(),
+            marks: self.marks.branch.clone(),
             is_name: true,
             is_dim: false,
             has_no_branch: self.has_no_branch,
@@ -1361,6 +1765,11 @@ impl Words {
     }
 }
 
+fn moved(marks: &[Range<usize>], by: usize) -> Vec<Range<usize>> {
+    let marks = marks.iter();
+    marks.map(|mark| mark.start + by..mark.end + by).collect()
+}
+
 const MAKING: &str = "Making a worktree...";
 const UNCOMMITTED: &str = "uncommitted changes";
 
@@ -1370,6 +1779,8 @@ struct Line {
     /// The sign before the text.
     place: Option<Place>,
     text: String,
+    /// What of the text is lit.
+    marks: Vec<Range<usize>>,
     /// Whether it is the name of a branch, whose front can go.
     is_name: bool,
     is_dim: bool,
@@ -1392,7 +1803,12 @@ impl Line {
     }
 
     /// What of it has room in `room`: what the branch stands on goes first.
-    fn that_fits(mut self, room: f64, width: impl Fn(&str) -> f64) -> Self {
+    fn that_fits(
+        mut self,
+        room: f64,
+        width: impl Fn(&str) -> f64,
+        lit: impl Fn(&str) -> f64,
+    ) -> Self {
         let beside = |text: &str| GAP + width(text);
         let no_branch = if self.has_no_branch {
             beside("no branch")
@@ -1400,10 +1816,34 @@ impl Line {
             0.0
         };
         let room = room - no_branch;
-        let taken = width(&self.text);
+        let of_all = |text: &str, marks: &[Range<usize>]| {
+            let mut at = 0;
+            let mut all = 0.0;
+            for mark in marks {
+                all += width(&text[at..mark.start]) + lit(&text[mark.clone()]);
+                at = mark.end;
+            }
+            all + width(&text[at..])
+        };
+        let taken = of_all(&self.text, &self.marks);
         self.on = self.on.filter(|on| taken + beside(on) <= room);
-        if self.is_name {
-            self.text = end_that_fits(&self.text, room, &width).to_string();
+        let end = match self.is_name {
+            true => end_that_fits(&self.text, room, &width),
+            false => &self.text,
+        };
+        let front = self.text.len() - end.len();
+        match self.marks.first() {
+            None => self.text = end.to_string(),
+            Some(first) => {
+                // A name keeps its front if that is what matches.
+                let front = if first.start < front { 0 } else { front };
+                let back = |at: usize| at - front;
+                let marks = self.marks.iter();
+                let marks = marks.map(|mark| back(mark.start)..back(mark.end));
+                let marks: Vec<_> = marks.collect();
+                (self.text, self.marks) =
+                    in_sight(&self.text[front..], &marks, room, of_all);
+            }
         }
         self
     }
@@ -1425,6 +1865,7 @@ impl Fits {
         icon: f64,
         panel: f64,
         width: impl Fn(&str) -> f64,
+        lit: impl Fn(&str) -> f64,
     ) -> Self {
         let lines = panel >= RowParts::LEAST_FOR_COUNTS;
         let beside = |text: &str| GAP + width(text);
@@ -1432,11 +1873,19 @@ impl Fits {
         let of_place = |line: &Line| line.place.map_or(0.0, |_| icon);
         let all = panel - EDGE - PADDING;
 
-        // After the checks. A title is cut at its end alone.
+        // After the checks.
         let first = words.first();
         let of_time = if lines { beside(time) } else { 0.0 };
-        let room = all - icon - of_place(&first) - of_time;
-        let first = first.that_fits(room, &width);
+        let of_pr = words.pr.as_ref().map_or(0.0, |pr| {
+            let number = format!("#{}", pr.number);
+            let of_number = match words.marks.digits {
+                0 => width(&number),
+                _ => lit(&number),
+            };
+            icon + of_number + GAP
+        });
+        let room = all - icon - of_pr - of_place(&first) - of_time;
+        let first = first.that_fits(room, &width, &lit);
 
         let second = words.second();
         let counts = words.lines.filter(|_| lines);
@@ -1444,7 +1893,7 @@ impl Fits {
             + of_place(&second)
             + words.after().map(beside).sum::<f64>()
             + counts.map_or(0.0, |counts| counts_width(&counts, &width));
-        let second = second.that_fits(all - taken, &width);
+        let second = second.that_fits(all - taken, &width, &lit);
         Self {
             first,
             second,
@@ -1485,11 +1934,12 @@ fn date(seconds: i64) -> String {
 /// One piece of work in two lines.
 struct WorkRowView {
     id: RowId,
-    rows: Store<Vec<WorkRow>>,
+    rows: Field<Vec<WorkRow>>,
     now: RwSignal<i64>,
     panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
     is_under_done: Box<dyn Fn() -> bool>,
+    query: Memo<Option<Query>>,
     has_keys: Box<dyn Fn() -> bool>,
     on_open: Box<dyn Fn()>,
     on_menu: Box<dyn Fn()>,
@@ -1499,14 +1949,16 @@ struct WorkRowView {
 impl WorkRowView {
     fn new(
         id: RowId,
-        rows: Store<Vec<WorkRow>>,
+        rows: Field<Vec<WorkRow>>,
         now: RwSignal<i64>,
+        query: Memo<Option<Query>>,
         config: Config,
     ) -> Self {
         Self {
             id,
             rows,
             now,
+            query,
             panel_width: RwSignal::new(f64::INFINITY),
             selected: Rc::new(|| false),
             is_under_done: Box::new(|| false),
@@ -1559,6 +2011,7 @@ impl IntoView for WorkRowView {
             id,
             rows,
             now,
+            query,
             panel_width,
             selected,
             is_under_done,
@@ -1573,7 +2026,10 @@ impl IntoView for WorkRowView {
             let words = of_words.try_with(|row| row.map(Words::of));
             let mut words = words.unwrap_or_default();
             words.shows_merged &= !is_under_done();
-            words
+            query.with(|query| match query {
+                Some(query) => words.searched_for(query),
+                None => words,
+            })
         });
         let changed = Memo::new(move |_| of_time.try_with(|row| row?.changed()));
         let time = Memo::new(move |_| {
@@ -1584,8 +2040,9 @@ impl IntoView for WorkRowView {
             let icon = config.ui.icon_size() as f64;
             let panel = panel_width.get();
             let width = |text: &str| text_width(text, &config);
+            let lit = |text: &str| bold_width(text, &config);
             time.with(|(time, _)| {
-                words.with(|words| Fits::of(words, time, icon, panel, width))
+                words.with(|words| Fits::of(words, time, icon, panel, width, lit))
             })
         });
         let dim = move |s: Style| {
@@ -1722,8 +2179,27 @@ impl IntoView for LineView {
                 .flex_shrink(0.0f32)
                 .apply_if(!is_shown, |s| s.hide())
         };
-        let text = Label::new(move || line.with(|line| line.text.clone()))
-            .style(|s| s.width_full().text_ellipsis());
+        let is_lit = Memo::new(move |_| line.with(|line| !line.marks.is_empty()));
+        let plain = Label::new(move || line.with(|line| line.text.clone())).style(
+            move |s| {
+                s.width_full()
+                    .text_ellipsis()
+                    .apply_if(is_lit.get(), |s| s.hide())
+            },
+        );
+        let lit = LitText::new(
+            move || line.with(|line| (line.text.clone(), line.marks.clone())),
+            config,
+        )
+        .into_view()
+        .style(move |s| {
+            s.max_width_full()
+                .min_width(0.0)
+                .apply_if(!is_lit.get(), |s| s.hide())
+        });
+        let text = Stack::horizontal()
+            .children((plain, lit))
+            .style(|s| s.max_width_full().min_width(0.0));
         let text = tooltip_label(config, text, move || whole()).style(move |s| {
             let (is_dim, is_empty) =
                 line.with(|line| (line.is_dim, line.text.is_empty()));
@@ -1756,6 +2232,51 @@ impl IntoView for LineView {
                 .flex_grow(1.0f32)
                 .flex_basis(0.0)
                 .min_width(0.0)
+        })
+    }
+}
+
+/// A text with what is searched for in the colour of the focus, as in the palette.
+struct LitText {
+    text: Memo<(String, Vec<Range<usize>>)>,
+    config: Config,
+}
+
+impl LitText {
+    fn new(
+        text: impl Fn() -> (String, Vec<Range<usize>>) + 'static,
+        config: Config,
+    ) -> Self {
+        Self {
+            text: Memo::new(move |_| text()),
+            config,
+        }
+    }
+}
+
+impl IntoView for LitText {
+    type V = FocusText;
+    type Intermediate = FocusText;
+
+    fn into_intermediate(self) -> FocusText {
+        let Self { text, config } = self;
+        focus_text(
+            move || text.with(|(text, _)| text.clone()),
+            move || {
+                text.with(|(text, marks)| {
+                    let letters = |mark: &Range<usize>| {
+                        let start = mark.start;
+                        let all = text[mark.clone()].char_indices();
+                        all.map(move |(at, _)| start + at)
+                    };
+                    marks.iter().flat_map(letters).collect()
+                })
+            },
+            move || config.get().color(LapceColor::EDITOR_FOCUS),
+        )
+        .semantics(move |node| {
+            node.set_role(Role::Label);
+            node.set_value(text.with(|(text, _)| text.clone()));
         })
     }
 }
@@ -1831,20 +2352,33 @@ impl IntoView for PrNumber {
                 .get()
                 .ui_svg(icon.unwrap_or(LapceIcons::PULL_REQUEST))
         };
+        let digits = Memo::new(move |_| words.with(|words| words.marks.digits));
         let number = move || {
             let number = pr.with(|pr| pr.as_ref().map(|pr| pr.number));
             number
                 .map(|number| format!("#{number}"))
                 .unwrap_or_default()
         };
+        let dim = move |s: Style| {
+            s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+        };
         let of_both = Stack::horizontal()
             .children((
                 Svg::new(icon).style(move |s| {
                     icon_style(s, &config.get(), LapceColor::PANEL_FOREGROUND)
                 }),
-                Label::new(number).style(move |s| {
-                    s.color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
-                }),
+                Label::new(number)
+                    .style(move |s| dim(s).apply_if(digits.get() > 0, Style::hide)),
+                LitText::new(
+                    move || {
+                        let mark = Some(digits.get()).filter(|count| *count > 0);
+                        let mark = mark.map(|count| 1..1 + count);
+                        (number(), mark.into_iter().collect())
+                    },
+                    config,
+                )
+                .into_view()
+                .style(move |s| dim(s).apply_if(digits.get() == 0, Style::hide)),
             ))
             .style(|s| s.items_center());
         let told = move || {
@@ -1879,13 +2413,15 @@ mod tests {
     };
 
     use super::{
-        Fits, Item, Line, Order, Place, PrWords, Shown, Words, ago, at, by_others,
-        date, in_place_of_list,
+        Begins, Fits, Item, Key, Line, Modifiers, Order, Place, PrWords, Shown,
+        Words, ago, at, by_others, date, goes_to_the_field, in_place_of_list,
+        merged_or_closed,
     };
     use crate::{
         all_work::{PullRequestOfRow, RowId, WorkRow},
         config::icon::LapceIcons,
         panel::review_view::{Kind, Said},
+        work_search::Query,
     };
 
     fn id(name: &str) -> RowId {
@@ -1954,6 +2490,7 @@ mod tests {
             Item::Others => "+".to_string(),
             Item::More(after) => format!("...{after}"),
             Item::Done => "|".to_string(),
+            Item::Looked => "?".to_string(),
         };
         items.iter().map(name).collect::<Vec<_>>().join(" ")
     }
@@ -1980,6 +2517,12 @@ mod tests {
         others: false,
         has_more: false,
         done: false,
+        is_looked_through: false,
+    };
+    const OPEN_ALL: Shown = Shown {
+        has_others: true,
+        others: true,
+        ..OPEN
     };
     const OPEN: Shown = Shown {
         done: true,
@@ -2008,8 +2551,8 @@ mod tests {
             ..CLOSED
         };
         assert_eq!(self::shown(&now.items(shown, None)), "a + x y n |");
-        assert_eq!(by_others(1), "1 pull request by others");
-        assert_eq!(by_others(77), "77 pull requests by others");
+        assert_eq!(by_others(None, 1), "1 pull request by others");
+        assert_eq!(by_others(None, 77), "77 pull requests by others");
     }
 
     #[test]
@@ -2038,18 +2581,19 @@ mod tests {
             |names: &str| Order::of(&rows(names), None).items(CLOSED, None).to_vec();
         let of = |name: &str| Item::Work(id(name));
         let b = id("b");
-        assert_eq!(at(&[], None, None, Some(&b)), None);
+        let (first, own_b) = (Begins::AtOwn(None), Begins::AtOwn(Some(&b)));
+        assert_eq!(at(&[], None, None, own_b), None);
         let all = items("a b c");
-        assert_eq!(at(&all, None, None, None), Some((0, of("a"))));
-        let own = at(&all, None, None, Some(&b));
+        assert_eq!(at(&all, None, None, first), Some((0, of("a"))));
+        let own = at(&all, None, None, own_b);
         assert_eq!(own, Some((1, of("b"))));
-        let wanted = at(&all, own.as_ref(), Some(&of("c")), Some(&b));
+        let wanted = at(&all, own.as_ref(), Some(&of("c")), own_b);
         assert_eq!(wanted, Some((2, of("c"))));
-        let moved = at(&items("c a b"), wanted.as_ref(), Some(&of("c")), None);
+        let moved = at(&items("c a b"), wanted.as_ref(), Some(&of("c")), first);
         assert_eq!(moved, Some((0, of("c"))));
-        let gone = at(&items("a b"), wanted.as_ref(), Some(&of("c")), None);
+        let gone = at(&items("a b"), wanted.as_ref(), Some(&of("c")), first);
         assert_eq!(gone, Some((1, of("b"))), "the last there is");
-        let later = at(&items("n b a"), gone.as_ref(), Some(&of("c")), None);
+        let later = at(&items("n b a"), gone.as_ref(), Some(&of("c")), first);
         assert_eq!(later, Some((1, of("b"))), "it stays with that one");
 
         let with_more = |names: &str| {
@@ -2062,15 +2606,71 @@ mod tests {
             Order::of(&rows(names), None).items(shown, None)
         };
         let more = Item::More(1);
-        let at_more = at(&with_more("a +x"), None, Some(&more), None);
+        let at_more = at(&with_more("a +x"), None, Some(&more), first);
         assert_eq!(at_more, Some((3, more.clone())));
         let came = at(
             &with_more("a +x +y +z"),
             at_more.as_ref(),
             Some(&more),
-            None,
+            first,
         );
         assert_eq!(came, Some((3, of("y"))), "at the first that came");
+    }
+
+    #[test]
+    fn the_keys_are_at_the_first_that_matches_until_they_move() {
+        let of = |name: &str| Item::Work(id(name));
+        let all = |names: &str| Order::of(&rows(names), None).items(OPEN_ALL, None);
+        let begins = Begins::AtMatch;
+        let first = at(&all("+x -d"), None, None, begins);
+        assert_eq!(first, Some((1, of("x"))), "not at the head over it");
+        // It is newer than the one with the keys, which they stay at.
+        let more = at(&all("a +x -d"), first.as_ref(), None, begins);
+        assert_eq!(more, Some((2, of("x"))));
+        let none = at(&[Item::Looked], None, None, begins);
+        assert_eq!(none, Some((0, Item::Looked)));
+        let came = at(&all("+x"), none.as_ref(), None, begins);
+        assert_eq!(came, Some((1, of("x"))), "the first that came");
+        let wanted = at(&all("+x -d"), first.as_ref(), Some(&Item::Done), begins);
+        assert_eq!(wanted, Some((2, Item::Done)));
+    }
+
+    #[test]
+    fn a_list_that_is_searched_ends_with_how_far_it_was() {
+        let order = Order::of(&rows("a +x -d"), None);
+        let looked = Shown {
+            is_looked_through: true,
+            ..OPEN_ALL
+        };
+        assert_eq!(shown(&order.items(looked, None)), "a + x | d ?");
+        let closed = Shown {
+            others: false,
+            done: false,
+            ..looked
+        };
+        assert_eq!(shown(&order.items(closed, None)), "a + | ?");
+        assert_eq!(
+            shown(&Order::default().items(
+                Shown {
+                    has_others: false,
+                    ..looked
+                },
+                None
+            )),
+            "?"
+        );
+    }
+
+    #[test]
+    fn the_heads_say_how_many_of_them_match() {
+        assert_eq!(by_others(Some(4), 77), "4 of 77 by others");
+        assert_eq!(by_others(Some(1), 1), "1 of 1 by others");
+        assert_eq!(
+            merged_or_closed(Some(2), (5, 4), Some(7)),
+            "2 of 9 merged or closed"
+        );
+        assert_eq!(merged_or_closed(Some(2), (9, 0), None), "2 of 9 merged");
+        assert_eq!(merged_or_closed(None, (0, 9), None), "9 closed");
     }
 
     #[test]
@@ -2259,6 +2859,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_shows_who_has_made_it_and_its_branch_if_both_match() {
+        let mut row = row(work("elsewhere"));
+        let mut pr = pull_request();
+        pr.of.author = Some("me".to_string());
+        for is_own in [true, false] {
+            pr.is_own = is_own;
+            row.pull_request = Some(pr.clone());
+            let second = |text: &str| {
+                let query = Query::from_text(text).unwrap();
+                let line = Words::of(&row).searched_for(&query).second();
+                let lit = line.marks.iter().map(|mark| &line.text[mark.clone()]);
+                let lit = lit.collect::<Vec<_>>().join(" ");
+                (line.text.clone(), lit)
+            };
+            let of = |text: &str, lit: &str| (text.to_string(), lit.to_string());
+            assert_eq!(second("me else"), of("me:elsewhere", "me else"));
+            assert_eq!(second("me"), of("by me", "me"));
+        }
+    }
+
+    #[test]
+    fn the_key_of_find_goes_to_the_field_with_caps_lock_on() {
+        let of_find = match cfg!(target_os = "macos") {
+            true => Modifiers::META,
+            false => Modifiers::CONTROL,
+        };
+        for (letter, more, is_it) in [
+            ("f", Modifiers::empty(), true),
+            ("F", Modifiers::empty(), true),
+            ("F", Modifiers::SHIFT, false),
+        ] {
+            let key = Key::Character(letter.into());
+            assert_eq!(goes_to_the_field(&key, of_find | more), is_it, "{letter}");
+        }
+    }
+
+    #[test]
     fn a_row_with_a_pull_request_says_that_its_worktree_is_made() {
         let mut row = row(work("b"));
         let mut pr = pull_request();
@@ -2340,7 +2977,7 @@ mod tests {
         // Ten points for each letter.
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
-            let fits = Fits::of(&words, "2d", 13.0, panel, width);
+            let fits = Fits::of(&words, "2d", 13.0, panel, width, width);
             (fits.second.on.is_some(), fits.lines)
         };
         // 65 at the sides, 60, 85 and two counts of 35.
@@ -2361,7 +2998,7 @@ mod tests {
         let width = |text: &str| text.len() as f64 * 10.0;
         let mut row = row(work);
         let fits = |row: &WorkRow, panel| {
-            Fits::of(&Words::of(row), "2d", 13.0, panel, width)
+            Fits::of(&Words::of(row), "2d", 13.0, panel, width, width)
         };
         let both = |line: Line| (line.text, line.on.is_some());
         let named = |branch: &str, on| (branch.to_string(), on);
@@ -2395,6 +3032,43 @@ mod tests {
         assert_eq!(second(269.0), named("feature/login/ui", false));
         assert_eq!(second(224.0), named("login/ui", false));
         assert_eq!(second(144.0), named("ui", false));
+    }
+
+    /// The end of a title is cut by its label.
+    #[test]
+    fn the_front_of_a_title_goes_where_it_hides_what_matches() {
+        let mut row = row(work("b"));
+        let mut pull_request = pull_request();
+        pull_request.of.title = "Its title is cut".to_string();
+        row.pull_request = Some(pull_request);
+        let first = |text: &str, panel| {
+            let words =
+                Words::of(&row).searched_for(&Query::from_text(text).unwrap());
+            let width = |text: &str| text.len() as f64 * 10.0;
+            Fits::of(&words, "2d", 13.0, panel, width, width).first.text
+        };
+        // 48 at the sides, 35 of the number, 25 of the time and 160.
+        assert_eq!(first("cut", 268.0), "Its title is cut");
+        assert_eq!(first("cut", 267.0), "...title is cut");
+        assert_eq!(first("title", 227.0), "Its title is cut");
+    }
+
+    #[test]
+    fn a_branch_keeps_its_front_where_that_is_what_matches() {
+        let row = row(work("panels/tabs/keep-their-height"));
+        let first = |text: &str| {
+            let words =
+                Words::of(&row).searched_for(&Query::from_text(text).unwrap());
+            let width = |text: &str| text.len() as f64 * 10.0;
+            Fits::of(&words, "2d", 13.0, 240.0, width, width).first
+        };
+        let at_end = first("height");
+        assert!(at_end.text.ends_with("height"), "{at_end:?}");
+        assert!(!at_end.text.contains("panels"), "it is cut: {at_end:?}");
+        assert_eq!(&at_end.text[at_end.marks[0].clone()], "height");
+        let at_front = first("panels");
+        assert!(at_front.text.starts_with("panels"), "{at_front:?}");
+        assert_eq!(&at_front.text[at_front.marks[0].clone()], "panels");
     }
 
     #[test]

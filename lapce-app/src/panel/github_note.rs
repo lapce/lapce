@@ -104,23 +104,15 @@ fn clock(seconds: i64, now: DateTime<Local>) -> String {
 
 pub(super) struct GithubNote {
     tab: Rc<WindowTabData>,
+    /// What it is closed for.
+    key: Memo<Option<String>>,
+    is_closed: RwSignal<bool>,
+    note: Memo<Option<Note>>,
 }
 
 impl GithubNote {
     pub(super) fn new(tab: &Rc<WindowTabData>) -> Self {
-        Self { tab: tab.clone() }
-    }
-}
-
-impl IntoView for GithubNote {
-    type V = Stack;
-    type Intermediate = Stack;
-
-    fn into_intermediate(self) -> Stack {
-        let tab = self.tab;
-        let common = tab.common.clone();
-        let config = common.config;
-        let kind = common.workspace.kind.clone();
+        let kind = tab.common.workspace.kind.clone();
         let (repository, github) = (tab.all_work.repository, tab.all_work.github);
         let key = {
             let machine = kind.to_string();
@@ -144,6 +136,42 @@ impl IntoView for GithubNote {
                 note.help.is_some() && (was_closed.get() || is_closed.get());
             (!is_out).then_some(note)
         });
+        Self {
+            tab: tab.clone(),
+            key,
+            is_closed,
+            note,
+        }
+    }
+
+    pub(super) fn is_shown(&self) -> Memo<bool> {
+        let note = self.note;
+        Memo::new(move |_| note.with(Option::is_some))
+    }
+
+    /// Whether Tab has something to stop at there.
+    pub(super) fn has_buttons(&self) -> Memo<bool> {
+        let note = self.note;
+        Memo::new(move |_| {
+            note.with(|note| note.as_ref().is_some_and(|note| note.help.is_some()))
+        })
+    }
+}
+
+impl IntoView for GithubNote {
+    type V = Stack;
+    type Intermediate = Stack;
+
+    fn into_intermediate(self) -> Stack {
+        let has_buttons = self.has_buttons();
+        let Self {
+            tab,
+            key,
+            is_closed,
+            note,
+        } = self;
+        let common = tab.common.clone();
+        let config = common.config;
         let close = move || {
             if let Some(key) = key.get_untracked() {
                 LapceDb::global().close_github_note(key);
@@ -161,11 +189,7 @@ impl IntoView for GithubNote {
         };
         let message = Message::new(move || Some(note.get()?.said), config)
             .on_action(help)
-            .on_close(close, move || {
-                note.with(|note| {
-                    note.as_ref().is_some_and(|note| note.help.is_some())
-                })
-            })
+            .on_close(close, move || has_buttons.get())
             .into_view()
             .style(|s| {
                 s.padding_horiz(PADDING)

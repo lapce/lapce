@@ -216,7 +216,7 @@ fn wait_for_boxes(lapce: &mut Lapce, what: &str, expected: &[&str]) {
 }
 
 /// Two branches, of which one has a worktree with a file that git leaves out.
-fn two() -> (Merged, PathBuf) {
+pub fn two() -> (Merged, PathBuf) {
     let mut merged = Merged::new();
     merged.branch("bare", "Without a folder", 3);
     merged.branch("in", "With a folder", 2);

@@ -43,6 +43,8 @@ pub enum FocusTarget {
     CommitMessage,
     /// The field that searches the extensions, which edits its text itself.
     ExtensionSearch,
+    /// The field that searches the branches and pull requests, which edits its text itself.
+    BranchSearch,
     /// The field of the comment that is open with the caret in this editor, which edits its text
     /// itself.
     Comment(EditorId),
@@ -107,6 +109,7 @@ impl FocusTarget {
             self,
             FocusTarget::CommitMessage
                 | FocusTarget::ExtensionSearch
+                | FocusTarget::BranchSearch
                 | FocusTarget::Comment(_)
         )
     }
@@ -120,6 +123,7 @@ impl FocusTarget {
             | FocusTarget::Replace(_)
             | FocusTarget::CommitMessage
             | FocusTarget::ExtensionSearch
+            | FocusTarget::BranchSearch
             | FocusTarget::Comment(_)
             | FocusTarget::Terminal(_) => true,
             FocusTarget::EditorTabChild(_)
