@@ -21,10 +21,10 @@ use serde_json::{Value, json};
 
 use crate::{
     branches_panel::{beside, commit, folders, open_panel},
-    driver::{Fixture, Lapce, find_node, has_node, subtree},
+    driver::{Fixture, Lapce, bounds, find_node, has_node, subtree},
     github::{ANSWERS, answer, pull_request, push},
     review_panel::{rows, start},
-    tests::{git_in, pass_time, read_first_tab, restart},
+    tests::{git_in, move_pointer, pass_time, read_first_tab, restart},
 };
 
 const UNDO: &str = "Button \"Undo. Brings the branches and worktrees back, \
@@ -461,6 +461,69 @@ pub fn no_tick_comes_by_itself_while_delete_has_the_keys() {
     lapce.press_key("Tab", &[]);
     let o = lapce.wait_for("its tick", |o| is_ticked(o) == Some(true));
     assert!(has_node(&o, "Label value=\"Delete 2\""), "{o}");
+}
+
+/// It rests on the button, whatever comes into the list and the head meanwhile.
+pub fn a_click_on_delete_deletes_what_it_said_as_the_pointer_came() {
+    let (mut merged, _) = two();
+    let repo = merged.repo();
+    let git = |args: &[&str]| git_in(&repo, args).trim().to_string();
+    let late = ["first", "second"].map(|name| {
+        let of_main = ["commit-tree", "main^{tree}", "-p", "main", "-m", name];
+        let commit = git(&of_main);
+        git(&["branch", name, &commit]);
+        merged.worktree(name);
+        commit
+    });
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "2 merged");
+    let bare = with_box("[x]", BARE);
+    let with_env = with_box("[ ]", &in_with_env());
+    wait_for_boxes(&mut lapce, "what can go", &[&with_env, &bare]);
+    let button = |o: &str, words: &str| {
+        find_node(o, &format!("Label value=\"{words}\"")).and_then(bounds)
+    };
+    let at = button(&lapce.snapshot(), "Delete 1");
+    let (x, y, width, height) = at.unwrap();
+    let on_it = (x + width / 2.0, y + height / 2.0);
+    let merge = |commit: &str| {
+        let of_main = ["commit-tree", "main^{tree}", "-p", "main"];
+        let merge = [&of_main[..], &["-p", commit, "-m", "Merge"]].concat();
+        let merge = git(&merge);
+        git(&["update-ref", "refs/heads/main", &merge]);
+    };
+    let is_there = |o: &str, name: &str| {
+        let row = format!("ListBoxOption \"{name}\"");
+        let row = o.lines().find(|line| line.contains(&row));
+        row.filter(|row| row.contains("3 MB"))
+            .map(|row| row.contains(" checked "))
+    };
+
+    move_pointer(&lapce, on_it.0, on_it.1);
+    lapce.settle();
+    merge(&late[0]);
+    let o = lapce.wait_for("one more", |o| is_there(o, "first").is_some());
+    assert_eq!(is_there(&o, "first"), Some(false), "{o}");
+    assert_eq!(button(&o, "Delete 1"), at, "{o}");
+    // Its tick comes once the pointer has gone.
+    move_pointer(&lapce, 700.0, 500.0);
+    if !SEES_PROGRAMS {
+        lapce.click_node("ListBoxOption \"first\"");
+    }
+    let o = lapce.wait_for("its tick", |o| is_there(o, "first") == Some(true));
+    assert!(button(&o, "Delete 2").is_some(), "{o}");
+
+    move_pointer(&lapce, on_it.0, on_it.1);
+    lapce.settle();
+    merge(&late[1]);
+    let o = lapce.wait_for("another", |o| is_there(o, "second").is_some());
+    assert!(button(&o, "Delete 2").is_some(), "{o}");
+    lapce.pointer_down("primary", on_it.0, on_it.1);
+    lapce.pointer_up("primary", on_it.0, on_it.1);
+    let done = "Deleted 2 branches and 1 worktree, 3\u{a0}MB.";
+    lapce.wait_for("what went", |o| o.contains(done));
+    let left = git(&["branch", "--format=%(refname:short)"]);
+    assert_eq!(left, "in\nmain\nsecond\nwork");
 }
 
 pub fn what_git_left_out_goes_to_the_trash_as_the_line_is_closed() {

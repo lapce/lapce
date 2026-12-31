@@ -54,6 +54,47 @@ const NAME: &str = "Delete merged or closed branches";
 
 const UNDOES: &str = "Brings the branches and worktrees back, without build files";
 
+/// Whether a button has the keys or the pointer, so that it can be pressed next. A pointer that rests
+/// has it still if the layout has the button go from under it.
+#[derive(Clone)]
+struct Hold {
+    is_held: RwSignal<bool>,
+    keys: Rc<Cell<bool>>,
+    pointer: Rc<Cell<bool>>,
+    /// Whether the pointer is not on the button any more.
+    is_off: Rc<Cell<bool>>,
+}
+
+impl Hold {
+    fn of(is_held: RwSignal<bool>) -> Self {
+        Self {
+            is_held,
+            keys: Rc::default(),
+            pointer: Rc::default(),
+            is_off: Rc::default(),
+        }
+    }
+
+    fn has_keys(&self, has: bool) {
+        self.keys.set(has);
+        self.is_held.set(has || self.pointer.get());
+    }
+
+    fn has_pointer(&self, has: bool) {
+        self.is_off.set(!has);
+        if self.pointer.replace(has) != has {
+            self.is_held.set(has || self.keys.get());
+        }
+    }
+
+    /// Anywhere around the button.
+    fn pointer_moves(&self) {
+        if self.is_off.get() {
+            self.has_pointer(false);
+        }
+    }
+}
+
 /// One of the buttons over the list, with its key if it has one.
 struct HeadButton {
     name: Rc<dyn Fn() -> String>,
@@ -62,8 +103,7 @@ struct HeadButton {
     told: Rc<dyn Fn() -> String>,
     is_enabled: Rc<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
-    /// Whether it has the keys or the pointer is on it, so that it can be pressed next.
-    is_held: Option<RwSignal<bool>>,
+    hold: Option<Hold>,
     config: Config,
 }
 
@@ -76,13 +116,13 @@ impl HeadButton {
             key: "",
             is_enabled: Rc::new(|| true),
             on_press: Box::new(|| {}),
-            is_held: None,
+            hold: None,
             config,
         }
     }
 
-    fn held(mut self, is_held: RwSignal<bool>) -> Self {
-        self.is_held = Some(is_held);
+    fn hold(mut self, hold: Hold) -> Self {
+        self.hold = Some(hold);
         self
     }
 
@@ -118,26 +158,22 @@ impl IntoView for HeadButton {
             told,
             is_enabled,
             on_press,
-            is_held,
+            hold,
             config,
         } = self;
         let (of_press, of_style) = (is_enabled.clone(), is_enabled.clone());
-        let by = Rc::new(Cell::new((false, false)));
-        let holds = move |change: fn(&mut (bool, bool))| {
-            let by = by.clone();
+        let tells = move |has: fn(&Hold)| {
+            let hold = hold.clone();
             move || {
-                let mut now = by.get();
-                change(&mut now);
-                by.set(now);
-                if let Some(is_held) = is_held {
-                    is_held.set(now.0 || now.1);
+                if let Some(hold) = &hold {
+                    has(hold);
                 }
             }
         };
-        let on_keys = holds(|by| by.0 = true);
-        let off_keys = holds(|by| by.0 = false);
-        let on_pointer = holds(|by| by.1 = true);
-        let off_pointer = holds(|by| by.1 = false);
+        let on_keys = tells(|hold| hold.has_keys(true));
+        let off_keys = tells(|hold| hold.has_keys(false));
+        let on_pointer = tells(|hold| hold.has_pointer(true));
+        let off_pointer = tells(|hold| hold.is_off.set(true));
         Stack::horizontal()
             .children((
                 Label::new(move || name()),
@@ -294,6 +330,7 @@ impl IntoView for CleanUpList {
         let rows = data.rows;
         let head = Memo::new(move |_| rows.with(|rows| Head::of(rows)));
 
+        let hold = Hold::of(data.is_held);
         let delete = {
             let (of_press, is_asked) = (data.clone(), data.is_asked);
             HeadButton::new(
@@ -320,7 +357,7 @@ impl IntoView for CleanUpList {
                 !is_asked.get() && head.with(|head| head.sum.branches > 0)
             })
             .on_press(move || of_press.delete())
-            .held(data.is_held)
+            .hold(hold.clone())
             .into_view()
         };
         let delete_id = delete.id();
@@ -384,6 +421,20 @@ impl IntoView for CleanUpList {
         let head_view = Stack::vertical()
             .children((
                 Label::new(NAME).style(|s| s.line_height(1.4)),
+                Stack::horizontal()
+                    .children((
+                        delete,
+                        HeadButton::new(|| "Cancel".to_string(), config)
+                            .key("Esc")
+                            .enabled(move || !is_asked.get())
+                            .on_press(close),
+                    ))
+                    .style(|s| {
+                        s.flex_wrap(floem::taffy::FlexWrap::Wrap)
+                            .gap(8.0)
+                            .margin_vert(8.0)
+                    }),
+                // Under the buttons, as they come and go while the pointer is on one.
                 line(Box::new(words)),
                 line(Box::new(move || {
                     let why = told
@@ -397,19 +448,6 @@ impl IntoView for CleanUpList {
                 }))
                 .style(dim),
                 of_failure,
-                Stack::horizontal()
-                    .children((
-                        delete,
-                        HeadButton::new(|| "Cancel".to_string(), config)
-                            .key("Esc")
-                            .enabled(move || !is_asked.get())
-                            .on_press(close),
-                    ))
-                    .style(|s| {
-                        s.flex_wrap(floem::taffy::FlexWrap::Wrap)
-                            .gap(8.0)
-                            .margin_top(8.0)
-                    }),
             ))
             .style(move |s| {
                 s.width_full()
@@ -422,8 +460,13 @@ impl IntoView for CleanUpList {
         let list = Stack::new()
             .children(list)
             .style(|s| s.width_full().flex_grow(1.0f32).flex_basis(0.0));
+        let (moves, leaves) = (hold.clone(), hold);
         Stack::vertical()
             .children((head_view, list))
+            .on_event_cont(listener::PointerMove, move |_, _| moves.pointer_moves())
+            .on_event_cont(listener::PointerLeave, move |_, _| {
+                leaves.has_pointer(false);
+            })
             .on_event(listener::KeyDown, move |_, key| {
                 let is_escape = key.key == Key::Named(NamedKey::Escape);
                 if !is_escape || !key.modifiers.is_empty() {

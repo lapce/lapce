@@ -1388,6 +1388,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_start_goes_on_with_what_was_left_halfway", crate::clean_up::a_start_goes_on_with_what_was_left_halfway),
     Test::headless_only("a_line_of_a_worktree_that_waits_has_try_again_and_no_cross", crate::clean_up::a_line_of_a_worktree_that_waits_has_try_again_and_no_cross),
     Test::headless_only("no_tick_comes_by_itself_while_delete_has_the_keys", crate::clean_up::no_tick_comes_by_itself_while_delete_has_the_keys),
+    Test::headless_only("a_click_on_delete_deletes_what_it_said_as_the_pointer_came", crate::clean_up::a_click_on_delete_deletes_what_it_said_as_the_pointer_came),
     Test::headless_only("what_git_left_out_goes_to_the_trash_as_the_line_is_closed", crate::clean_up::what_git_left_out_goes_to_the_trash_as_the_line_is_closed),
     Test::headless_only("a_trash_that_fails_leaves_it_and_says_where_it_is", crate::clean_up::a_trash_that_fails_leaves_it_and_says_where_it_is),
     Test::headless_only("one_that_cannot_come_back_yet_does_once_there_is_room", crate::clean_up::one_that_cannot_come_back_yet_does_once_there_is_room),
