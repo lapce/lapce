@@ -443,7 +443,7 @@ impl<'a> Cleaner<'a> {
     fn unmark(&self, tree: &Tree, names: &[&str]) {
         for name in names {
             if let Some(known) = self.marked(name, tree) {
-                let _ = fs::remove_file(known.own.join(name));
+                let _ = remove_file(&known.own.join(name));
             }
         }
     }
@@ -1667,7 +1667,9 @@ mod tests {
         github::PullRequestState,
     };
 
-    use super::{At, Cleaner, Outside, is_being_cleaned_up, remove_own};
+    use super::{
+        At, Cleaner, Outside, is_being_cleaned_up, patiently, remove_own, rename,
+    };
     use crate::{
         clean_up::{
             Machine, look,
@@ -3720,10 +3722,14 @@ mod tests {
                 Self::Moves => {
                     test.git("worktree move ../in ../mine");
                 }
-                Self::MovesByHand => fs::rename(place, mine).unwrap(),
-                Self::DeletesIt => fs::remove_dir_all(place).unwrap(),
+                Self::MovesByHand => rename(&place, &mine).unwrap(),
+                Self::DeletesIt => {
+                    patiently(|| fs::remove_dir_all(&place)).unwrap();
+                }
                 Self::DeletesWhatIsBeside => match beside {
-                    Some(beside) => fs::remove_dir_all(beside).unwrap(),
+                    Some(beside) => {
+                        patiently(|| fs::remove_dir_all(&beside)).unwrap();
+                    }
                     None => return false,
                 },
                 Self::Switches => {

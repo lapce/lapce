@@ -169,7 +169,9 @@ fn is_taken(file: &Path) -> bool {
 
 /// On Windows nothing can be moved, written over or deleted while a program has it or a file in it
 /// open, as a scanner does for a moment after git has written one, or a git that ends just now.
-pub(super) fn patiently<T>(does: impl Fn() -> io::Result<T>) -> io::Result<T> {
+pub(super) fn patiently<T>(
+    mut does: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
     const LASTS: Duration = Duration::from_secs(2);
     let begun = Instant::now();
     loop {
@@ -280,7 +282,7 @@ impl Notes {
     /// A person knows of it that it cannot be read.
     pub(super) fn put_away(&self, number: u64) -> Result<()> {
         let file = self.file(number);
-        Ok(fs::rename(&file, file.with_extension(UNREAD))?)
+        Ok(rename(&file, &file.with_extension(UNREAD))?)
     }
 
     pub(super) fn put_away_ones(&self) -> Vec<u64> {
@@ -317,8 +319,18 @@ impl Notes {
         let mut file = tempfile::NamedTempFile::new_in(&self.folder)?;
         file.write_all(&serde_json::to_vec(note)?)?;
         file.as_file().sync_all()?;
-        rename(&file.into_temp_path(), &self.file(note.number))?;
-        Ok(())
+        let to = self.file(note.number);
+        // Closed by now, as Windows moves no open file.
+        let mut whole = Some(file.into_temp_path());
+        Ok(patiently(|| {
+            match whole.take().map(|file| file.persist(&to)) {
+                Some(Err(err)) => {
+                    whole = Some(err.path);
+                    Err(err.error)
+                }
+                _ => Ok(()),
+            }
+        })?)
     }
 
     pub(super) fn remove(&self, number: u64) -> Result<()> {
@@ -326,6 +338,6 @@ impl Notes {
         let put_away = file.with_extension(UNREAD);
         let _ = fs::remove_file(file.with_extension(FOLDERS));
         let file = if put_away.exists() { put_away } else { file };
-        Ok(fs::remove_file(file)?)
+        Ok(patiently(|| fs::remove_file(&file))?)
     }
 }
