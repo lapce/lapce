@@ -1371,11 +1371,12 @@ impl EditorData {
             FocusCommand::SearchWholeWordForward => {
                 self.search_whole_word_forward(mods);
             }
+            // A search only moves the caret: the Shift of Shift+Enter selects nothing.
             FocusCommand::SearchForward => {
-                self.search_forward(mods);
+                self.search_forward(Modifiers::empty());
             }
             FocusCommand::SearchBackward => {
-                self.search_backward(mods);
+                self.search_backward(Modifiers::empty());
             }
             FocusCommand::Save => {
                 self.save(true, || {});
