@@ -45,6 +45,7 @@ use crate::{
     focus_target::{focused_by_a_press, navigable},
     review::{Step, comment_list::bar_of_keys},
     short_name::end_that_fits,
+    title_name::PrState,
     window_tab::{Focus, WindowTabData},
 };
 
@@ -1105,8 +1106,7 @@ impl CheckState {
 #[derive(Clone, Debug, PartialEq)]
 struct PrWords {
     number: u64,
-    state: PullRequestState,
-    is_draft: bool,
+    state: PrState,
     checks: Option<CheckState>,
     /// How many of them were cancelled and did not run again.
     cancelled: usize,
@@ -1119,31 +1119,16 @@ impl PrWords {
         let is_open = pr.of.state == PullRequestState::Open;
         Self {
             number: pr.of.number,
-            state: pr.of.state,
-            is_draft: pr.of.is_draft && is_open,
+            state: PrState::of(&pr.of),
             checks: CheckState::of(&pr.of.checks).filter(|_| is_open),
             cancelled: pr.of.checks.cancelled,
             not_pushed: pr.not_pushed.unwrap_or(0),
         }
     }
 
-    fn icon(&self) -> &'static str {
-        match self.state {
-            PullRequestState::Merged => LapceIcons::PULL_REQUEST_MERGED,
-            PullRequestState::Closed => LapceIcons::PULL_REQUEST_CLOSED,
-            PullRequestState::Open if self.is_draft => {
-                LapceIcons::PULL_REQUEST_DRAFT
-            }
-            PullRequestState::Open => LapceIcons::PULL_REQUEST,
-        }
-    }
-
+    /// None for one that is open and no draft.
     fn state(&self) -> Option<&'static str> {
-        match self.state {
-            PullRequestState::Merged => Some("merged"),
-            PullRequestState::Closed => Some("closed"),
-            PullRequestState::Open => self.is_draft.then_some("draft"),
-        }
+        (self.state != PrState::Open).then(|| self.state.word())
     }
 
     /// "Checks failed, 1 cancelled, 1 commit not pushed".
@@ -1293,7 +1278,9 @@ impl Words {
     }
 
     fn is_draft(&self) -> bool {
-        self.pr.as_ref().is_some_and(|pr| pr.is_draft)
+        self.pr
+            .as_ref()
+            .is_some_and(|pr| pr.state == PrState::Draft)
     }
 
     /// At the end of the second line.
@@ -1839,7 +1826,7 @@ impl IntoView for PrNumber {
         let Self { words, config } = self;
         let pr = Memo::new(move |_| words.with(|words| words.pr.clone()));
         let icon = move || {
-            let icon = pr.with(|pr| pr.as_ref().map(PrWords::icon));
+            let icon = pr.with(|pr| pr.as_ref().map(|pr| pr.state.icon()));
             config
                 .get()
                 .ui_svg(icon.unwrap_or(LapceIcons::PULL_REQUEST))

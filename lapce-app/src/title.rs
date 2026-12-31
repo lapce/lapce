@@ -2,7 +2,7 @@ use std::{rc::Rc, sync::Arc};
 
 use floem::{
     ParentView, View,
-    accesskit::Toggled,
+    accesskit::{Role, Toggled},
     event::listener,
     menu::Menu,
     peniko::Color,
@@ -22,6 +22,7 @@ use crate::{
     command::{InternalCommand, LapceWorkbenchCommand, WindowCommand},
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     listener::Listener,
+    title_name::TitleNameView,
     update::ReleaseInfo,
     window_tab::{CommonData, WindowTabData},
     workspace::LapceWorkspace,
@@ -208,7 +209,6 @@ fn middle(
     config: ReadSignal<Arc<LapceConfig>>,
 ) -> impl View {
     let main_split = window_tab_data.main_split.clone();
-    let local_workspace = workspace.clone();
     let can_jump_backward = {
         let main_split = main_split.clone();
         Memo::new(move |_| main_split.can_jump_location_backward(true))
@@ -275,6 +275,9 @@ fn middle(
         })
     };
 
+    let name = TitleNameView::new(window_tab_data.clone(), open_folder());
+    let said = name.said();
+
     Stack::new()
         .children((
             Stack::new()
@@ -291,33 +294,7 @@ fn middle(
                         .justify_content(JustifyContent::FLEX_END)
                 }),
             Stack::new()
-                .children(
-                    Stack::new()
-                        .children((
-                            Svg::new(move || {
-                                config.get().ui_svg(LapceIcons::SEARCH)
-                            })
-                            .style(move |s| {
-                                let config = config.get();
-                                let icon_size = config.ui.icon_size() as f32;
-                                s.size(icon_size, icon_size).color(
-                                    config.color(LapceColor::LAPCE_ICON_ACTIVE),
-                                )
-                            }),
-                            Label::new(move || {
-                                if let Some(s) = local_workspace.display() {
-                                    s
-                                } else {
-                                    "Open Folder".to_string()
-                                }
-                            })
-                            .style(|s| {
-                                s.padding_left(10).padding_right(5).selectable(false)
-                            }),
-                            open_folder(),
-                        ))
-                        .style(|s| s.align_items(AlignItems::CENTER)),
-                )
+                .children(name)
                 .on_event_stop(listener::PointerDown, |_, _| {})
                 .on_event_stop(listener::Click, move |_, _| {
                     if workspace.clone().path.is_some() {
@@ -327,6 +304,10 @@ fn middle(
                         workbench_command
                             .send(LapceWorkbenchCommand::PaletteWorkspace);
                     }
+                })
+                .semantics(move |node| {
+                    node.set_role(Role::Button);
+                    node.set_label(said());
                 })
                 .style(move |s| {
                     let config = config.get();

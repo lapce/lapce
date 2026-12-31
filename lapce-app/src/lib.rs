@@ -63,6 +63,7 @@ pub mod text_area;
 pub mod text_field;
 pub mod text_input;
 pub mod title;
+pub mod title_name;
 pub mod tracing;
 pub mod tree;
 pub mod typing;

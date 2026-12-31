@@ -13,7 +13,7 @@ use crate::{
     tests::{git_in, move_pointer, pass_time},
 };
 
-fn open(lapce: &Lapce, workspace: LapceWorkspace) {
+pub fn open(lapce: &Lapce, workspace: LapceWorkspace) {
     lapce.with_app(move |app| {
         let windows = app.windows.get_untracked();
         let window = windows.values().next().unwrap();

@@ -197,6 +197,42 @@ impl Told {
         });
     }
 
+    /// The pull requests of the branches with how many commits those do not have.
+    fn ids_of_branches(&self) -> HashMap<&String, (PullRequestId, Option<usize>)> {
+        let made = self.made_for.iter();
+        let made = made.map(|(branch, id)| (branch, (id.clone(), Some(0))));
+        let told = self.of_branches.iter().map(|of| {
+            let id = PullRequestId {
+                repository: of.repository.clone(),
+                number: of.number,
+            };
+            (&of.branch, (id, of.not_pushed))
+        });
+        made.chain(told).collect()
+    }
+
+    fn pull_requests(&self) -> HashMap<String, PullRequest> {
+        let of = |(branch, (id, _)): (&String, (PullRequestId, _))| {
+            let mut github = self.github.iter();
+            let from = github.find(|from| from.repository == id.repository)?;
+            let mut all = from.pull_requests.iter();
+            let pr = all.find(|pr| pr.number == id.number);
+            let pr = pr.or_else(|| Some(self.open_one(&id)?.1))?;
+            Some((branch.clone(), pr.clone()))
+        };
+        self.ids_of_branches().into_iter().filter_map(of).collect()
+    }
+
+    /// One of those that are open alone. A worktree can be made of one of another person, which
+    /// GitHub's side tells of there.
+    fn open_one(&self, id: &PullRequestId) -> Option<(&FromGithub, &PullRequest)> {
+        let is_its = |of: &GithubRepository| *of == id.repository;
+        let from = self.github.iter().find(|of| is_its(&of.repository))?;
+        let open = self.open.iter().find(|open| is_its(&open.of))?;
+        let mut open = open.pull_requests.iter();
+        Some((from, open.find(|of| of.number == id.number)?))
+    }
+
     fn rows(&self) -> Rows {
         let all: HashMap<_, _> = self
             .github
@@ -208,16 +244,8 @@ impl Told {
                 (PullRequestId { repository, number }, (from, of))
             })
             .collect();
-        // A worktree can be made of one of another person, which GitHub's side tells of alone.
-        let find = |id: &PullRequestId| {
-            all.get(id).copied().or_else(|| {
-                let is_its = |of: &GithubRepository| *of == id.repository;
-                let from = self.github.iter().find(|of| is_its(&of.repository))?;
-                let open = self.open.iter().find(|open| is_its(&open.of))?;
-                let mut open = open.pull_requests.iter();
-                Some((from, open.find(|of| of.number == id.number)?))
-            })
-        };
+        let find =
+            |id: &PullRequestId| all.get(id).copied().or_else(|| self.open_one(id));
         let row_of = |from: &FromGithub, of: &PullRequest, not_pushed| {
             let default = from.default_branch.as_ref();
             PullRequestOfRow {
@@ -247,16 +275,7 @@ impl Told {
             let (from, of) = find(id)?;
             Some(row_of(from, of, not_pushed))
         };
-        let made = self.made_for.iter();
-        let made = made.map(|(branch, id)| (branch, (id.clone(), Some(0))));
-        let told = self.of_branches.iter().map(|of| {
-            let id = PullRequestId {
-                repository: of.repository.clone(),
-                number: of.number,
-            };
-            (&of.branch, (id, of.not_pushed))
-        });
-        let of_branches: HashMap<_, _> = made.chain(told).collect();
+        let of_branches = self.ids_of_branches();
         let mut has_a_branch = HashSet::new();
         let mut rows: Vec<_> = self
             .work
@@ -426,6 +445,9 @@ pub struct AllWorkData {
     pub now: RwSignal<i64>,
     /// The repositories at GitHub, without their pull requests, some of which are in the rows.
     pub github: RwSignal<Vec<FromGithub>>,
+    /// The pull requests of the branches that are here, by the full names of those. It is told with
+    /// the panel closed too.
+    pub of_branches: RwSignal<Rc<HashMap<String, PullRequest>>>,
     pub others: RwSignal<Others>,
     /// Whether they are listed. As long as they are, they are asked for with the rest.
     pub shows_others: RwSignal<bool>,
@@ -453,6 +475,7 @@ impl AllWorkData {
             repository: cx.create_rw_signal(None),
             now: cx.create_rw_signal(0),
             github: cx.create_rw_signal(Vec::new()),
+            of_branches: cx.create_rw_signal(Rc::default()),
             others: cx.create_rw_signal(Others::default()),
             shows_others: cx.create_rw_signal(false),
             gh: cx.create_rw_signal("gh".to_string()),
@@ -827,6 +850,13 @@ impl AllWorkData {
         if let Some(timer) = self.shows_soon.take() {
             timer.cancel();
         }
+        let of_branches = self.told.borrow().pull_requests();
+        if self
+            .of_branches
+            .with_untracked(|known| **known != of_branches)
+        {
+            self.of_branches.set(Rc::new(of_branches));
+        }
         // A pull request would stand alone till its branch is told of.
         let is_told = |known: &Option<Result<_, _>>| matches!(known, Some(Ok(_)));
         let (mut rows, others) = match self.repository.with_untracked(is_told) {
@@ -1017,6 +1047,47 @@ mod tests {
         data.receive(&Err(ReviewError::NoRepository), 3);
         assert!(shown(&data).is_empty());
         cx.dispose();
+    }
+
+    /// The two count for themselves.
+    #[test]
+    fn a_branch_has_the_pull_request_of_its_own_repository() {
+        let data = AllWorkData::new(Scope::new(), ProxyRpcHandler::new());
+        let titled = |title: &str| {
+            let mut pull_request = pull_request(1, "me");
+            pull_request.title = title.to_string();
+            told(vec![pull_request])
+        };
+        let fork = titled("of the fork");
+        let mut forked = titled("of the one that was forked");
+        forked.repository.owner = "upstream".to_string();
+        let mut branches = [of_branch(1, 1), of_branch(2, 1)];
+        branches[1].repository = forked.repository.clone();
+        data.receive_from_github(&[fork, forked], &branches, "gh");
+        let of = data.of_branches.get_untracked();
+        let title = |name: &str| of[&format!("refs/heads/{name}")].title.clone();
+        assert_eq!(title("b1"), "of the fork");
+        assert_eq!(title("b2"), "of the one that was forked");
+    }
+
+    /// GitHub's side tells of it with those that are open alone.
+    #[test]
+    fn a_branch_has_the_pull_request_of_another_person() {
+        let data = AllWorkData::new(Scope::new(), ProxyRpcHandler::new());
+        let github = told(Vec::new());
+        let repository = github.repository.clone();
+        data.receive_from_github(&[github], &[of_branch(2, 3)], "gh");
+        let number = || {
+            let of = data.of_branches.get_untracked();
+            of.get("refs/heads/b2").map(|of| of.number)
+        };
+        assert_eq!(number(), None);
+        let answer = OpenPullRequests {
+            pull_requests: vec![pull_request(4, "ann"), pull_request(3, "ann")],
+            next: None,
+        };
+        data.receive_others(repository, None, Ok(answer));
+        assert_eq!(number(), Some(3));
     }
 
     #[test]

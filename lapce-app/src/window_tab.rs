@@ -47,9 +47,10 @@ use lapce_rpc::{
     dap_types::{ConfigSource, RunDebugConfig},
     disk::Overwrite,
     file::{Naming, PathObject},
+    github::PullRequest,
     plugin::PluginId,
     proxy::{PathRequest, ProxyResponse, ProxyRpcHandler, ProxyStatus},
-    source_control::{FileDiff, HEAD, INDEX, ListedWork, ReviewBase},
+    source_control::{FileDiff, HEAD, INDEX, ListedWork, ReviewBase, WorkName},
     terminal::TermId,
 };
 use lsp_types::{
@@ -3347,6 +3348,31 @@ impl WindowTabData {
             return;
         }
         self.begin_review();
+    }
+
+    /// The branch that is checked out in its folder by its short name, tracked.
+    pub fn branch(&self) -> Option<String> {
+        let name = self.full_branch()?;
+        Some(
+            name.strip_prefix("refs/heads/")
+                .unwrap_or(&name)
+                .to_string(),
+        )
+    }
+
+    /// The pull request of that branch by what GitHub said last, tracked.
+    pub fn pull_request(&self) -> Option<PullRequest> {
+        let branch = self.full_branch()?;
+        self.all_work
+            .of_branches
+            .with(|of| of.get(&branch).cloned())
+    }
+
+    fn full_branch(&self) -> Option<String> {
+        match self.review.work()??.name {
+            WorkName::Branch(name) => Some(name),
+            WorkName::Commit(_) => None,
+        }
     }
 
     /// Has review on from the start, before git is looked at, with the keys in its list, at the first
