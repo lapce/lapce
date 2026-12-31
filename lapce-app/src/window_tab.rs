@@ -2276,8 +2276,9 @@ impl WindowTabData {
                 title,
                 msg,
                 buttons,
+                is_warning,
             } => {
-                self.show_alert(title, msg, buttons);
+                self.show_alert(title, msg, buttons, is_warning);
             }
             InternalCommand::HideAlert => {
                 self.alert_data.active.set(false);
@@ -3815,7 +3816,14 @@ impl WindowTabData {
         }
     }
 
-    pub fn show_alert(&self, title: String, msg: String, buttons: Vec<AlertButton>) {
+    pub fn show_alert(
+        &self,
+        title: String,
+        msg: String,
+        buttons: Vec<AlertButton>,
+        is_warning: bool,
+    ) {
+        self.alert_data.is_warning.set(is_warning);
         self.alert_data.title.set(title);
         self.alert_data.msg.set(msg);
         self.alert_data.buttons.set(buttons);
@@ -3970,6 +3978,7 @@ impl WindowTabData {
                 text: "Discard Changes".to_string(),
                 action: Rc::new(discard),
             }],
+            true,
         );
     }
 

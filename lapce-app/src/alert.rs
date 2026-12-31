@@ -54,6 +54,8 @@ pub struct AlertBoxData {
     pub title: RwSignal<String>,
     pub msg: RwSignal<String>,
     pub buttons: RwSignal<Vec<AlertButton>>,
+    /// Whether something is lost by an answer, or has gone wrong.
+    pub is_warning: RwSignal<bool>,
     /// Whether Enter gives the first answer.
     pub enter_answers: RwSignal<bool>,
     /// Whether it asks about unsaved text as Lapce is about to leave.
@@ -71,6 +73,7 @@ impl AlertBoxData {
             title: cx.create_rw_signal("".to_string()),
             msg: cx.create_rw_signal("".to_string()),
             buttons: cx.create_rw_signal(Vec::new()),
+            is_warning: cx.create_rw_signal(false),
             enter_answers: cx.create_rw_signal(false),
             is_leaving: cx.create_rw_signal(false),
             on_cancel: cx.create_rw_signal(None),
@@ -89,6 +92,7 @@ pub fn alert_box(
     let title = alert_data.title;
     let msg = alert_data.msg;
     let buttons = alert_data.buttons;
+    let is_warning = alert_data.is_warning;
     let enter_answers = alert_data.enter_answers;
     let on_cancel = alert_data.on_cancel;
     let typing = alert_data.typing;
@@ -123,14 +127,16 @@ pub fn alert_box(
                                 config.get().ui_svg(LapceIcons::WARNING)
                             })
                             .style(move |s| {
-                                s.size(50.0, 50.0).color(
-                                    config.get().color(LapceColor::LAPCE_WARN),
-                                )
+                                s.size(50.0, 50.0)
+                                    .margin_bottom(20.0)
+                                    .color(
+                                        config.get().color(LapceColor::LAPCE_WARN),
+                                    )
+                                    .apply_if(!is_warning.get(), |s| s.hide())
                             }),
                             Label::new(move || title.get()).style(move |s| {
                                 wrapped(s)
                                     .line_height(1.4)
-                                    .margin_top(20.0)
                                     .width_full()
                                     .font_bold()
                                     .font_size(

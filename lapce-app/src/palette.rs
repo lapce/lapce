@@ -645,6 +645,7 @@ impl PaletteData {
                 internal_command_sender.send(InternalCommand::ShowAlert {
                     title: format!("Error loading files."),
                     msg: format!("Could not load file picker."),
+                    is_warning: true,
                     buttons: Vec::new(),
                 });
                 file_chooser_directory_writer.set(None);

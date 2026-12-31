@@ -118,6 +118,8 @@ pub struct ReviewData {
     to_send: RwSignal<Option<ToSend>>,
     /// Whether an answer has come since there is a review.
     is_answered: RwSignal<bool>,
+    /// What git said if the last answer was its error and the one before still stands.
+    failed: RwSignal<Option<String>>,
     /// One that waits for the list.
     step: RwSignal<Option<Step>>,
     /// What a key asked for in the file of this path, till it is told what is reviewed there.
@@ -218,6 +220,7 @@ impl ReviewData {
             to_send: cx.create_rw_signal(None),
             review,
             is_answered: cx.create_rw_signal(false),
+            failed: cx.create_rw_signal(None),
             step: cx.create_rw_signal(None),
             asked: cx.create_rw_signal(None),
             passed: Rc::default(),
@@ -238,6 +241,7 @@ impl ReviewData {
     pub fn choose(&self, base: ReviewBase) {
         if self.choice.with_untracked(|now| *now != base) {
             self.review.set(None);
+            self.failed.set(None);
             self.choice.set(base);
         }
     }
@@ -250,6 +254,11 @@ impl ReviewData {
     /// None until the first answer to the choice has come.
     pub fn review(&self) -> Option<ReviewAnswer> {
         self.review.get()
+    }
+
+    /// Why git could not compare the last time, where the answer from before still stands.
+    pub fn failed(&self) -> RwSignal<Option<String>> {
+        self.failed
     }
 
     /// Whether an answer has come since there is a review, tracked.
@@ -288,6 +297,19 @@ impl ReviewData {
         }
         self.commented.texts.set(texts.iter().cloned().collect());
         let mut review = review.clone();
+        // A file that is written again and again can fail each look for a while.
+        let last = self.review.get_untracked().and_then(Result::ok);
+        let failed = match (&review, last) {
+            (Err(ReviewError::Git(why)), Some(last)) => {
+                let why = why.clone();
+                review = Ok(Review::clone(&last));
+                Some(why)
+            }
+            _ => None,
+        };
+        if self.failed.with_untracked(|known| *known != failed) {
+            self.failed.set(failed);
+        }
         if let Ok(review) = &mut review {
             review
                 .files

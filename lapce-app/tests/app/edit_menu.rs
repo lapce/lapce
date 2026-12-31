@@ -375,6 +375,7 @@ pub fn the_edit_menu_does_nothing_behind_an_alert() {
                 title: "An alert".to_string(),
                 msg: String::new(),
                 buttons: Vec::new(),
+                is_warning: true,
             });
     });
     lapce.settle();

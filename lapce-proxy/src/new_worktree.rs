@@ -1,6 +1,7 @@
 //! New worktrees for branches. git's own command makes them, so that its hooks and filters run.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
@@ -136,7 +137,7 @@ fn make_with(
     if is_in_the_way_of_none_but_removed(&files.repo, branch, new) {
         command.arg("-f");
     }
-    command.arg(&new.folder).arg(short);
+    command.arg("--").arg(&new.folder).arg(short);
 
     let missing: Vec<_> = new
         .folder
@@ -276,7 +277,13 @@ pub(crate) fn of_no_repository(command: &mut Command) {
 
 fn short_of(branch: &str) -> Result<&str> {
     let short = branch.strip_prefix("refs/heads/");
-    short.ok_or_else(|| anyhow!("{branch} is no branch"))
+    let short = short.ok_or_else(|| anyhow!("{branch} is no branch"))?;
+    if short.starts_with('-') {
+        bail!(
+            "git can't make a worktree for a branch whose name begins with a dash."
+        );
+    }
+    Ok(short)
 }
 
 fn folder_of_worktrees(
@@ -402,13 +409,34 @@ pub(crate) fn is_being_made(own: &Path) -> bool {
 
 /// Whether the branch is checked out where git's own files are in `own`, or is rebased there.
 pub(crate) fn holds(own: &Path, branch: &str) -> bool {
-    let is_it = |file: &str, before: &str| {
-        let text = fs::read_to_string(own.join(file)).unwrap_or_default();
-        text.trim_end().strip_prefix(before) == Some(branch)
-    };
-    is_it("HEAD", "ref: ")
-        || is_it("rebase-merge/head-name", "")
-        || is_it("rebase-apply/head-name", "")
+    held(own).any(|held| held == branch)
+}
+
+fn held(own: &Path) -> impl Iterator<Item = String> + use<> {
+    let files = [
+        ("HEAD", "ref: "),
+        ("rebase-merge/head-name", ""),
+        ("rebase-apply/head-name", ""),
+    ];
+    let texts = files.map(|(file, before)| {
+        let text = fs::read_to_string(own.join(file)).ok()?;
+        Some(text.trim_end().strip_prefix(before)?.to_string())
+    });
+    texts.into_iter().flatten()
+}
+
+/// The branches that a worktree which is there has checked out, or rebases.
+pub(crate) fn checked_out(repo: &Repository) -> HashSet<String> {
+    let common = repo.commondir();
+    let all = Known::all(common).into_iter();
+    let there = all.filter(|known| known.folder.is_dir());
+    let main = has_main_worktree(common).then(|| common.to_path_buf());
+    let own = there.map(|known| known.own).chain(main);
+    own.flat_map(|own| held(&own)).collect()
+}
+
+fn has_main_worktree(common: &Path) -> bool {
+    Repository::open(common).is_ok_and(|main| !main.is_bare())
 }
 
 /// Whether git would refuse because of worktrees whose folders somebody has removed, and of nothing
@@ -421,8 +449,7 @@ fn is_in_the_way_of_none_but_removed(
     new: &NewWorktree,
 ) -> bool {
     let common = repo.commondir();
-    let is_in_main = Repository::open(common).is_ok_and(|main| !main.is_bare());
-    if is_in_main && holds(common, branch) {
+    if holds(common, branch) && has_main_worktree(common) {
         return false;
     }
     let place = real(&new.folder);
@@ -641,6 +668,26 @@ mod tests {
             let real = super::real(&path);
             assert!(!real.display().to_string().contains('?'), "{real:?}");
         }
+    }
+
+    #[test]
+    fn a_branch_whose_name_begins_with_a_dash_is_no_option_of_git() {
+        let mut repo = repo();
+        let main = repo.git("rev-parse main");
+        repo.git("checkout -q low");
+        repo.commit();
+        for name in ["-Bmain", "--detach", "-"] {
+            repo.git(&format!("update-ref refs/heads/{name} main~1"));
+            let place = place_of_branch(&repo.root, &full(name), "");
+            let made = make(&repo.root, name);
+            assert_eq!(repo.git("rev-parse main"), main, "{name} has moved main");
+            let made = made.map(|made| made.folder);
+            let [place, made] = [place.map(|new| new.folder), made]
+                .map(|of| of.unwrap_err().to_string());
+            assert_eq!(place, made);
+            assert!(place.contains("begins with a dash"), "{place}");
+        }
+        assert_eq!(repo.git("worktree list").lines().count(), 1);
     }
 
     #[test]

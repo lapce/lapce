@@ -361,6 +361,8 @@ impl ListedComments {
             let review = review.clone();
             cx.create_memo(move |_| {
                 let comments = review.comments();
+                // The list can be old while git fails.
+                let is_old = review.failed().with(Option::is_some);
                 let texts = texts.get();
                 let on_disk = review.commented.texts.get();
                 files.with(|files| {
@@ -369,7 +371,7 @@ impl ListedComments {
                             listed(
                                 sought,
                                 (&texts, &on_disk),
-                                files.as_ref(),
+                                (files.as_ref(), is_old),
                                 comments.as_ref(),
                             )
                         };
@@ -611,7 +613,7 @@ fn files_in_order(review: &ReviewData) -> Option<HashMap<String, usize>> {
 fn listed(
     sought: &Sought,
     (texts, on_disk): (&BTreeMap<TextAt, InText>, &Texts),
-    files: Option<&HashMap<String, usize>>,
+    (files, is_old): (Option<&HashMap<String, usize>>, bool),
     comments: Option<&WorkComments>,
 ) -> Option<ListedComment> {
     let new = sought.about.iter().zip(&sought.texts).find_map(|(of, at)| {
@@ -656,7 +658,10 @@ fn listed(
         file,
         in_list,
         places,
-        has_no_changes_now: files.is_some() && in_list.is_none() && had_changes,
+        has_no_changes_now: files.is_some()
+            && !is_old
+            && in_list.is_none()
+            && had_changes,
     })
 }
 
