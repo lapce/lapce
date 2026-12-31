@@ -15,6 +15,7 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     panel::review_view::text_width,
     short_name::end_that_fits,
+    tab_name::path_of,
     window_tab::WindowTabData,
 };
 
@@ -104,7 +105,15 @@ impl TitleName {
         }
     }
 
-    /// For a screen reader, and under the pointer.
+    /// Under the pointer, for the folder at `path`: as a window tab says it.
+    fn told(&self, path: Option<&str>) -> String {
+        let of_pr = self.pr.as_ref().map(PrName::said);
+        let folder = path.unwrap_or(&self.folder);
+        let lines = [self.branch.as_deref(), of_pr.as_deref(), Some(folder)];
+        lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
+    }
+
+    /// For a screen reader.
     fn said(&self) -> String {
         let of_pr = self.pr.as_ref().map(PrName::said);
         let parts = [Some(&self.folder), self.branch.as_ref(), of_pr.as_ref()];
@@ -149,6 +158,8 @@ const AFTER_SEARCH: f64 = 10.0;
 /// What the box says, between the sign of the search and the button of the folders.
 pub struct TitleNameView {
     name: Memo<TitleName>,
+    /// The whole path of the folder.
+    path: Option<String>,
     folders: AnyView,
     config: ReadSignal<Arc<LapceConfig>>,
 }
@@ -157,6 +168,7 @@ impl TitleNameView {
     pub fn new(tab: Rc<WindowTabData>, folders: impl IntoView + 'static) -> Self {
         Self {
             config: tab.common.config,
+            path: path_of(&tab.workspace),
             name: Memo::new(move |_| TitleName::of(&tab)),
             folders: folders.into_any(),
         }
@@ -174,9 +186,9 @@ impl IntoView for TitleNameView {
     type Intermediate = AnyView;
 
     fn into_intermediate(self) -> AnyView {
-        let said = self.said();
         let Self {
             name,
+            path,
             folders,
             config,
         } = self;
@@ -250,7 +262,8 @@ impl IntoView for TitleNameView {
                 number,
             ))
             .style(|s| s.items_center().min_width(0.0));
-        let words = tooltip_label(config, words, said)
+        let told = move || name.with(|name| name.told(path.as_deref()));
+        let words = tooltip_label(config, words, told)
             .style(|s| s.min_width(0.0).margin_right(GAP));
         let folders = measure(folders, of_folders).style(|s| s.flex_shrink(0.0f32));
         let all_of_it = Stack::horizontal()
@@ -270,6 +283,8 @@ impl IntoView for TitleNameView {
 
 #[cfg(test)]
 mod tests {
+    use lapce_rpc::github::{Checks, PullRequest, PullRequestState};
+
     use super::{PrName, PrState, TitleName};
 
     fn name(branch: Option<&str>, state: Option<PrState>) -> TitleName {
@@ -282,6 +297,37 @@ mod tests {
                 title: "Add a Review panel".to_string(),
             }),
         }
+    }
+
+    #[test]
+    fn a_draft_is_one_only_while_it_is_open() {
+        let mut pr = PullRequest {
+            number: 4171,
+            url: String::new(),
+            title: String::new(),
+            state: PullRequestState::Open,
+            is_draft: false,
+            author: None,
+            head: String::new(),
+            head_commit: String::new(),
+            head_repository: None,
+            head_owner: None,
+            base: String::new(),
+            base_commit: String::new(),
+            is_from_another: false,
+            lines: None,
+            updated: 0,
+            checks: Checks::default(),
+            asks_review: false,
+            is_reviewed: false,
+        };
+        assert_eq!(PrState::of(&pr), PrState::Open);
+        pr.is_draft = true;
+        assert_eq!(PrState::of(&pr), PrState::Draft);
+        pr.state = PullRequestState::Closed;
+        assert_eq!(PrState::of(&pr), PrState::Closed);
+        pr.state = PullRequestState::Merged;
+        assert_eq!(PrState::of(&pr), PrState::Merged);
     }
 
     #[test]
@@ -300,6 +346,14 @@ mod tests {
         }
         assert_eq!(said(None), "lapce, review-panel");
         assert_eq!(name(None, None).said(), "lapce");
+
+        let told = |of: TitleName| of.told(Some("/work/lapce"));
+        assert_eq!(
+            told(name(Some("review-panel"), Some(PrState::Draft))),
+            "review-panel\n#4171, draft: Add a Review panel\n/work/lapce"
+        );
+        assert_eq!(told(name(Some("fix"), None)), "fix\n/work/lapce");
+        assert_eq!(name(None, None).told(None), "lapce");
     }
 
     #[test]
