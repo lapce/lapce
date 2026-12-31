@@ -114,6 +114,9 @@ impl ProxyHandler for Dispatcher {
                 self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
                     watch_workspace(&mut self.file_watcher, workspace);
+                    let all_work = self.all_work.clone();
+                    let on_bases = move || all_work.has_news();
+                    self.github.opened(workspace, &self.core_rpc, on_bases);
                 }
 
                 let plugin_rpc = self.catalog_rpc.clone();

@@ -197,6 +197,31 @@ impl Told {
         });
     }
 
+    /// The pull requests of the branches with how many commits those do not have.
+    fn ids_of_branches(&self) -> HashMap<&String, (PullRequestId, Option<usize>)> {
+        let made = self.made_for.iter();
+        let made = made.map(|(branch, id)| (branch, (id.clone(), Some(0))));
+        let told = self.of_branches.iter().map(|of| {
+            let id = PullRequestId {
+                repository: of.repository.clone(),
+                number: of.number,
+            };
+            (&of.branch, (id, of.not_pushed))
+        });
+        made.chain(told).collect()
+    }
+
+    fn pull_requests(&self) -> HashMap<String, PullRequest> {
+        let of = |(branch, (id, _)): (&String, (PullRequestId, _))| {
+            let mut github = self.github.iter();
+            let from = github.find(|from| from.repository == id.repository)?;
+            let mut all = from.pull_requests.iter();
+            let pr = all.find(|pr| pr.number == id.number)?;
+            Some((branch.clone(), pr.clone()))
+        };
+        self.ids_of_branches().into_iter().filter_map(of).collect()
+    }
+
     fn rows(&self) -> Rows {
         let all: HashMap<_, _> = self
             .github
@@ -237,16 +262,7 @@ impl Told {
             let (from, of) = all.get(id)?;
             Some(row_of(from, of, not_pushed))
         };
-        let made = self.made_for.iter();
-        let made = made.map(|(branch, id)| (branch, (id.clone(), Some(0))));
-        let told = self.of_branches.iter().map(|of| {
-            let id = PullRequestId {
-                repository: of.repository.clone(),
-                number: of.number,
-            };
-            (&of.branch, (id, of.not_pushed))
-        });
-        let of_branches: HashMap<_, _> = made.chain(told).collect();
+        let of_branches = self.ids_of_branches();
         let mut has_a_branch = HashSet::new();
         let mut rows: Vec<_> = self
             .work
@@ -416,6 +432,9 @@ pub struct AllWorkData {
     pub now: RwSignal<i64>,
     /// The repositories at GitHub, without their pull requests, some of which are in the rows.
     pub github: RwSignal<Vec<FromGithub>>,
+    /// The pull requests of the branches that are here, by the full names of those. It is told with
+    /// the panel closed too.
+    pub of_branches: RwSignal<Rc<HashMap<String, PullRequest>>>,
     pub others: RwSignal<Others>,
     /// Whether they are listed. As long as they are, they are asked for with the rest.
     pub shows_others: RwSignal<bool>,
@@ -441,6 +460,7 @@ impl AllWorkData {
             repository: cx.create_rw_signal(None),
             now: cx.create_rw_signal(0),
             github: cx.create_rw_signal(Vec::new()),
+            of_branches: cx.create_rw_signal(Rc::default()),
             others: cx.create_rw_signal(Others::default()),
             shows_others: cx.create_rw_signal(false),
             gh: cx.create_rw_signal("gh".to_string()),
@@ -798,6 +818,13 @@ impl AllWorkData {
     }
 
     fn show(&self) {
+        let of_branches = self.told.borrow().pull_requests();
+        if self
+            .of_branches
+            .with_untracked(|known| **known != of_branches)
+        {
+            self.of_branches.set(Rc::new(of_branches));
+        }
         // A pull request would stand alone till its branch is told of.
         let is_told = |known: &Option<Result<_, _>>| matches!(known, Some(Ok(_)));
         let (mut rows, others) = match self.repository.with_untracked(is_told) {
