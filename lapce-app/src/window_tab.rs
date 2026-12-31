@@ -4340,9 +4340,11 @@ mod tests {
         // The path itself is never part of the script text, so its
         // apostrophe cannot end any quoting early.
         assert_eq!(arguments.last().map(String::as_str), Some(path));
-        assert!(arguments[..arguments.len() - 1]
-            .iter()
-            .all(|argument| !argument.contains(path)));
+        assert!(
+            arguments[..arguments.len() - 1]
+                .iter()
+                .all(|argument| !argument.contains(path))
+        );
         assert!(arguments
             .iter()
             .any(|argument| argument.contains("quoted form of (item 1 of argv)")));
