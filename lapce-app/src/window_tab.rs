@@ -64,6 +64,7 @@ use crate::{
     alert::{AlertBoxData, AlertButton},
     all_work::{AllWorkData, Sight},
     caret_note::{CaretNote, ReadOnly, Why},
+    clean_up::CleanUpData,
     code_action::{CodeActionData, CodeActionStatus},
     command::{
         CommandExecuted, CommandKind, InternalCommand, LapceCommand,
@@ -301,6 +302,7 @@ pub struct WindowTabData {
     pub source_control: SourceControlData,
     pub review: ReviewData,
     pub all_work: AllWorkData,
+    pub clean_up: CleanUpData,
     /// Whether it is the tab that its window shows.
     pub is_in_front: RwSignal<bool>,
     pub rename: RenameData,
@@ -444,6 +446,12 @@ impl KeyPressFocus for WindowTabData {
 }
 
 impl WindowTabData {
+    /// Ends its proxy, with the plugins, the terminals and the file watchers. It gets no answer more.
+    pub fn end(&self) {
+        self.clean_up.end();
+        self.proxy.shutdown();
+    }
+
     pub fn new(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,
@@ -625,6 +633,16 @@ impl WindowTabData {
             .files
             .set(Some(ReviewedFiles::new(cx, review.clone())));
         let all_work = AllWorkData::new(cx, common.proxy.clone());
+        let messages = cx.create_rw_signal(Vec::new());
+        let clean_up = CleanUpData::new(
+            cx,
+            workspace.kind.clone(),
+            all_work.clone(),
+            review.clone(),
+            window_common.clean_ups.clone(),
+            messages,
+            common.proxy.clone(),
+        );
         let palette = PaletteData::new(
             cx,
             workspace.clone(),
@@ -762,6 +780,7 @@ impl WindowTabData {
             source_control,
             review,
             all_work,
+            clean_up,
             is_in_front: cx.create_rw_signal(false),
             plugin,
             rename,
@@ -779,7 +798,7 @@ impl WindowTabData {
             proxy,
             set_config,
             progresses: cx.create_rw_signal(IndexMap::new()),
-            messages: cx.create_rw_signal(Vec::new()),
+            messages,
             common,
         };
         window_tab_data.follow_comments(cx);
@@ -870,6 +889,11 @@ impl WindowTabData {
             let bases = move || review.chosen_bases();
             all_work.ask_while(cx, move || sight.get(), bases);
             all_work.ask_github_while(cx, move || sight.get() == Sight::Front);
+            let clean_up = &window_tab_data.clean_up;
+            clean_up.look_while(move || sight.get() != Sight::No);
+            if window_tab_data.workspace.path.is_some() {
+                clean_up.ask_for_lines();
+            }
         }
 
         window_tab_data.main_split.turn_what_is_in_sight();
@@ -1685,6 +1709,10 @@ impl WindowTabData {
             // ==== Review ====
             ToggleReview => self.toggle_review(),
             SignInToGithub => self.sign_in_to_github(None),
+            CleanUp => {
+                self.show_panel(PanelKind::Branches);
+                self.clean_up.open();
+            }
             GetGh => {
                 let uri = "https://cli.github.com".to_string();
                 let command = InternalCommand::OpenWebUri { uri };
@@ -2459,8 +2487,12 @@ impl WindowTabData {
                 self.all_work
                     .receive_from_github(repositories, branches, program);
             }
-            CoreNotification::WorktreeWalked { .. }
-            | CoreNotification::CleanedUp { .. } => {}
+            CoreNotification::WorktreeWalked { walked } => {
+                self.clean_up.receive_walked(walked);
+            }
+            CoreNotification::CleanedUp { line } => {
+                self.clean_up.receive_line(line.clone());
+            }
             CoreNotification::WorkChanged {
                 changed, gone, now, ..
             } => {
@@ -3389,11 +3421,16 @@ impl WindowTabData {
             self.ask_for_worktree(work);
             return;
         };
+        let folder_asked = folder.clone();
         let request = PathRequest::Path(folder.clone());
+        let workspace = self.workspace.with_folder(folder.clone());
         let tab = self.clone();
-        let send = self.scope.create_sender(move |is_there: bool| {
+        let send = self.scope.create_sender(move |(is_going, is_there)| {
+            if is_going {
+                tab.say_is_cleaned_up(&workspace);
+                return;
+            }
             if is_there {
-                let workspace = tab.workspace.with_folder(folder);
                 let commands = tab.common.window_common.window_command;
                 commands.send(WindowCommand::GoToWorkspace {
                     workspace,
@@ -3408,9 +3445,32 @@ impl WindowTabData {
             };
             tab.show_message("Branches and Pull Requests", &message);
         });
-        self.common
-            .proxy
-            .read_dir(request, move |answer| send(answer.is_ok()));
+        let proxy = self.common.proxy.clone();
+        let asked = proxy.clone();
+        asked.is_being_cleaned_up(folder_asked, move |answer| {
+            let is_it = matches!(
+                answer,
+                Ok(ProxyResponse::IsBeingCleanedUp { is_it: true })
+            );
+            if is_it {
+                send((true, false));
+                return;
+            }
+            proxy.read_dir(request, move |answer| send((false, answer.is_ok())));
+        });
+    }
+
+    /// Why the folder of `workspace` can't be opened now.
+    pub(crate) fn say_is_cleaned_up(&self, workspace: &LapceWorkspace) {
+        let folder = workspace.path.clone().unwrap_or_default();
+        let message = ShowMessageParams {
+            typ: lsp_types::MessageType::INFO,
+            message: self.clean_up.shown(&format!(
+                "{} is being deleted by Clean Up.",
+                folder.display()
+            )),
+        };
+        self.show_message("Clean Up", &message);
     }
 
     /// `restores_panel`: the panel that Review took the place of is back, if Review is still in

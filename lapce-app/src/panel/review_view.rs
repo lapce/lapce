@@ -14,10 +14,12 @@ use floem::{
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
-    style::{CursorStyle, Style},
+    style::{CursorStyle, FlexWrap, Style},
     text::{Attrs, AttrsList, TextLayout},
     ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
-    views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
+    views::{
+        Decorators, Empty, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
+    },
     window::Window,
 };
 use lapce_rpc::source_control::{
@@ -447,14 +449,53 @@ impl VirtualVector<(bool, FileRow)> for Rows {
     }
 }
 
-/// Something the panel says, with `more` in a paragraph of its own.
+/// Something the panel says, with each of `more` in a paragraph of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Said {
     kind: Kind,
-    text: String,
-    more: Option<String>,
+    texts: Vec<Text>,
     /// What a button under it does.
     action: Option<String>,
+}
+
+/// A paragraph, and all of it where that is more than it says.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Text {
+    said: String,
+    whole: Option<String>,
+}
+
+impl From<String> for Text {
+    fn from(said: String) -> Self {
+        Self { said, whole: None }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(said: &str) -> Self {
+        said.to_string().into()
+    }
+}
+
+impl From<&String> for Text {
+    fn from(said: &String) -> Self {
+        said.clone().into()
+    }
+}
+
+impl Text {
+    /// For who points at it, and for a reader.
+    pub(super) fn whole(mut self, whole: String) -> Self {
+        self.whole = Some(whole).filter(|whole| *whole != self.said);
+        self
+    }
+
+    pub(super) fn map(self, of: impl Fn(String) -> String) -> Self {
+        Self {
+            said: of(self.said),
+            whole: self.whole.map(of),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -465,17 +506,16 @@ pub(super) enum Kind {
 }
 
 impl Said {
-    pub(super) fn new(kind: Kind, text: impl Into<String>) -> Self {
+    pub(super) fn new(kind: Kind, text: impl Into<Text>) -> Self {
         Self {
             kind,
-            text: text.into(),
-            more: None,
+            texts: vec![text.into()],
             action: None,
         }
     }
 
-    pub(super) fn more(mut self, more: impl Into<String>) -> Self {
-        self.more = Some(more.into());
+    pub(super) fn more(mut self, more: impl Into<Text>) -> Self {
+        self.texts.push(more.into());
         self
     }
 
@@ -527,6 +567,14 @@ pub(super) struct Message {
     on_action: Rc<dyn Fn()>,
     on_close: Rc<dyn Fn()>,
     can_be_closed: Rc<dyn Fn() -> bool>,
+    /// What the cross does.
+    closes: &'static str,
+    /// What the button does, if that is more than its name.
+    does: Option<&'static str>,
+    /// A second button beside it.
+    also: AnyView,
+    /// Stands over the button.
+    between: AnyView,
     config: Config,
 }
 
@@ -540,8 +588,32 @@ impl Message {
             on_action: Rc::new(|| {}),
             on_close: Rc::new(|| {}),
             can_be_closed: Rc::new(|| false),
+            closes: CLOSES,
+            does: None,
+            also: Empty::new().into_any(),
+            between: Empty::new().into_any(),
             config,
         }
+    }
+
+    pub(super) fn does(mut self, does: &'static str) -> Self {
+        self.does = Some(does);
+        self
+    }
+
+    pub(super) fn also(mut self, also: impl IntoView + 'static) -> Self {
+        self.also = also.into_any();
+        self
+    }
+
+    pub(super) fn between(mut self, between: impl IntoView + 'static) -> Self {
+        self.between = between.into_any();
+        self
+    }
+
+    pub(super) fn closes(mut self, closes: &'static str) -> Self {
+        self.closes = closes;
+        self
     }
 
     pub(super) fn on_action(mut self, on_action: impl Fn() + 'static) -> Self {
@@ -618,6 +690,34 @@ impl IntoView for MessageButton {
     }
 }
 
+/// Shows a [`Text`].
+pub(super) struct Paragraph {
+    pub(super) text: Text,
+    pub(super) config: Config,
+}
+
+impl IntoView for Paragraph {
+    type V = AnyView;
+    type Intermediate = AnyView;
+
+    fn into_intermediate(self) -> AnyView {
+        let Self {
+            text: Text { said, whole },
+            config,
+        } = self;
+        let label = Label::new(said)
+            .style(|s: Style| wrapped(s).line_height(1.4).width_full());
+        let Some(whole) = whole else {
+            return label.into_any();
+        };
+        let of_reader = whole.clone();
+        let label = label.semantics(move |node| node.set_label(of_reader.clone()));
+        tooltip_label(config, label, move || whole.clone())
+            .style(|s| s.width_full())
+            .into_any()
+    }
+}
+
 impl IntoView for Message {
     type V = Stack;
     type Intermediate = Stack;
@@ -628,6 +728,10 @@ impl IntoView for Message {
             on_action,
             on_close,
             can_be_closed,
+            closes,
+            does,
+            also,
+            between,
             config,
         } = self;
         let said = Memo::new(move |_| said());
@@ -636,23 +740,43 @@ impl IntoView for Message {
             Kind::Warning => Some((LapceIcons::WARNING, LapceColor::LAPCE_WARN)),
             Kind::Error => Some((LapceIcons::ERROR, LapceColor::LAPCE_ERROR)),
         };
-        let paragraph = move |of: fn(Said) -> Option<String>| {
-            let text = move || said.get().and_then(of);
-            Label::new(move || text().unwrap_or_default()).style(move |s| {
-                wrapped(s)
-                    .line_height(1.4)
-                    .width_full()
-                    .apply_if(text().is_none(), |s| s.hide())
-            })
-        };
+        let texts = move || said.get().map(|said| said.texts).unwrap_or_default();
+        let texts = Stack::new()
+            .keyed_children(
+                move || texts().into_iter().enumerate(),
+                Clone::clone,
+                move |(at, text)| {
+                    let above = if at == 0 { 0.0 } else { 4.0 };
+                    Paragraph { text, config }
+                        .into_view()
+                        .style(move |s| s.margin_top(above))
+                },
+            )
+            .style(|s| s.flex_col().width_full());
         let action = move || said.with(|said| said.as_ref()?.action.clone());
         let button = MessageButton::new(
             move || action().unwrap_or_default(),
             move || on_action(),
             config,
         )
-        .into_view()
-        .style(move |s| s.apply_if(action().is_none(), |s| s.hide()));
+        .into_view();
+        let button = match does {
+            Some(does) => {
+                let button = button.semantics(move |node| {
+                    let name = action().unwrap_or_default();
+                    node.set_label(format!("{name}. {does}."));
+                });
+                tooltip_label(config, button, move || does).into_any()
+            }
+            None => button.into_any(),
+        }
+        .style(move |s| {
+            s.max_width_full()
+                .apply_if(action().is_none(), |s| s.hide())
+        });
+        let buttons = Stack::horizontal()
+            .children((button, also))
+            .style(|s| s.max_width_full().flex_wrap(FlexWrap::Wrap).column_gap(8.0));
         let cross = clickable_icon_base(
             || LapceIcons::CLOSE,
             Some(move || on_close()),
@@ -660,12 +784,12 @@ impl IntoView for Message {
             || false,
             config,
         )
-        .semantics(|node| {
+        .semantics(move |node| {
             node.set_role(Role::Button);
-            node.set_label(CLOSES);
+            node.set_label(closes);
         })
         .style(move |s| navigable(s, &config.get()));
-        let cross = tooltip_label(config, cross, || CLOSES).style(move |s| {
+        let cross = tooltip_label(config, cross, move || closes).style(move |s| {
             s.flex_shrink(0.0f32)
                 .margin_left(4.0)
                 .apply_if(!can_be_closed(), |s| s.hide())
@@ -688,19 +812,13 @@ impl IntoView for Message {
                         .margin_right(8.0)
                         .color(config.color(color))
                 }),
-                Stack::new()
-                    .children((
-                        paragraph(|said| Some(said.text)),
-                        paragraph(|said| said.more).style(|s| s.margin_top(4.0)),
-                        button,
-                    ))
-                    .style(|s| {
-                        s.flex_col()
-                            .items_start()
-                            .flex_grow(1.0f32)
-                            .flex_basis(0.0)
-                            .min_width(0.0)
-                    }),
+                Stack::new().children((texts, between, buttons)).style(|s| {
+                    s.flex_col()
+                        .items_start()
+                        .flex_grow(1.0f32)
+                        .flex_basis(0.0)
+                        .min_width(0.0)
+                }),
                 cross,
             ))
             .style(move |s| {

@@ -38,6 +38,24 @@ impl Unsaved {
         self.tabs.is_empty() && self.commit_message.trim().is_empty()
     }
 
+    /// Where each text of it is to go, and whether that is its file. One without a file has the folder
+    /// that it was written for, which is `folder` if nothing else is known.
+    pub fn places(&self, folder: Option<&Path>) -> Vec<(PathBuf, bool)> {
+        let sides = self.tabs.iter().flat_map(EditorTabChildInfo::sides);
+        let texts = sides.filter_map(|(content, text)| text.map(|_| content));
+        let place = |content: &DocContent| match content {
+            DocContent::File { path, .. } => Some((path.clone(), true)),
+            DocContent::Scratch { folder: of, .. } => {
+                let folder = of.as_deref().or(folder);
+                Some((folder?.to_path_buf(), false))
+            }
+            DocContent::Local | DocContent::History(_) | DocContent::Both { .. } => {
+                None
+            }
+        };
+        texts.filter_map(place).collect()
+    }
+
     /// Puts `all` into `split`, and gives the commit message there is then. Of two that are at odds
     /// the one that was written last has its place, and the other comes as an untitled file.
     pub fn open_in(mut all: Vec<Self>, split: &mut SplitInfo) -> String {

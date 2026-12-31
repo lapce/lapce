@@ -307,6 +307,29 @@ impl KeptTexts {
         names
     }
 
+    /// What is kept on `machine` and no open tab of this Lapce has, with the folder that it is for. The
+    /// texts themselves are not read.
+    pub fn of_no_open_tab(
+        &self,
+        machine: &LapceWorkspaceType,
+    ) -> Vec<(Option<PathBuf>, Unsaved)> {
+        let is_open = |name: &String| has(&self.tabs.lock(), name);
+        let names = self.names().into_iter().filter(|name| !is_open(name));
+        let read = |name: String| {
+            let path = self.file(&name, INDEX);
+            self.files.read::<Index>(&path).ok()
+        };
+        names
+            .filter_map(read)
+            .filter(|index| index.place.machine == *machine)
+            .flat_map(|index| {
+                let folder = index.place.folder;
+                let kept = index.kept.into_iter();
+                kept.map(move |unsaved| (folder.clone(), unsaved))
+            })
+            .collect()
+    }
+
     /// What `name` keeps, if that is for `place` and nobody has it, and `is_for_it` says so of its tab.
     fn take(
         &self,

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     app::AppCommand,
+    clean_up::AllCleanUps,
     command::{InternalCommand, WindowCommand},
     config::LapceConfig,
     db::LapceDb,
@@ -81,6 +82,8 @@ pub struct WindowCommonData {
     pub marks: AllMarks,
     /// One for all windows.
     pub sending: Sending,
+    /// One for all windows.
+    pub clean_ups: AllCleanUps,
     pub folds: AllFolds,
 }
 
@@ -132,7 +135,7 @@ impl WindowData {
     /// Ends the proxies of the window's tabs, with their plugins, terminals and file watchers.
     pub fn shutdown_proxies(&self) {
         for (_, tab) in self.window_tabs.get_untracked() {
-            tab.proxy.shutdown();
+            tab.end();
         }
     }
 
@@ -150,6 +153,7 @@ impl WindowData {
         comments: AllComments,
         marks: AllMarks,
         sending: Sending,
+        clean_ups: AllCleanUps,
         folds: AllFolds,
     ) -> Self {
         let cx = Scope::new();
@@ -197,6 +201,7 @@ impl WindowData {
             comments,
             marks,
             sending,
+            clean_ups,
             folds,
         });
 
@@ -301,6 +306,14 @@ impl WindowData {
 
     pub fn run_window_command(&self, cmd: WindowCommand) {
         match cmd {
+            WindowCommand::SetWorkspace { workspace }
+            | WindowCommand::NewWorkspaceTab { workspace, .. }
+                if self.common.clean_ups.has(&workspace) =>
+            {
+                if let Some(tab) = self.active_window_tab() {
+                    tab.say_is_cleaned_up(&workspace);
+                }
+            }
             WindowCommand::SetWorkspace { workspace } => {
                 let db = LapceDb::global();
                 db.update_recent_workspace(&workspace);
@@ -331,7 +344,7 @@ impl WindowData {
                             active,
                             (self.scope.create_rw_signal(0), window_tab),
                         );
-                        old_window_tab.proxy.shutdown();
+                        old_window_tab.end();
                     }
                 })
             }
@@ -394,7 +407,7 @@ impl WindowData {
 
                     if index < window_tabs.len() {
                         let (_, old_window_tab) = window_tabs.remove(index);
-                        old_window_tab.proxy.shutdown();
+                        old_window_tab.end();
                         LapceDb::global().end_tab(&old_window_tab);
                     }
                 });
