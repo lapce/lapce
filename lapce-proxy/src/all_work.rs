@@ -290,6 +290,9 @@ pub(crate) struct Looker {
     compared: Option<Compared>,
     /// By the two commits.
     counts: HashMap<(Option<Oid>, Oid), Counted>,
+    /// Whether each branch and worktree was looked at once, and whether the app knows that.
+    is_all: bool,
+    told_is_all: bool,
     /// Which the app has. None till it was answered.
     told: Option<HashMap<WorkId, ListedWork>>,
     /// Which the app has instead of them.
@@ -798,6 +801,8 @@ impl Looker {
             changed_by: None,
             compared: None,
             counts: HashMap::new(),
+            is_all: false,
+            told_is_all: false,
             told: None,
             told_error: None,
             failing_since: None,
@@ -881,10 +886,12 @@ impl Looker {
         list.sort_by_key(|work| Reverse(work.changed));
         let told = list.iter().map(|work| (work.id.clone(), work.clone()));
         self.told = Some(told.collect());
+        self.told_is_all = self.is_all;
         CoreNotification::AllWork {
             all: Ok(AllWork {
                 repository: self.repository.clone(),
                 list,
+                is_all: self.is_all,
             }),
             now: seconds_since_1970(),
         }
@@ -910,6 +917,9 @@ impl Looker {
             return;
         }
         self.told_error = Some(error.clone());
+        if error == ReviewError::NoRepository {
+            self.is_all = false;
+        }
         // All is told once there is a repository again.
         self.told = None;
         self.refs = None;
@@ -951,10 +961,13 @@ impl Looker {
                 changed.push(work);
             }
         }
-        if !changed.is_empty() || !gone.is_empty() {
+        let is_news = self.told_is_all != self.is_all;
+        if !changed.is_empty() || !gone.is_empty() || is_news {
+            self.told_is_all = self.is_all;
             core_rpc.notification(CoreNotification::WorkChanged {
                 changed,
                 gone,
+                is_all: self.is_all,
                 now: seconds_since_1970(),
             });
         }
@@ -1768,6 +1781,7 @@ impl Looker {
             return Done::All;
         };
         let done = self.find_next(&files, is_to_stop);
+        self.is_all |= done == Done::All && self.refs.is_some();
         self.files = (done != Done::All).then_some(files);
         done
     }
@@ -3193,6 +3207,13 @@ mod tests {
         );
         assert_eq!(low.files, []);
         assert_eq!(ask("nobody"), None);
+        let before = ask("high").unwrap();
+        tells.at_github.put(at_github(&[("high", "low", UNKNOWN)]));
+        let after = ask("high").unwrap();
+        assert!(
+            before.commit != after.commit,
+            "GitHub has said another base"
+        );
         assert!(core_rpc.rx().is_empty(), "nobody has asked for the list");
     }
 
@@ -4221,6 +4242,58 @@ mod tests {
         tells.want(Some(Vec::new()), &repo.root, &core_rpc);
         let heard = wait_for(&core_rpc, "all again", |_| true);
         assert!(changes(&heard, "work").unwrap().lines.is_some(), "as known");
+    }
+
+    /// So that the app can tell what came since from what it had not heard of yet.
+    #[test]
+    fn the_app_is_told_once_all_was_looked_at() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        // With nothing but what is not committed, so that only a look at it finds it.
+        repo.git("worktree add -q ../work -b work main");
+        fs::write(repo.root.with_file_name("work").join("new"), "1\n").unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let is_all = |heard: &CoreNotification| match heard {
+            CoreNotification::AllWork { all: Ok(all), .. } => all.is_all,
+            CoreNotification::WorkChanged { is_all, .. } => *is_all,
+            _ => panic!("{heard:?}"),
+        };
+        let mut has_work = false;
+        let mut told = 0;
+        wait_for(&core_rpc, "that it is all", |heard| {
+            told += 1;
+            has_work |= changes(heard, "work").is_some();
+            is_all(heard)
+        });
+        assert!(has_work && told > 1, "after {told}");
+        repo.git("branch -q later high");
+        tells.has_news();
+        let heard = wait_for(&core_rpc, "the later one", |heard| {
+            changes(heard, "later").is_some()
+        });
+        assert!(is_all(&heard));
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        wait_for(&core_rpc, "all again", |heard| {
+            matches!(heard, CoreNotification::AllWork { .. }) && is_all(heard)
+        });
+    }
+
+    #[test]
+    fn that_all_was_looked_at_is_told_without_a_change() {
+        let repo = Repo::new();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let mut heard = Vec::new();
+        wait_for(&core_rpc, "that it is all", |of| {
+            heard.push(format!("{of:?}"));
+            matches!(of, CoreNotification::WorkChanged { is_all: true, .. })
+        });
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        let more = core_rpc.rx().recv_timeout(Duration::from_secs(1));
+        assert!(more.is_err(), "it is told once");
     }
 
     /// As with a file that is written while git reads it.

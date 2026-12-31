@@ -143,6 +143,8 @@ pub enum CoreNotification {
     WorkChanged {
         changed: Vec<ListedWork>,
         gone: Vec<WorkId>,
+        /// That of [`AllWork`]. As it comes true it is told without a change too.
+        is_all: bool,
         now: i64,
     },
     WorktreeWalked {

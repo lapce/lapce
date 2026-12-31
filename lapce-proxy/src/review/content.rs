@@ -21,7 +21,8 @@ use crate::dispatch::{WorkspaceRepository, is_taken_as_unchanged};
 const VERSION: &str = "1";
 
 /// The content of a larger file is not read: its size stands for it.
-const LARGEST_HASHED: u64 = 100_000_000;
+pub(super) const LARGEST_HASHED: u64 =
+    if cfg!(test) { 3_000_000 } else { 100_000_000 };
 
 const ON_DISK: u32 = 0o100644;
 const RUNS_ON_DISK: u32 = 0o100755;
@@ -173,6 +174,12 @@ impl<'a> Content<'a> {
         };
         let old = change.old.as_ref().map(|(old, _)| name_in_git(old));
         let (old_mode, new_mode) = change.modes;
+        // One that git does not have yet is a folder on disk.
+        let is_new_repository = change.is_repository && change.new.is_some();
+        let new_mode = match is_new_repository {
+            true => FileMode::Commit,
+            false => new_mode,
+        };
         self.lines.push(format!(
             "{kind} {:o} {:o} {id} {:?} {:?}",
             u32::from(old_mode),
@@ -187,8 +194,8 @@ impl<'a> Content<'a> {
     fn find_id(&mut self, change: &Change) -> Result<Oid> {
         let (old_mode, new_mode) = change.modes;
         let repo = &self.files.repo;
-        match (&change.new, change.kept) {
-            (Some(_), Some(kept)) => id_in_git(repo, kept, new_mode),
+        match (&change.new, change.staged) {
+            (Some(_), Some(staged)) => id_in_git(repo, staged, new_mode),
             (Some(new), None) => {
                 let stamp = Stamp::of(&self.files.path_of(new));
                 let stamp = stamp.context("It is gone since")?;
@@ -203,8 +210,7 @@ impl<'a> Content<'a> {
     }
 
     /// `state` is that of [`Self::state`].
-    pub(super) fn done(mut self, state: String) -> WorkContent {
-        self.lines.sort();
+    pub(super) fn done(self, state: String) -> WorkContent {
         self.on_disk.keep(&self.paths);
         WorkContent {
             lines: format!(

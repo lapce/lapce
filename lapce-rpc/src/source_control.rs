@@ -123,6 +123,9 @@ pub struct AllWork {
     /// The folder that all worktrees of the repository have in common.
     pub repository: PathBuf,
     pub list: Vec<ListedWork>,
+    /// Whether each branch and worktree that was there at first has been looked at. Work that is told of
+    /// later has come since. It stays true.
+    pub is_all: bool,
 }
 
 /// Tells one of the work in a repository from the others.

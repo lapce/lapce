@@ -1254,6 +1254,7 @@ mod tests {
 
     fn all(list: Vec<ListedWork>) -> Result<AllWork, ReviewError> {
         Ok(AllWork {
+            is_all: true,
             repository: "/repo/.git".into(),
             list,
         })
