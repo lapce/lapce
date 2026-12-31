@@ -402,6 +402,8 @@ pub struct AllWorkData {
     is_covered: RwSignal<bool>,
     /// The two timers that see to it: one for the next frame, and one for its absence.
     look_out: Rc<Cell<Option<[Timer; 2]>>>,
+    /// Shows what came, once for all that comes in the same turn of the window.
+    shows_soon: Rc<Cell<Option<Timer>>>,
     cx: Scope,
     proxy: ProxyRpcHandler,
 }
@@ -422,6 +424,7 @@ impl AllWorkData {
             others_stay: Rc::default(),
             is_covered: cx.create_rw_signal(false),
             look_out: Rc::default(),
+            shows_soon: Rc::default(),
             cx,
             proxy,
         }
@@ -723,6 +726,7 @@ impl AllWorkData {
             self.repository.set(Some(repository));
         }
         self.put(list, |_| false);
+        self.show();
     }
 
     pub(crate) fn receive_changes(
@@ -734,6 +738,19 @@ impl AllWorkData {
         let gone: HashSet<_> = gone.iter().collect();
         self.now.set(now);
         self.put(changed, |id| !gone.contains(id));
+        let timer = self.shows_soon.take().unwrap_or_else(|| {
+            let data = self.clone();
+            Timer::after(Duration::ZERO, move || data.show_what_came())
+        });
+        self.shows_soon.set(Some(timer));
+    }
+
+    fn show_what_came(&self) {
+        let has_any = self.shows_soon.take().is_some();
+        // The window tab can have been closed since.
+        if has_any && self.now.try_get_untracked().is_some() {
+            self.show();
+        }
     }
 
     /// Puts `list` onto what is there, of which the rest stays that `stays`.
@@ -749,10 +766,12 @@ impl AllWorkData {
         });
         let new = list.iter().filter(|work| new.contains_key(&work.id));
         self.told.borrow_mut().work.extend(new.cloned());
-        self.show();
     }
 
     fn show(&self) {
+        if let Some(timer) = self.shows_soon.take() {
+            timer.cancel();
+        }
         // A pull request would stand alone till its branch is told of.
         let is_told = |known: &Option<Result<_, _>>| matches!(known, Some(Ok(_)));
         let (mut rows, others) = match self.repository.with_untracked(is_told) {
@@ -786,7 +805,10 @@ impl AllWorkData {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use floem::{
         headless::{HeadlessHarness, TestRoot},
@@ -860,6 +882,17 @@ mod tests {
     }
 
     /// Each as "b1 #2", or "#2" for a pull request alone.
+    /// With what the window does at the end of its turn.
+    fn receives(
+        data: &AllWorkData,
+        changed: &[ListedWork],
+        gone: &[WorkId],
+        now: i64,
+    ) {
+        data.receive_changes(changed, gone, now);
+        data.show_what_came();
+    }
+
     fn shown(data: &AllWorkData) -> Vec<String> {
         let row = |row: WorkRow| {
             let git = row.git.map(|git| git.short);
@@ -915,7 +948,7 @@ mod tests {
             let row = row(RowId::PullRequest(PullRequestId { repository, number }));
             row.pull_request.unwrap().branch
         };
-        data.receive_changes(&[], &[work(1).id], 2);
+        receives(&data, &[], &[work(1).id], 2);
         assert_eq!(alone(1).as_deref(), Some("b1"));
         assert_eq!(alone(7), None);
         data.receive_from_github(&[told(all.clone())], &of_branches[1..], "gh");
@@ -1050,7 +1083,7 @@ mod tests {
         assert_eq!(shown(&data), ["b1", "b2"]);
         let mut later = work(2);
         later.changed = work(1).changed;
-        data.receive_changes(&[later], &[], 2);
+        receives(&data, &[later], &[], 2);
         assert_eq!(shown(&data), ["b1", "b2"]);
         cx.dispose();
     }
@@ -1182,7 +1215,7 @@ mod tests {
         assert!(runs.borrow().is_empty(), "all is the same");
         let mut other = work(50);
         other.changed += 1;
-        data.receive_changes(&[other.clone()], &[], 3);
+        receives(&data, &[other.clone()], &[], 3);
         assert_eq!(*runs.borrow(), ["b50"]);
         assert_eq!(*lists.borrow(), 1, "in the same order");
         runs.borrow_mut().clear();
@@ -1192,7 +1225,7 @@ mod tests {
             added: 1,
             removed: 0,
         });
-        data.receive_changes(&[other.clone()], &[], 4);
+        receives(&data, &[other.clone()], &[], 4);
         assert_eq!(*runs.borrow(), ["b50"], "it goes to the top");
         assert_eq!(*lists.borrow(), 2);
         assert_eq!(
@@ -1201,11 +1234,45 @@ mod tests {
         );
         runs.borrow_mut().clear();
 
-        data.receive_changes(&[work(200)], &[work(1).id], 5);
+        receives(&data, &[work(200)], &[work(1).id], 5);
         assert!(runs.borrow().is_empty(), "{:?}", runs.borrow());
         assert_eq!(data.rows.keys().len(), 100);
         assert!(!data.rows.contains_key(&RowId::Work(work(1).id)));
         assert_eq!(data.rows.keys().last(), Some(&RowId::Work(work(200).id)));
+        cx.dispose();
+    }
+
+    /// Each tells of one branch, and there can be hundreds.
+    #[test]
+    fn many_notes_in_a_turn_make_the_rows_once() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        data.receive(&all((0..100).map(work).collect()), 1);
+        let made = Rc::new(Cell::new(0));
+        cx.enter(|| {
+            let (rows, made) = (data.rows, made.clone());
+            Effect::new(move |_| {
+                rows.keys();
+                made.set(made.get() + 1);
+            });
+        });
+        made.set(0);
+        for n in 100..200 {
+            data.receive_changes(&[work(n)], &[work(n - 100).id], 2);
+        }
+        assert_eq!(made.get(), 0, "not for each");
+        data.show_what_came();
+        assert_eq!(made.get(), 1);
+        let ids: Vec<_> = (100..200).map(|n| RowId::Work(work(n).id)).collect();
+        assert_eq!(data.rows.keys(), ids);
+        data.show_what_came();
+        assert_eq!(made.get(), 1);
+        // The list itself has all that came before it.
+        data.receive_changes(&[work(7)], &[], 3);
+        data.receive(&all(vec![work(1), work(2)]), 4);
+        made.set(0);
+        data.show_what_came();
+        assert_eq!((made.get(), data.rows.keys().len()), (0, 2));
         cx.dispose();
     }
 
@@ -1222,7 +1289,7 @@ mod tests {
         data.set_makes_worktree(&id, true);
         let mut newer = work(2);
         newer.changed = 2_000;
-        data.receive_changes(&[newer.clone()], &[], 2);
+        receives(&data, &[newer.clone()], &[], 2);
         assert_eq!(now(), (newer, true));
         data.receive(&all(vec![work(1), work(2)]), 3);
         assert_eq!(now(), (work(2), true));
