@@ -142,6 +142,8 @@ struct Told {
     /// Those of the branches that are here.
     of_branches: Vec<OfBranch>,
     makes_worktree: HashSet<RowId>,
+    /// The branches that worktrees are made with for pull requests, till GitHub's side knows them.
+    made_for: HashMap<String, PullRequestId>,
     /// What came of all that are open.
     open: Vec<OpenOnes>,
     is_asking: bool,
@@ -172,6 +174,29 @@ struct Rows {
 }
 
 impl Told {
+    fn makes_worktree_of(&self, id: &RowId) -> bool {
+        let of = match id {
+            RowId::Work(WorkId::Branch(branch)) => self.made_for.get(branch),
+            _ => None,
+        };
+        self.makes_worktree.contains(id)
+            || of.is_some_and(|of| {
+                self.makes_worktree
+                    .contains(&RowId::PullRequest(of.clone()))
+            })
+    }
+
+    /// While one is made it is still asked for by its branch.
+    fn forget_known(&mut self) {
+        let of_branches = &self.of_branches;
+        let is_known =
+            |branch: &str| of_branches.iter().any(|of| of.branch == branch);
+        self.made_for.retain(|branch, id| {
+            let id = RowId::PullRequest(id.clone());
+            self.makes_worktree.contains(&id) || !is_known(branch)
+        });
+    }
+
     fn rows(&self) -> Rows {
         let all: HashMap<_, _> = self
             .github
@@ -212,17 +237,16 @@ impl Told {
             let (from, of) = all.get(id)?;
             Some(row_of(from, of, not_pushed))
         };
-        let of_branches: HashMap<_, _> = self
-            .of_branches
-            .iter()
-            .map(|of| {
-                let id = PullRequestId {
-                    repository: of.repository.clone(),
-                    number: of.number,
-                };
-                (&of.branch, (id, of.not_pushed))
-            })
-            .collect();
+        let made = self.made_for.iter();
+        let made = made.map(|(branch, id)| (branch, (id.clone(), Some(0))));
+        let told = self.of_branches.iter().map(|of| {
+            let id = PullRequestId {
+                repository: of.repository.clone(),
+                number: of.number,
+            };
+            (&of.branch, (id, of.not_pushed))
+        });
+        let of_branches: HashMap<_, _> = made.chain(told).collect();
         let mut has_a_branch = HashSet::new();
         let mut rows: Vec<_> = self
             .work
@@ -239,7 +263,7 @@ impl Told {
                 WorkRow {
                     git: Some(work.clone()),
                     pull_request,
-                    makes_worktree: self.makes_worktree.contains(&id),
+                    makes_worktree: self.makes_worktree_of(&id),
                     id,
                     is_others: false,
                 }
@@ -660,6 +684,7 @@ impl AllWorkData {
             let mut told = self.told.borrow_mut();
             told.github = repositories.to_vec();
             told.of_branches = of_branches.to_vec();
+            told.forget_known();
         }
         self.show();
         let without = |from: &FromGithub| FromGithub {
@@ -699,36 +724,32 @@ impl AllWorkData {
     }
 
     pub(crate) fn makes_worktree_of(&self, id: &RowId) -> bool {
-        self.told.borrow().makes_worktree.contains(id)
+        self.told.borrow().makes_worktree_of(id)
     }
 
-    pub(crate) fn set_makes_worktree(&self, id: &RowId, makes: bool) {
+    /// Git makes one of `branch` for a row. The branch of a pull request is told of before anybody has
+    /// looked which one is its.
+    pub(crate) fn begin_worktree(&self, id: &RowId, branch: &str) {
         {
-            let of = &mut self.told.borrow_mut().makes_worktree;
-            match makes {
-                true => of.insert(id.clone()),
-                false => of.remove(id),
-            };
+            let told = &mut self.told.borrow_mut();
+            told.makes_worktree.insert(id.clone());
+            if let RowId::PullRequest(of) = id {
+                told.made_for.insert(branch.to_string(), of.clone());
+            }
         }
         self.show();
     }
 
-    /// Takes a branch that was made for a pull request as its, till GitHub's side is told anew.
-    pub(crate) fn has_made_worktree(&self, id: &RowId, branch: &str) {
-        let RowId::PullRequest(PullRequestId { repository, number }) = id else {
-            return;
-        };
-        let made = OfBranch {
-            branch: branch.to_string(),
-            is_checked_out: true,
-            repository: repository.clone(),
-            number: *number,
-            not_pushed: Some(0),
-        };
+    pub(crate) fn end_worktree(&self, id: &RowId, is_made: bool) {
         {
-            let of_branches = &mut self.told.borrow_mut().of_branches;
-            of_branches.retain(|of| of.branch != branch);
-            of_branches.push(made);
+            let told = &mut self.told.borrow_mut();
+            told.makes_worktree.remove(id);
+            if let RowId::PullRequest(id) = id
+                && !is_made
+            {
+                told.made_for.retain(|_, of| of != id);
+            }
+            told.forget_known();
         }
         self.show();
     }
@@ -1247,39 +1268,67 @@ mod tests {
             let row = data.rows.by_key(id.clone()).get_untracked();
             (row.git.unwrap(), row.makes_worktree)
         };
-        data.set_makes_worktree(&id, true);
+        data.begin_worktree(&id, "refs/heads/b2");
         let mut newer = work(2);
         newer.changed = 2_000;
         data.receive_changes(&[newer.clone()], &[], 2);
         assert_eq!(now(), (newer, true));
         data.receive(&all(vec![work(1), work(2)]), 3);
         assert_eq!(now(), (work(2), true));
-        data.set_makes_worktree(&id, false);
+        data.end_worktree(&id, true);
         assert_eq!(now(), (work(2), false));
         cx.dispose();
     }
 
-    /// git tells of the branch before anybody has looked which pull request is its.
+    /// git tells of the branch before anybody has looked which pull request is its, and before the
+    /// worktree is whole.
     #[test]
-    fn the_row_of_a_new_worktree_has_the_pull_request_it_was_made_for() {
+    fn the_row_of_a_new_worktree_has_the_pull_request_it_is_made_for() {
         let cx = Scope::new();
         let data = AllWorkData::new(cx, ProxyRpcHandler::new());
         let mut asked = pull_request(3, "ann");
         asked.asks_review = true;
-        data.receive_from_github(&[told(vec![asked])], &[], "gh");
+        let github = [told(vec![asked])];
+        data.receive_from_github(&github, &[], "gh");
         data.receive(&all(vec![work(1)]), 1);
         assert_eq!(shown(&data), ["b1", "#3"]);
-        let repository = told(Vec::new()).repository;
         let id = RowId::PullRequest(PullRequestId {
-            repository,
+            repository: told(Vec::new()).repository,
             number: 3,
         });
-        data.has_made_worktree(&id, "refs/heads/b2");
+        let row = RowId::Work(work(2).id);
+
+        // One that fails leaves a branch at the most.
+        data.begin_worktree(&id, "refs/heads/b2");
+        assert_eq!(shown(&data), ["b1", "#3"]);
         data.receive_changes(&[work(2)], &[], 2);
         assert_eq!(shown(&data), ["b1", "b2 #3"]);
-        // For a branch that was here there is nothing to tell.
-        data.has_made_worktree(&RowId::Work(work(1).id), "refs/heads/b1");
+        assert!(data.makes_worktree_of(&row), "Enter asks for no other");
+        assert!(
+            data.rows
+                .by_key(row.clone())
+                .makes_worktree()
+                .get_untracked()
+        );
+        data.end_worktree(&id, false);
+        assert_eq!(shown(&data), ["b1", "b2", "#3"]);
+
+        data.begin_worktree(&id, "refs/heads/b2");
+        // An answer from before does not know the branch.
+        data.receive_from_github(&github, &[], "gh");
         assert_eq!(shown(&data), ["b1", "b2 #3"]);
+        data.receive_from_github(&github, &[of_branch(2, 3)], "gh");
+        assert!(data.makes_worktree_of(&row), "one that does ends nothing");
+        data.receive_from_github(&github, &[], "gh");
+        data.end_worktree(&id, true);
+        data.receive_from_github(&github, &[], "gh");
+        assert_eq!(shown(&data), ["b1", "b2 #3"]);
+        assert!(!data.makes_worktree_of(&row));
+        // Once one does, it goes by the answers alone.
+        data.receive_from_github(&github, &[of_branch(2, 3)], "gh");
+        assert_eq!(shown(&data), ["b1", "b2 #3"]);
+        data.receive_from_github(&github, &[], "gh");
+        assert_eq!(shown(&data), ["b1", "b2", "#3"]);
         cx.dispose();
     }
 
