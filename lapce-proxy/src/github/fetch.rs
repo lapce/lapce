@@ -336,10 +336,10 @@ fn make_branch<'a>(
 mod tests {
     use std::{
         fs,
-        io::{BufRead, BufReader, Write},
-        net::{TcpListener, TcpStream},
+        io::{BufRead, BufReader, Read, Write},
+        net::{Shutdown, TcpListener, TcpStream},
         path::{Path, PathBuf},
-        process::Command,
+        process::{Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -497,7 +497,8 @@ mod tests {
                     in_git(setup.beside.path())
                 ),
             );
-            let theirs = "cat | sed \"s/^/$1 /\" >> \"$(dirname \"$0\")/told\"\n";
+            let theirs = "while read -r line; do echo \"$1 $line\"; done \
+                >> \"${0%/*}/told\"\n";
             setup.program("theirs", theirs);
             setup.write("gh.cmd", "@sh \"%~dp0gh\" %*\r\n");
             setup.signed_in(false);
@@ -542,7 +543,7 @@ mod tests {
             self.program(
                 "gh",
                 &format!(
-                    "cd \"$(dirname \"$0\")\"\n\
+                    "cd \"${{0%[/\\\\]*}}\"\n\
                      case \"$*\" in\n\
                      'auth token --hostname github.com') exit {end} ;;\n\
                      --version) echo 'gh version 2.88.1 (2026-03-12)' ;;\n\
@@ -861,11 +862,61 @@ mod tests {
         all.lines().filter(runs).map(str::to_string).collect()
     }
 
+    /// Gives the repositories under `root` as `git daemon` does, 250 KB in a second.
+    fn serve_slowly(root: PathBuf) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("git://{}/", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut to, _) = listener.accept().unwrap();
+            let mut from = to.try_clone().unwrap();
+            // "003agit-upload-pack /lapce/lapce.git\0host=127.0.0.1:1234\0"
+            let mut length = [0; 4];
+            from.read_exact(&mut length).unwrap();
+            let length = std::str::from_utf8(&length).unwrap();
+            let mut asked = vec![0; usize::from_str_radix(length, 16).unwrap() - 4];
+            from.read_exact(&mut asked).unwrap();
+            let asked = String::from_utf8(asked).unwrap();
+            let path = asked.split(['/', '\0']).skip(1).take(2);
+            let mut git = git_without_upkeep()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("config"))
+                .arg("upload-pack")
+                .arg(root.join(path.collect::<PathBuf>()))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .start()
+                .unwrap();
+            let mut answers = git.stdin.take().unwrap();
+            // Not `io::copy`, which gives nothing on Linux before the connection ends.
+            thread::spawn(move || {
+                let mut some = [0; 4096];
+                while let Ok(length @ 1..) = from.read(&mut some) {
+                    if answers.write_all(&some[..length]).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut text = git.stdout.take().unwrap();
+            let (begun, mut given) = (Instant::now(), 0);
+            let mut some = vec![0; 65536];
+            while let Ok(length @ 1..) = text.read(&mut some) {
+                given += length as u64;
+                let then = Duration::from_micros(given * 4);
+                thread::sleep(then.saturating_sub(begun.elapsed()));
+                if to.write_all(&some[..length]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(Shutdown::Both);
+            let _ = git.wait();
+        });
+        address
+    }
+
     /// One that a slow line has, which tells how far it is.
     #[test]
     fn a_fetch_that_goes_on_is_waited_for() {
-        let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
-        let folder = in_git(setup.beside.path());
+        let mut setup = Setup::new(&[ORIGIN]);
         // Few objects, which git unpacks without a word if it is let.
         let mut random = 1_u64;
         let big = std::iter::repeat_with(|| {
@@ -884,21 +935,8 @@ mod tests {
         let tree = git_there("write-tree");
         let commit = git_there(&format!("commit-tree -p main -m x {tree}"));
         git_there(&format!("update-ref refs/pull/7/head {commit}"));
-        setup.program(
-            "ssh",
-            &format!(
-                "git-upload-pack {folder}/lapce/lapce.git | while\n\
-                 dd bs=65536 count=1 of={folder}/some 2>/dev/null\n\
-                 [ -s {folder}/some ]\n\
-                 do cat {folder}/some; sleep 0.25; done"
-            ),
-        );
-        setup
-            .repo
-            .git(&format!("config core.sshCommand {folder}/ssh"));
-        setup.repo.git("config ssh.variant simple");
         setup.stalls_after = Duration::from_secs(4);
-        let git = setup.git("http://127.0.0.1:1/");
+        let git = setup.git(&serve_slowly(setup.beside.path().to_path_buf()));
         let pr = pull_request(7, "patch-1");
         let begun = Instant::now();
         assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
@@ -952,6 +990,23 @@ mod tests {
             .collect();
         let stay = ["1000/a", "90000-7-0"].map(|name| format!("{FETCHED}{name}"));
         assert_eq!(left, stay);
+    }
+
+    #[test]
+    fn no_branch_stays_that_cannot_follow_its_pull_request() {
+        let mut setup = Setup::new(&[ORIGIN]);
+        let git = setup.at_files();
+        let pr = pull_request(7, "patch-1");
+        // Another git writes the config.
+        let lock = setup.repo.root.join(".git/config.lock");
+        fs::write(&lock, "").unwrap();
+        let (words, host) = setup.fetch(&git, &pr).unwrap_err();
+        assert!(words.contains("config"), "{words}");
+        assert_eq!(host, None);
+        let is_there = "for-each-ref refs/heads/patch-1";
+        assert_eq!(setup.repo.git(is_there), "");
+        fs::remove_file(lock).unwrap();
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
     }
 
     #[test]
