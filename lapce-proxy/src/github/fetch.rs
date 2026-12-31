@@ -855,32 +855,7 @@ mod tests {
     /// Which of these processes run still, each with what started it.
     #[cfg(windows)]
     fn left_of(processes: &str) -> Vec<String> {
-        use windows_sys::Win32::{
-            Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-            System::Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW,
-                Process32NextW, TH32CS_SNAPPROCESS,
-            },
-        };
-
-        let mut all = Vec::new();
-        // SAFETY: the handle is checked, and closed once; `entry` says its size.
-        unsafe {
-            let shot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            assert_ne!(shot, INVALID_HANDLE_VALUE);
-            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-            let mut more = Process32FirstW(shot, &mut entry) != 0;
-            while more {
-                let name = entry.szExeFile.split(|letter| *letter == 0).next();
-                let name = String::from_utf16_lossy(name.unwrap());
-                all.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
-                more = Process32NextW(shot, &mut entry) != 0;
-            }
-            CloseHandle(shot);
-        }
-        let own = std::process::id();
-        assert!(all.iter().any(|(id, ..)| *id == own), "of all: {all:?}");
+        let all = crate::job::tests::running();
         let ids = processes.lines().map(|id| id.trim().parse().unwrap());
         let ids: Vec<u32> = ids.collect();
         assert_eq!(ids.len(), 2, "{processes}");
