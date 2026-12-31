@@ -355,27 +355,27 @@ impl Ids {
         Ok(id)
     }
 
-    /// Those of both sides of `change`, or None if one cannot be read. The new one is `left_out` of
-    /// the disk where that is given.
+    /// Those of both sides of `change`, or None if one cannot be read. The new one is `in_git` where
+    /// that is given, and else on disk.
     fn of(
         &mut self,
         files: &WorkspaceRepository,
         change: &Change,
-        left_out: Option<Oid>,
+        in_git: Option<Oid>,
     ) -> Option<TextIds> {
         let (old_mode, new_mode) = change.modes;
-        let mut in_git = |id: Oid, mode: FileMode| match mode {
+        let mut id_in_git = |id: Oid, mode: FileMode| match mode {
             // Of another repository this one has the commit alone.
             FileMode::Commit => Some(id.to_string()),
             _ => self.of_blob(&files.repo, id).ok(),
         };
         let old = match &change.old {
-            Some((_, id)) => Some(in_git(*id, old_mode)?),
+            Some((_, id)) => Some(id_in_git(*id, old_mode)?),
             None => None,
         };
-        let new = match (&change.new, left_out) {
+        let new = match (&change.new, in_git) {
             (None, _) => None,
-            (_, Some(id)) => Some(in_git(id, new_mode)?),
+            (_, Some(id)) => Some(id_in_git(id, new_mode)?),
             (Some(new), None) => {
                 let path = files.path_of(new);
                 Some(match path.symlink_metadata().ok()?.is_dir() {
@@ -1161,8 +1161,11 @@ fn compare(
                 tracing::debug!("{}: {err}", change.path().display());
                 content = None;
             }
-            let is_on_disk = diff.path().symlink_metadata().is_ok();
-            let left_out = change.kept.filter(|_| !is_on_disk);
+            // What is on disk is no part of another commit.
+            let in_git = change
+                .kept
+                .filter(|_| to.is_some() || diff.path().symlink_metadata().is_err());
+            let left_out = in_git.filter(|_| to.is_none());
             let lines = count.lines.filter(|_| is_counted);
             changed.push(ReviewFile {
                 diff,
@@ -1170,7 +1173,7 @@ fn compare(
                 is_repository: change.is_repository,
                 left_out: left_out.map(|id| id.to_string()),
                 texts: is_counted
-                    .then(|| ids.as_mut()?.of(files, change, left_out))
+                    .then(|| ids.as_mut()?.of(files, change, in_git))
                     .flatten(),
             });
         }

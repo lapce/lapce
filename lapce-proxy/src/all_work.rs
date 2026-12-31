@@ -2463,8 +2463,8 @@ mod tests {
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
-            ChangedLines, ListedWork, Review, ReviewBase, ReviewError, WorkContent,
-            WorkId, WorkName, text_id,
+            ChangedLines, FileDiff, ListedWork, Review, ReviewBase, ReviewError,
+            WorkContent, WorkId, WorkName, text_id,
         },
     };
 
@@ -3354,6 +3354,89 @@ mod tests {
         assert_eq!(files_of("empty"), None, "it has nothing");
         repo.git("merge -q --no-ff --no-edit low");
         assert_eq!(files_of("low"), None, "it is merged");
+    }
+
+    /// The folder of the window has other files at the paths of a branch without a worktree.
+    #[test]
+    fn the_texts_of_a_branch_are_those_of_its_commit() {
+        let mut repo = Repo::new();
+        let text: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        for name in ["changed", "gone", "folder/in", "was_file", "link"] {
+            repo.write(name, &format!("{name}\n"));
+        }
+        repo.write("old", &text);
+        repo.git("add -A");
+        repo.git("commit -q -m main");
+        repo.git("checkout -q -b work");
+        repo.git("rm -q -r gone folder was_file");
+        repo.write("changed", "changed\nmore\n");
+        repo.write("folder", "a file now\n");
+        repo.write("was_file/in", "a folder now\n");
+        repo.write("link", "of the branch\n");
+        repo.git("mv old moved");
+        repo.write("moved", &text.replace("line 3\n", "3\n"));
+        repo.write("new", "new\n");
+        repo.write("not_in_main", "of the branch\n");
+        repo.git("add -A");
+        repo.git("commit -q -m work");
+        repo.git("checkout -q main");
+        for name in ["moved", "not_in_main"] {
+            repo.write(name, "in no commit\n");
+        }
+        #[cfg(unix)]
+        {
+            fs::remove_file(repo.root.join("link")).unwrap();
+            std::os::unix::fs::symlink("changed", repo.root.join("link")).unwrap();
+        }
+
+        let git = Repository::open(&repo.root).unwrap();
+        let in_commit = |name: &str, path: &Path| {
+            let tree = git.revparse_single(name).unwrap().peel_to_tree().unwrap();
+            let blob = git.find_blob(tree.get_path(path).unwrap().id()).unwrap();
+            text_id(blob.content())
+        };
+        let id = WorkId::Branch("refs/heads/work".to_string());
+        let texts = |repo: &Repo| {
+            let mut looker = Looker::new(&repo.root);
+            let place = looker.place_of(&id).unwrap().unwrap();
+            let work = place.files().unwrap().unwrap();
+            let own =
+                |path: &Path| path.strip_prefix(&work.root).unwrap().to_owned();
+            let files = work.files.iter().map(|file| {
+                let (old, new) = match &file.diff {
+                    FileDiff::Added(new) => (None, Some(new)),
+                    FileDiff::Deleted(old) => (Some(old), None),
+                    FileDiff::Modified(path) => (Some(path), Some(path)),
+                    FileDiff::Renamed { old, new, .. } => (Some(old), Some(new)),
+                };
+                let of_git = [
+                    old.map(|old| in_commit("main", &own(old))),
+                    new.map(|new| in_commit("work", &own(new))),
+                ];
+                assert_eq!(file.texts, Some(of_git), "{:?}", file.diff);
+                (own(file.diff.path()), file.diff.kind(), file.texts.clone())
+            });
+            (files.collect::<Vec<_>>(), work.content.clone())
+        };
+        let without = texts(&repo);
+        let names = without.0.iter().map(|(path, ..)| path.to_str().unwrap());
+        let mut names: Vec<_> = names.map(|name| name.replace('\\', "/")).collect();
+        names.sort();
+        let expected = [
+            "changed",
+            "folder",
+            "folder/in",
+            "gone",
+            "link",
+            "moved",
+            "new",
+            "not_in_main",
+            "was_file",
+            "was_file/in",
+        ];
+        assert_eq!(names, expected);
+        repo.git("worktree add -q ../work work");
+        assert_eq!(texts(&repo), without, "with a worktree");
     }
 
     /// Files of a program that nobody told git to ignore.
