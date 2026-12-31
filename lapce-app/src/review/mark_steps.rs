@@ -12,7 +12,8 @@ use super::{
     ReviewData, Step, beside,
     diff_marks::{DiffMarks, lines_of},
     done::Done,
-    mark::{Lines, Reviewed},
+    file_tree::RowKey,
+    mark::{Lines, Reviewed, ShownLines},
     mark_boxes::turned,
     reviewed::{AllReviewed, OnAll, Whole},
 };
@@ -24,6 +25,8 @@ use crate::{
         diff_rows::Side,
     },
     main_split::MainSplitData,
+    panel::kind::PanelKind,
+    window_tab::Focus,
 };
 
 /// What a key does with the changes that are to be reviewed.
@@ -559,8 +562,39 @@ impl ReviewData {
         });
     }
 
-    /// Takes back what was done last, a mark or a deleted comment, through all files.
+    /// Shows the first file that is not reviewed as soon as that is known, with the keys on its row,
+    /// unless a person does something before.
+    pub fn show_first_open(&self) {
+        self.shows_first.set(true);
+    }
+
+    pub fn follow_first_open(&self, cx: Scope) {
+        let review = self.clone();
+        cx.create_effect(move |_| {
+            if !review.shows_first.get() {
+                return;
+            }
+            let focus = review.main_split.common.focus.get();
+            if focus != Focus::Panel(PanelKind::Review) {
+                return review.shows_first.set(false);
+            }
+            let Some(files) = review.main_split.common.marking.files.get() else {
+                return;
+            };
+            if let Some(first) = files.first_open() {
+                review.shows_first.set(false);
+                if let Some(path) = first {
+                    Effect::untrack(|| review.go_to_row(&RowKey::File(path)));
+                }
+            }
+        });
+    }
+
+    /// Takes back what was done last, a mark or a deleted comment, through all files, and goes to
+    /// it.
     pub fn undo(&self) {
+        let focus = self.main_split.common.focus.get_untracked();
+        let is_in_the_panel = focus == Focus::Panel(PanelKind::Review);
         while let Some(done) = self.commented.take_last_done() {
             match done {
                 Done::Marked(way_back) => {
@@ -569,20 +603,46 @@ impl ReviewData {
                         return;
                     };
                     let review = self.clone();
-                    return files.take_back(way_back, move |was_there| {
-                        if !was_there {
-                            review.undo();
+                    let lines = way_back.first().map(|(_, act)| act.lines());
+                    return files.take_back(way_back, move |names| {
+                        match (names.as_deref(), lines) {
+                            (None, _) => review.undo(),
+                            // Many files are taken back where a person is.
+                            (Some([name]), Some(lines)) => {
+                                review.go_to_marked(name, lines, is_in_the_panel);
+                            }
+                            _ => {}
                         }
                     });
                 }
                 Done::Deleted(comment, texts) => {
                     // It can have been brought back at its place.
                     if self.commented.restore(&comment, &texts) {
+                        match is_in_the_panel {
+                            true => self.at_comment.set(Some(comment.id)),
+                            false => self.brought_back.set(Some(comment.id)),
+                        }
                         return;
                     }
                 }
             }
         }
         self.tell(Why::NothingToUndo);
+    }
+
+    /// Goes to a file, and in its text to the first change that has one of `lines`.
+    fn go_to_marked(&self, name: &str, lines: ShownLines, is_in_the_panel: bool) {
+        let Some(path) = self.path_of(name) else {
+            return;
+        };
+        if is_in_the_panel {
+            return self.go_to_row(&RowKey::File(path));
+        }
+        if let Some(file) = self.file_in_review(&path)
+            && let Some(diff) = self.open(&file)
+        {
+            self.main_split.common.focus.set(Focus::Workbench);
+            diff.start_at_lines(lines);
+        }
     }
 }

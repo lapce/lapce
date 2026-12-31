@@ -996,6 +996,33 @@ pub fn the_only_comment_is_deleted_and_brought_back_in_the_panel() {
     }
 }
 
+/// In the list the bar is at it, and in the text the caret at its line.
+pub fn u_goes_to_the_comment_that_it_brings_back() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    for line in [18, 20] {
+        write(&mut lapce, Side::Right, line, &format!("on {line}"));
+    }
+    wait_for_numbers(&mut lapce);
+    focus_list(&mut lapce);
+    lapce.press_key("Home", &[]);
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+    lapce.press_key("u", &[]);
+    lapce.settle();
+    // The keys are at the one that is back.
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+    assert_eq!(texts(&lapce), ["on 20"]);
+
+    show(&mut lapce, "b.txt", true);
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.settle();
+    lapce.press_key("u", &[]);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.wait_until_app("its line", |lapce| caret(lapce) == (Side::Right, 18));
+    assert_eq!(texts(&lapce).len(), 2);
+}
+
 /// They have no numbers then.
 pub fn shift_c_goes_on_where_comments_cannot_be_saved() {
     let mut lapce = in_review(files(&["a.txt"], &[]));

@@ -287,6 +287,7 @@ impl InText {
 #[derive(Clone)]
 pub struct ListedComments {
     review: ReviewData,
+    sought: Memo<Vec<Sought>>,
     texts: RwSignal<Rc<BTreeMap<TextAt, InText>>>,
     listed: Memo<Vec<ListedComment>>,
 }
@@ -385,6 +386,7 @@ impl ListedComments {
         };
         Self {
             review,
+            sought,
             texts,
             listed,
         }
@@ -417,6 +419,30 @@ impl ListedComments {
     pub fn one(&self, id: &str) -> Option<ListedComment> {
         self.listed
             .with(|all| all.iter().find(|of| of.id == id).cloned())
+    }
+
+    /// Whether it is known where one of them is, tracked.
+    pub fn is_placed(&self, id: &str) -> bool {
+        let is_found = |(n, at): (usize, &Option<TextAt>)| {
+            let Some(at) = at else {
+                return true;
+            };
+            let text = self.texts.with(|texts| texts.get(at).cloned());
+            text.is_some_and(|text| {
+                let found = text.places.found();
+                text.is_settled()
+                    && found.with(|found| {
+                        let found = found.as_ref();
+                        found.is_some_and(|(_, places)| {
+                            places.contains_key(&(id.to_string(), n))
+                        })
+                    })
+            })
+        };
+        self.sought.with(|sought| {
+            let of = sought.iter().find(|of| of.id == id);
+            of.is_some_and(|of| of.texts.iter().enumerate().all(is_found))
+        })
     }
 
     /// Whether it is known where they are, tracked.

@@ -124,6 +124,12 @@ pub struct ReviewData {
     step: RwSignal<Option<Step>>,
     /// What a key asked for in the file of this path, till it is told what is reviewed there.
     asked: RwSignal<Option<(PathBuf, MarkStep)>>,
+    /// The comment whose row in the list the keys are at.
+    at_comment: RwSignal<Option<String>>,
+    /// One that a person has brought back in the text, till it is known where it is.
+    brought_back: RwSignal<Option<String>>,
+    /// Whether the first file that is not reviewed is to be shown, once it is known which that is.
+    shows_first: RwSignal<bool>,
     /// The names of the files that the last step of a person has gone through by itself.
     passed: Rc<RefCell<Vec<String>>>,
     active_file: Memo<Option<PathBuf>>,
@@ -223,6 +229,9 @@ impl ReviewData {
             failed: cx.create_rw_signal(None),
             step: cx.create_rw_signal(None),
             asked: cx.create_rw_signal(None),
+            at_comment: cx.create_rw_signal(None),
+            brought_back: cx.create_rw_signal(None),
+            shows_first: cx.create_rw_signal(false),
             passed: Rc::default(),
             active_file,
             proxy: main_split.common.proxy.clone(),
@@ -278,6 +287,8 @@ impl ReviewData {
         }
         if base.is_none() {
             self.step.set(None);
+            self.brought_back.set(None);
+            self.shows_first.set(false);
         }
         self.is_answered.set(false);
         self.main_split.reviewed.set(None);

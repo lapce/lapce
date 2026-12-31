@@ -63,7 +63,7 @@ use crate::{
         comment_box::{box_rows, text_rows},
         commented::{CommentsShown, OpenComment, ShownComment},
         diff_marks::{DiffMarks, OfDiff, ShownOf},
-        mark::Reviewed,
+        mark::{Reviewed, ShownLines, lines_now},
         mark_boxes::all_lines,
         reviewed::Whole,
         seen::Stamp,
@@ -223,13 +223,15 @@ pub struct DiffEditorData {
     to_open: RwSignal<Option<ToOpen>>,
 }
 
-/// Has a difference go to its first change that is not reviewed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Has a difference go to one of its changes, the first that is not reviewed if it does not say.
+#[derive(Clone)]
 enum ToOpen {
     /// If the caret is still there.
     From((Side, usize)),
     /// And on to another file if it has none.
     GoesOn,
+    /// To the first that has one of these lines.
+    At(Rc<ShownLines>),
 }
 
 /// What of a difference is shown.
@@ -527,6 +529,7 @@ impl DiffEditorData {
         data.keep_hidden_lines_alike();
         data.keep_commented_shown();
         data.follow_marks();
+        data.light_one_line();
         data.follow_start_at_open();
         data
     }
@@ -878,6 +881,23 @@ impl DiffEditorData {
         self.to_open.set(Some(ToOpen::GoesOn));
     }
 
+    /// Goes to the first change that has one of `lines`, which can be of texts from before.
+    pub fn start_at_lines(&self, lines: ShownLines) {
+        self.to_open.set(Some(ToOpen::At(Rc::new(lines))));
+    }
+
+    fn light_one_line(&self) {
+        for (side, editor) in [(Side::Left, &self.left), (Side::Right, &self.right)]
+        {
+            let (front, focus_right) = (self.front, self.focus_right);
+            let is_beside = self.scope.create_memo(move |_| {
+                front.get() == Front::Sides
+                    && focus_right.get() != (side == Side::Right)
+            });
+            editor.is_beside_keys.set(Some(is_beside));
+        }
+    }
+
     fn follow_start_at_open(&self) {
         let diff = self.clone();
         self.scope.create_effect(move |_| {
@@ -925,6 +945,22 @@ impl DiffEditorData {
                     let name = marks.name().to_string();
                     let commands = diff.right.common.internal_command;
                     commands.send(InternalCommand::LeaveReviewedFile { name });
+                }
+                (_, ToOpen::At(lines)) => {
+                    let texts = [&diff.left, &diff.right].map(|side| {
+                        let doc = side.doc();
+                        doc.buffer.with_untracked(|buffer| buffer.text().clone())
+                    });
+                    let lines = lines_now(&lines, texts.each_ref());
+                    let has_one = |change: &&Change| {
+                        let mut sides = change.lines.iter().zip(&lines);
+                        sides.any(|(of, lines)| {
+                            of.clone().any(|line| lines.contains(line))
+                        })
+                    };
+                    if let Some(change) = changes.all().iter().find(has_one) {
+                        diff.show_change(change);
+                    }
                 }
                 _ => {}
             }
@@ -1992,7 +2028,10 @@ impl DiffEditorData {
                         if opens {
                             diff.open_view(start, opens_at_difference);
                             // One without marks has not used its own up.
-                            if diff.to_open.get_untracked() != Some(ToOpen::GoesOn) {
+                            if !matches!(
+                                diff.to_open.get_untracked(),
+                                Some(ToOpen::GoesOn | ToOpen::At(_))
+                            ) {
                                 let caret = diff.line_of_caret();
                                 let from = start.is_none();
                                 diff.to_open

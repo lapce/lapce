@@ -109,6 +109,53 @@ pub fn space_marks_the_file_that_the_keys_are_at() {
     assert!(has_node(&lapce.snapshot(), list), "the keys stay");
 }
 
+pub fn u_in_the_list_goes_to_the_file_whose_mark_it_takes_back() {
+    let mut lapce = listed(&["a.txt", "b.txt", "c.txt"]);
+    press(&mut lapce, " ");
+    let of = |at: usize, a: &str, b: &str, c: &str| {
+        [
+            told(A, at == 0, a),
+            told(B, at == 1, b),
+            told(C, at == 2, c),
+        ]
+    };
+    for _ in 0..2 {
+        press(&mut lapce, "ArrowDown");
+    }
+    wait_for(&mut lapce, &of(2, ", reviewed", "", ""));
+    press(&mut lapce, "u");
+    wait_for(&mut lapce, &of(0, "", "", ""));
+    let list = "ListBox \"Changed files\" focused";
+    assert!(has_node(&lapce.snapshot(), list), "the keys stay");
+
+    // All of them are taken back at the row where the keys are.
+    send(&mut lapce, LapceWorkbenchCommand::MarkAll);
+    wait_for(&mut lapce, &of(0, ", reviewed", ", reviewed", ", reviewed"));
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, "u");
+    wait_for(&mut lapce, &of(1, "", "", ""));
+}
+
+/// As a worktree is opened from the list of branches.
+pub fn the_first_file_that_is_not_reviewed_is_shown_with_the_keys_on_its_row() {
+    let mut lapce = listed(&["a.txt", "b.txt", "c.txt"]);
+    press(&mut lapce, " ");
+    let of = |open: Option<&str>| {
+        [
+            told(A, open == Some(A), ", reviewed"),
+            told(B, open == Some(B), ""),
+            told(C, open == Some(C), ""),
+        ]
+    };
+    wait_for(&mut lapce, &of(None));
+    press(&mut lapce, "End");
+    read_first_tab(&lapce, |tab| tab.review.show_first_open());
+    wait_for(&mut lapce, &of(Some(B)));
+    crate::review_files::wait_for_kind(&mut lapce, "b.txt", true);
+    let list = "ListBox \"Changed files\" focused";
+    assert!(has_node(&lapce.snapshot(), list));
+}
+
 /// A file that is open as itself has no row in front. The keys are at the first one.
 pub fn space_marks_the_row_of_the_keys_with_another_file_open() {
     let mut lapce = listed(&["a.txt", "b.txt", "c.txt"]);

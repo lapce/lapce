@@ -10,6 +10,7 @@ use floem::{
 };
 use lapce_app::{
     command::{InternalCommand, LapceWorkbenchCommand},
+    config::color::LapceColor,
     editor::{
         diff_rows::Side::{self, Left, Right},
         unified::DiffView,
@@ -34,7 +35,7 @@ use crate::{
     },
     review_on::{active, has_words, send, start, turn_on},
     tests::{
-        close_focused_editor, git_in, lapce_focus, read_first_tab,
+        Screenshot, close_focused_editor, git_in, lapce_focus, read_first_tab,
         resized_window_layout, with_first_tab,
     },
     unified::{
@@ -475,6 +476,63 @@ pub fn u_takes_back_what_was_done_last_through_all_files() {
     is_reviewed(&mut lapce, &[Open, Open]);
     press(&mut lapce, "u");
     assert_eq!(note(&lapce).as_deref(), Some("Nothing to undo."));
+}
+
+/// Beside the other side of a difference, whose caret stays where it is.
+pub fn the_current_line_is_lit_on_the_side_with_the_keys() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::SideBySide);
+    let color = read_first_tab(&lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let color = config.color(LapceColor::EDITOR_CURRENT_LINE).to_rgba8();
+        [color.r, color.g, color.b]
+    });
+    // Far right in the row, where it has no text.
+    let mut are_lit = |side: Side| {
+        put(&mut lapce, DiffView::SideBySide, side, 15);
+        let places = read_first_tab(&lapce, |tab| {
+            let diff = active_diff(tab);
+            [&diff.left, &diff.right].map(|editor| {
+                let height = line_height(editor);
+                let row = editor.drawn_row(RVLine::new(14, 0)).unwrap() as f64;
+                let origin = editor.window_origin().get_untracked();
+                let view = editor.viewport().get_untracked();
+                let y = origin.y + row * height - view.y0 + height / 2.0;
+                (origin.x + view.width() * 0.8, y)
+            })
+        });
+        let shown = Screenshot::take(&mut lapce);
+        places.map(|(x, y)| shown.at(x, y) == Some(color))
+    };
+    assert_eq!(are_lit(Right), [false, true]);
+    assert_eq!(are_lit(Left), [true, false]);
+    assert_eq!(are_lit(Right), [false, true]);
+}
+
+/// It is of a file that is not in front, and that has got a line at its top since.
+pub fn u_goes_to_the_change_whose_mark_it_takes_back() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    let views = [DiffView::SideBySide, DiffView::Unified, DiffView::FullFile];
+    for (above, view) in views.into_iter().enumerate() {
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Right, 20 + above);
+        press(&mut lapce, "r");
+        let mut wanted = vec![Open; above.min(1)];
+        wanted.extend([All, Open]);
+        is_reviewed(&mut lapce, &wanted);
+        let now = "above\n".repeat(above + 1) + &text("a.txt", true);
+        write(&mut lapce, "a.txt", now);
+        open(&mut lapce, "b.txt");
+        press(&mut lapce, "u");
+        wait_for_kind(&mut lapce, "a.txt", true);
+        // The caret goes to one of the two lines of the change.
+        let place = |lapce: &Lapce| (seat(lapce).side, seat(lapce).line);
+        let lines = [(Left, 20), (Right, 21 + above)];
+        lapce.wait_until_app("the change", |lapce| lines.contains(&place(lapce)));
+        let at = place(&lapce);
+        is_reviewed(&mut lapce, &[Open; 3]);
+        press(&mut lapce, "j");
+        assert_ne!(place(&lapce), at, "{view:?}: the keys are the text's");
+    }
 }
 
 /// In the three views, by the box at the change and that of the file.

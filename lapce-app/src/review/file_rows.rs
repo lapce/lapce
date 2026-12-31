@@ -347,6 +347,7 @@ impl ReviewData {
 
     /// Goes to a row of the list, and opens its file if it is one.
     pub fn go_to_row(&self, key: &RowKey) {
+        self.shows_first.set(false);
         let rows = &self.rows;
         let Some(key) = rows.bring(key, true) else {
             return;

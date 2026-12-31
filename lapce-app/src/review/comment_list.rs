@@ -144,7 +144,7 @@ impl IntoView for CommentList {
                             review: self.review.clone(),
                             common: self.common.clone(),
                             panel_width: self.panel_width,
-                            current: RwSignal::new(None),
+                            current: self.review.at_comment,
                             has_keys: RwSignal::new(false),
                         }
                         .view(),

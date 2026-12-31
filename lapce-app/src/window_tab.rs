@@ -798,6 +798,8 @@ impl WindowTabData {
         }
         window_tab_data.review.follow_asked(cx);
         window_tab_data.review.follow_front(cx);
+        window_tab_data.review.follow_brought_back(cx);
+        window_tab_data.review.follow_first_open(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -3303,10 +3305,12 @@ impl WindowTabData {
         self.begin_review();
     }
 
-    /// Has review on from the start, before git is looked at, and the keys in its list.
+    /// Has review on from the start, before git is looked at, with the keys in its list, at the first
+    /// file that is not reviewed.
     pub(crate) fn open_in_review(&self) {
         self.begin_review();
         self.common.focus.set(Focus::Panel(PanelKind::Review));
+        self.review.show_first_open();
     }
 
     fn begin_review(&self) {

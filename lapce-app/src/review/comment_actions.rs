@@ -12,6 +12,7 @@ use floem::{
     Clipboard, Timer,
     reactive::{Effect, SignalGet, SignalUpdate, SignalWith},
 };
+use lapce_rpc::source_control::ReviewFile;
 
 use super::{
     ReviewData,
@@ -348,7 +349,25 @@ impl ReviewData {
         }
     }
 
-    fn path_of(&self, file: &str) -> Option<PathBuf> {
+    /// Goes to a comment that was brought back, once it is known where it is.
+    pub fn follow_brought_back(&self, cx: Scope) {
+        let review = self.clone();
+        cx.create_effect(move |_| {
+            let (Some(id), Some(listed)) =
+                (review.brought_back.get(), review.listed())
+            else {
+                return;
+            };
+            if listed.is_placed(&id)
+                && let Some(comment) = listed.one(&id)
+            {
+                review.brought_back.set(None);
+                Effect::untrack(|| review.go_to_comment(&comment));
+            }
+        });
+    }
+
+    pub(super) fn path_of(&self, file: &str) -> Option<PathBuf> {
         let work = self.commented.work;
         work.with_untracked(|work| Some(work.as_ref()?.as_ref()?.root.join(file)))
     }
@@ -365,15 +384,19 @@ impl ReviewData {
         })
     }
 
+    pub(super) fn file_in_review(&self, path: &Path) -> Option<ReviewFile> {
+        self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            Some(files[super::find(files, path).ok()?].clone())
+        })
+    }
+
     /// Opens a file by its name from the root of the repository, as its difference if it has one.
     pub(super) fn go_to_line(&self, file: &str, is_old: bool, line: usize) {
         let Some(path) = self.path_of(file) else {
             return;
         };
-        let listed = self.review.with_untracked(|review| {
-            let files = &review.as_ref()?.as_ref().ok()?.files;
-            Some(files[super::find(files, &path).ok()?].clone())
-        });
+        let listed = self.file_in_review(&path);
         let focus = self.main_split.common.focus;
         if let Some(file) = listed {
             if let Some(diff) = self.open(&file) {
