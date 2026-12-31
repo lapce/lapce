@@ -1442,6 +1442,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("comments_go_to_an_agent_and_ctrl_backtick_leads_back", crate::send_comments::comments_go_to_an_agent_and_ctrl_backtick_leads_back),
     #[cfg(unix)]
     Test::headless_only("a_shell_gets_none_of_the_comments", crate::send_comments::a_shell_gets_none_of_the_comments),
+    Test::headless_only("the_way_back_ends_a_maximized_terminal", crate::send_comments::the_way_back_ends_a_maximized_terminal),
     #[cfg(unix)]
     Test::headless_only("a_terminal_that_gets_none_is_dim_and_last_and_passed_over", crate::send_comments::a_terminal_that_gets_none_is_dim_and_last_and_passed_over),
     #[cfg(unix)]
@@ -1680,6 +1681,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("r_marks_a_file_without_changed_lines_as_a_whole", crate::review_marks::r_marks_a_file_without_changed_lines_as_a_whole),
     Test::headless_only("what_cannot_be_opened_is_named_at_the_end", crate::review_marks::what_cannot_be_opened_is_named_at_the_end),
     Test::headless_only("shift_r_marks_the_changes_of_a_function", crate::review_marks::shift_r_marks_the_changes_of_a_function),
+    Test::headless_only("shift_r_stays_in_a_file_until_it_is_done", crate::review_marks::shift_r_stays_in_a_file_until_it_is_done),
     Test::headless_only("shift_r_leaves_what_was_removed_above_the_function", crate::review_marks::shift_r_leaves_what_was_removed_above_the_function),
     Test::headless_only("what_changed_before_it_was_marked_with_others_is_left", crate::review_marks::what_changed_before_it_was_marked_with_others_is_left),
     Test::headless_only("a_file_that_nobody_has_marked_has_no_box_with_review_off", crate::review_marks::a_file_that_nobody_has_marked_has_no_box_with_review_off),

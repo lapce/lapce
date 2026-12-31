@@ -869,6 +869,29 @@ pub fn shift_r_marks_the_changes_of_a_function() {
     assert_eq!(seat(&lapce).line, 9, "the next change");
 }
 
+pub fn shift_r_stays_in_a_file_until_it_is_done() {
+    let new = RUST.replace("    1\n", "    10\n");
+    let new = new.replace("    2\n", "    20\n");
+    let fixture = Fixture::new()
+        .file("a.rs", RUST)
+        .file("b.rs", RUST)
+        .git("main", &[("a.rs", &new), ("b.rs", &new)]);
+    let mut lapce = reading(fixture);
+    show_as(&mut lapce, DiffView::Unified);
+    open(&mut lapce, "a.rs");
+    make_tree(&mut lapce, Left);
+    make_tree(&mut lapce, Right);
+    known(&mut lapce);
+    put_caret_on(&mut lapce, Right, 5, 0);
+    shift_r(&mut lapce);
+    is_reviewed(&mut lapce, &[Open, All]);
+    assert_eq!((name(&lapce).as_str(), seat(&lapce).line), ("a.rs", 2));
+    assert_eq!(
+        note(&lapce).as_deref(),
+        Some("1 change in this file not reviewed.")
+    );
+}
+
 /// They stand above the function, in what is before it.
 pub fn shift_r_leaves_what_was_removed_above_the_function() {
     let old = RUST.replace("fn two", "// of two\nfn two");

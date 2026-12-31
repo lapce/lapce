@@ -366,6 +366,28 @@ pub fn comments_go_to_an_agent_and_ctrl_backtick_leads_back() {
     lapce.wait_until("the letter", move || got(&file) == format!("{before}x"));
 }
 
+/// It is as high as the window for the agent's answer to be read, and in the way of the text then.
+pub fn the_way_back_ends_a_maximized_terminal() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    let is_text_there = |lapce: &mut Lapce| lapce.snapshot().contains("a.txt 18");
+    assert!(is_text_there(&mut lapce));
+    send(&mut lapce, 0, LapceWorkbenchCommand::ToggleMaximizedPanel);
+    assert!(!is_text_there(&mut lapce));
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert!(is_text_there(&mut lapce), "{}", lapce.snapshot());
+    assert!(has_terminal_panel(&lapce, 0), "it stays open");
+}
+
 /// What was the agent's terminal a moment ago is a shell's.
 pub fn a_shell_gets_none_of_the_comments() {
     let mut lapce = with_a_comment();

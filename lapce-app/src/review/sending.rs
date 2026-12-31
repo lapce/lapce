@@ -357,6 +357,10 @@ impl Sending {
             return false;
         };
         self.bring_forward(window, index);
+        // It would cover the text.
+        if there.panel.panel_bottom_maximized(false) {
+            there.panel.toggle_bottom_maximize();
+        }
         there.common.focus.set(Focus::Workbench);
         let split = &there.main_split;
         let has_it = way.to.editor.is_some_and(|of| split.focus_editor(of, None));
