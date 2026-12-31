@@ -304,6 +304,7 @@ mod tests {
 
         let [a, b] = ["a", "b"].map(ask);
         turned.keep(b, files("b"), Some(kept.clone()));
+        assert_eq!(reviewed(&kept), ["b"]);
         turned.keep(a, files("a"), Some(kept.clone()));
         assert_eq!(reviewed(&kept), ["a", "b"]);
         assert_eq!(last(), Some(RowId::Work(work("b").id)), "for u");
