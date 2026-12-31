@@ -12,6 +12,9 @@ use crate::dispatch::WorkspaceRepository;
 /// How often it is read anew while somebody writes.
 const TRIES: usize = 3;
 
+/// How many bytes of text one answer has. A file whose text does not fit any more goes without it.
+const TEXTS_AT_MOST: u64 = 20_000_000;
+
 /// Those that are others in `now` than in `commit`. None for more than are counted. `head` is the last
 /// commit of the work.
 pub(crate) fn work_files(
@@ -38,9 +41,10 @@ pub(crate) fn work_files(
                 .collect(),
         };
         let mut all = Vec::new();
+        let mut room = TEXTS_AT_MOST;
         let is_read = changed.into_iter().all(|file| {
             let is_committed = !not_committed.contains(file.diff.path());
-            let file = with_text(files, file, is_committed);
+            let file = with_text(files, file, is_committed, &mut room);
             file.map(|file| all.push(file)).is_some()
         });
         if is_read {
@@ -56,19 +60,25 @@ pub(crate) fn work_files(
     bail!("Its files are being written")
 }
 
-/// None if it was written since its id was found.
+/// `room` is what is left of [`TEXTS_AT_MOST`]. None if it was written since its id was found.
 fn with_text(
     files: &WorkspaceRepository,
     file: ReviewFile,
     is_committed: bool,
+    room: &mut u64,
 ) -> Option<WorkFile> {
     let id = file.texts.as_ref().and_then(|[_, new]| new.as_ref());
     let mut not_committed = None;
-    if let Some(id) = id.filter(|_| !is_committed && !file.is_repository) {
+    let size = file.diff.path().symlink_metadata().map(|of| of.len());
+    let has_room = size.map_or(true, |size| size <= *room);
+    if let Some(id) = id.filter(|_| !is_committed && !file.is_repository && has_room)
+    {
         let new = (file.diff.path().as_path(), file.left_out.is_some());
         let [_, text] = review_texts(files.root(), None, Some(new)).ok()?;
         let text = text.filter(|text| text.id == *id)?;
         not_committed = text.text;
+        let taken = not_committed.as_ref().map_or(0, |text| text.len() as u64);
+        *room = room.saturating_sub(taken);
     }
     Some(WorkFile {
         diff: file.diff,

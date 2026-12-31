@@ -1942,8 +1942,8 @@ impl Looker {
         self.worktrees.insert(folder, looked);
     }
 
-    /// A piece of work as it is now. None for one that is not here, that is merged, and that has more
-    /// files than are counted.
+    /// A piece of work as it is now. None for one that is not here, that is merged without a worktree,
+    /// and that has more files than are counted, and without `has_files` for one that cannot be read.
     fn files_of(
         &mut self,
         id: &WorkId,
@@ -3182,6 +3182,29 @@ mod tests {
         assert_eq!(files_of("empty"), None, "it has nothing");
         repo.git("merge -q --no-ff --no-edit low");
         assert_eq!(files_of("low"), None, "it is merged");
+    }
+
+    /// Files of a program that nobody told git to ignore.
+    #[test]
+    fn the_texts_of_work_that_is_told_are_not_too_many() {
+        let mut repo = Repo::new();
+        repo.git("worktree add -q ../work -b work");
+        let folder = repo.root.with_file_name("work");
+        let large = "a".repeat(1_900_000);
+        for n in 10..25 {
+            fs::write(folder.join(format!("large-{n}")), &large).unwrap();
+        }
+        fs::write(folder.join("small"), "small\n").unwrap();
+        let mut looker = Looker::new(&repo.root);
+        let id = WorkId::Branch("refs/heads/work".to_string());
+        let work = looker.files_of(&id, true).unwrap().unwrap();
+        assert!(work.files.iter().all(|file| file.texts.is_some()));
+        let texts = work.files.iter().map(|file| file.not_committed.as_ref());
+        let texts: Vec<_> = texts.map(|text| text.map(String::len)).collect();
+        assert_eq!(texts.len(), 16);
+        let sum: usize = texts.iter().flatten().sum();
+        assert!((18_000_000..=20_000_000).contains(&sum), "{texts:?}");
+        assert_eq!((texts[0], texts[15]), (Some(large.len()), Some(6)));
     }
 
     #[test]

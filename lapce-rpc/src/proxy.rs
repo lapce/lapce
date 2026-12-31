@@ -541,7 +541,9 @@ pub enum ProxyResponse {
     WhatCanGo {
         can_go: Vec<CanGo>,
     },
-    /// None for work that is not here, that is merged, and that has more files than are counted.
+    /// None for work that is not here, that is merged without a worktree, and that has more files than
+    /// are counted. Without `has_files` it is None too for work that cannot be read now, which is an
+    /// error else.
     WorkFiles {
         work: Option<WorkFiles>,
     },
