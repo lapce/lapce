@@ -811,7 +811,9 @@ mod tests {
             .git(&format!("config core.sshCommand {folder}/ssh"));
         setup.repo.git("config ssh.variant simple");
         // Long enough for a loaded machine to start the ssh.
-        setup.stalls_after = Duration::from_secs(4);
+        // A shell starts slowly on Windows.
+        let limit = if cfg!(windows) { 10 } else { 4 };
+        setup.stalls_after = Duration::from_secs(limit);
         let git = setup.git("http://127.0.0.1:1/");
         let begun = Instant::now();
         let pr = pull_request(7, "patch-1");
