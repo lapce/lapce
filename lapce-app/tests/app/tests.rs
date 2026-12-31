@@ -1435,6 +1435,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("others_are_asked_for_as_one_scrolls", crate::github_note::others_are_asked_for_as_one_scrolls),
     Test::headless_only("a_search_lists_what_matches_and_the_keys_go_on_in_the_field", crate::branch_search::a_search_lists_what_matches_and_the_keys_go_on_in_the_field),
     Test::headless_only("each_way_into_the_search_and_out_of_it", crate::branch_search::each_way_into_the_search_and_out_of_it),
+    Test::headless_only("the_keys_stay_at_their_row_as_the_search_is_emptied", crate::branch_search::the_keys_stay_at_their_row_as_the_search_is_emptied),
     Test::headless_only("the_heads_are_open_and_counted_under_a_search", crate::branch_search::the_heads_are_open_and_counted_under_a_search),
     Test::headless_only("a_search_asks_for_the_missing_pages_once_it_is_typed", crate::branch_search::a_search_asks_for_the_missing_pages_once_it_is_typed),
     Test::headless_only("a_search_asks_for_nothing_that_nobody_waits_for", crate::branch_search::a_search_asks_for_nothing_that_nobody_waits_for),
@@ -1479,6 +1480,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_space_whose_marks_are_never_made_leaves_the_next_one", crate::work_signs::a_space_whose_marks_are_never_made_leaves_the_next_one),
     Test::headless_only("space_in_a_newer_row_marks_no_lines_of_before", crate::work_signs::space_in_a_newer_row_marks_no_lines_of_before),
     Test::headless_only("what_one_saves_and_leaves_at_once_has_no_dot", crate::work_signs::what_one_saves_and_leaves_at_once_has_no_dot),
+    #[cfg(unix)]
+    Test::headless_only("space_says_which_file_cannot_be_read", crate::work_signs::space_says_which_file_cannot_be_read),
     Test::headless_only("tab_stops_at_the_buttons_between_the_search_and_the_list", crate::branch_search::tab_stops_at_the_buttons_between_the_search_and_the_list),
     Test::headless_only("the_search_tells_its_key_under_the_pointer", crate::branch_search::the_search_tells_its_key_under_the_pointer),
     Test::headless_only("clean_up_gives_the_search_back", crate::branch_search::clean_up_gives_the_search_back),

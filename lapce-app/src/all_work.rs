@@ -1,6 +1,7 @@
 //! The work there is in the repository of a window tab: its branches and its worktrees.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -622,12 +623,14 @@ pub struct AllWorkData {
     /// The work in front of a person, in whichever window, which has no dot.
     pub(crate) in_front: RcRwSignal<Option<InFront>>,
     /// Why a key in the list did nothing, till the next one.
-    pub note: RwSignal<Option<&'static str>>,
+    pub note: RwSignal<Option<Cow<'static, str>>>,
     /// What a person did to the boxes in the list, the last at the end.
     pub(crate) turned: TurnedBoxes,
     told: Rc<RefCell<Told>>,
     tick: Rc<Cell<Option<Timer>>>,
     asks_again: Rc<Cell<Option<Timer>>>,
+    /// Whether the list is asked for. It is told as it is now each time that begins.
+    is_asked: Rc<Cell<bool>>,
     /// Runs from when the first of the others were asked for, unless that failed.
     others_stay: Rc<Cell<Option<Timer>>>,
     /// Whether the list is, for the pages that others are asked for by.
@@ -682,6 +685,7 @@ impl AllWorkData {
             told: Rc::default(),
             tick: Rc::default(),
             asks_again: Rc::default(),
+            is_asked: Rc::default(),
             others_stay: Rc::default(),
             is_in_sight: Rc::new(Cell::new(true)),
             is_covered: cx.create_rw_signal(false),
@@ -925,6 +929,19 @@ impl AllWorkData {
         }
     }
 
+    /// The work here that has this pull request.
+    pub(crate) fn work_with(&self, id: &PullRequestId) -> Option<WorkId> {
+        let told = self.told.borrow();
+        let of_branches = told.ids_of_branches();
+        let has_it = |work: &&ListedWork| match &work.name {
+            WorkName::Branch(name) => {
+                of_branches.get(name).is_some_and(|(its, _)| its == id)
+            }
+            WorkName::Commit(_) => false,
+        };
+        Some(told.work.iter().find(has_it)?.id.clone())
+    }
+
     pub(crate) fn is_told(&self, id: &WorkId) -> bool {
         self.told.borrow().work.iter().any(|work| work.id == *id)
     }
@@ -953,7 +970,9 @@ impl AllWorkData {
             self.has_news.set(true);
             self.show();
             // The list has not heard of it, and tells nothing if it is gone again.
-            self.ask_anew(id);
+            if self.is_asked.get() {
+                self.ask_anew(id);
+            }
         }
     }
 
@@ -1194,12 +1213,14 @@ impl AllWorkData {
     /// Has it told, now and as it changes, with the bases that a person chose. Each look costs the
     /// machine of the repository something, so [`Self::ask_no_more`] while nobody sees it.
     pub fn ask(&self, bases: Vec<(WorkId, ReviewBase)>) {
+        self.is_asked.set(true);
         self.proxy.list_work(Some(bases));
         self.go_on();
     }
 
     /// What is known stays.
     pub fn ask_no_more(&self) {
+        self.is_asked.set(false);
         self.proxy.list_work(None);
         if let Some(tick) = self.tick.take() {
             tick.cancel();
@@ -1331,6 +1352,9 @@ impl AllWorkData {
                 }
             }
         });
+        if !self.is_asked.get() {
+            return;
+        }
         let asked = &mut self.told.borrow_mut().asked_anew;
         for (id, read_at) in &behind {
             if asked.get(id) != Some(read_at) {
@@ -2183,6 +2207,9 @@ mod tests {
         looks("a", read(21, 22));
         assert_eq!(asked(), 0, "it has what one looked at");
         looks("b", read(30, 35));
+        assert_eq!(asked(), 0, "nobody sees the list");
+        data.ask(Vec::new());
+        receives(&data, &[], &[], 100);
         assert_eq!(asked(), 1);
         assert_eq!(signs(&data), "|", "the row is of before");
         assert_eq!(gives("late", read(21, 29)), "|", "and so is one on its way");

@@ -7,7 +7,8 @@ use git2::Oid;
 use lapce_rpc::source_control::{ReviewFile, WorkFile, WorkFiles};
 
 use super::{
-    Changed, Ids, Now, Reading, Seen, changed_files, changed_work, review_texts,
+    COUNTED_AT_MOST, Changed, Ids, Now, Reading, Seen, changed_files, changed_work,
+    review_texts,
 };
 use crate::dispatch::WorkspaceRepository;
 
@@ -33,9 +34,9 @@ pub(crate) fn work_files(
             files: changed,
             content,
         } = changed_work(files, commit, now, &mut seen, Some(&mut ids))?;
-        let Some(content) = content else {
+        if changed.len() > COUNTED_AT_MOST {
             return Ok(None);
-        };
+        }
         let not_committed: HashSet<_> = match now {
             Now::Commit(_) => HashSet::new(),
             Now::Disk => changed_files(files, head, &mut of_head)?
@@ -45,8 +46,11 @@ pub(crate) fn work_files(
         };
         let mut all = Vec::new();
         let mut room = TEXTS_AT_MOST;
+        let has_content = content.is_some();
         let is_read = changed.into_iter().all(|file| {
-            let is_committed = !not_committed.contains(file.diff.path());
+            // Nobody keeps the texts of what has no content.
+            let is_committed =
+                !has_content || !not_committed.contains(file.diff.path());
             let file = with_text(files, file, is_committed, &mut room);
             file.map(|file| all.push(file)).is_some()
         });

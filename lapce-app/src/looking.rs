@@ -139,8 +139,10 @@ impl WindowTabData {
             all_work.look(&of, Some(content));
         });
         self.common.proxy.work_files(id, false, move |answer| {
-            if let Ok(ProxyResponse::WorkFiles { work: Some(work) }) = answer {
-                send((Content::from(&work.content), work.read));
+            if let Ok(ProxyResponse::WorkFiles { work: Some(work) }) = answer
+                && let Some(content) = &work.content
+            {
+                send((Content::from(content), work.read));
             }
         });
     }

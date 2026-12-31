@@ -3,6 +3,7 @@
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use floem::reactive::{Effect, SignalGet, SignalUpdate, SignalWith};
@@ -124,6 +125,20 @@ fn go_to_tab(lapce: &mut Lapce, at: usize) {
         windows.values().next().unwrap().active.set(at);
     });
     lapce.settle();
+}
+
+/// The files that are reviewed in the Review of the second tab, also with another in front.
+fn reviewed_in_the_second_tab(lapce: &Lapce) -> usize {
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        let (_, tab) = window.window_tabs.get_untracked()[1].clone();
+        Effect::untrack(|| {
+            let files = tab.common.marking.files.get().unwrap();
+            let is_it = |name: &String| files.reviewed(name) == Some(Reviewed::All);
+            files.names().iter().filter(|name| is_it(name)).count()
+        })
+    })
 }
 
 fn write(path: &Path, text: &str) {
@@ -272,6 +287,12 @@ fn wait_for_lines_in_review(lapce: &mut Lapce, lines: u32) {
     });
 }
 
+fn commit_three_files(folder: &Path, ago: i64) {
+    for (file, title) in [("a.txt", "two"), ("b.txt", "new"), ("c.txt", "newer")] {
+        commit(folder, file, title, ago);
+    }
+}
+
 /// A branch of three files with a worktree beside the window's, or without one.
 fn three_files(has_worktree: bool) -> (Fixture, PathBuf) {
     let fixture = Fixture::new().file("a.txt", "one\n").git("main", &[]);
@@ -282,9 +303,7 @@ fn three_files(has_worktree: bool) -> (Fixture, PathBuf) {
         &folder,
         &["worktree", "add", "-q", "-b", "agent", path, "main"],
     );
-    for (file, title) in [("a.txt", "two"), ("b.txt", "new"), ("c.txt", "newer")] {
-        commit(&tree, file, title, 60);
-    }
+    commit_three_files(&tree, 60);
     if !has_worktree {
         git_in(&folder, &["worktree", "remove", "--force", path]);
     }
@@ -673,6 +692,8 @@ pub fn space_marks_pictures_that_are_not_committed() {
     let mut lapce = listed(fixture);
     let was = lines_of(&lapce);
     std::fs::write(tree.join("p.png"), PICTURE).unwrap();
+    wait_for_other_lines(&mut lapce, was);
+    let was = lines_of(&lapce);
     std::fs::write(tree.join("q.png"), PICTURE).unwrap();
     wait_for_other_lines(&mut lapce, was);
     lapce.press_key(" ", &[]);
@@ -682,6 +703,36 @@ pub fn space_marks_pictures_that_are_not_committed() {
     wait_for_files(&mut lapce, "all", ALL);
     go_to_tab(&mut lapce, 0);
     wait_for_box(&mut lapce, "it stays", true);
+}
+
+/// No row is reviewed with it.
+#[cfg(unix)]
+pub fn space_says_which_file_cannot_be_read() {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    let (fixture, tree) = three_files(true);
+    let closed = tree.join("closed.rs");
+    write(&closed, "nobody may read this\n");
+    let may_be_read = |is: bool| {
+        let mode = if is { 0o644 } else { 0 };
+        std::fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
+    };
+    may_be_read(false);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    let is_counted = |row: &String| row.contains("agent") && row.contains("added");
+    lapce.wait_for("its lines", |o| rows(o).iter().any(is_counted));
+    go_to(&mut lapce, "agent");
+    lapce.press_key(" ", &[]);
+    let note = "Label value=\"closed.rs can't be read. Open the branch to review \
+                its other files.\"";
+    lapce.wait_for("it says so", |o| has_node(o, note));
+    wait_for_box(&mut lapce, "nothing is kept", false);
+    may_be_read(true);
+    write(&closed, "all may\nread this\n");
+    wait_for_words(&mut lapce, "agent", "5 added");
+    wait_for_contents(&mut lapce);
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "with all files", true);
 }
 
 /// What is committed is another picture than the one that was reviewed.
@@ -906,18 +957,26 @@ pub fn marks_are_made_of_what_is_kept_last() {
     lapce.with_app(move |app| {
         let tab = app.active_window_tab().unwrap();
         let kept = tab.review.kept_work().get_untracked().unwrap();
+        // In the turn after the first, long before all of its texts are read.
+        let second = tab.scope.create_sender({
+            let (kept, id) = (kept.clone(), id.clone());
+            move |()| {
+                let none = FilesThen {
+                    commit: None,
+                    head: None,
+                    files: Vec::new(),
+                };
+                kept.review(&id, None, Some((none, Default::default())));
+                DONE.set(true);
+            }
+        });
         let send = tab.scope.create_sender({
             let id = id.clone();
             move |files: WorkFiles| {
-                let content = Content::from(&files.content);
+                let content = Content::from(files.content.as_ref().unwrap());
                 let (files, texts) = FilesThen::from_work(files);
-                let none = FilesThen {
-                    files: Vec::new(),
-                    ..files.clone()
-                };
                 kept.review(&id, Some(content), Some((files, texts)));
-                kept.review(&id, None, Some((none, Default::default())));
-                DONE.set(true);
+                second(());
             }
         });
         tab.common.proxy.work_files(id, true, move |answer| {
@@ -926,9 +985,14 @@ pub fn marks_are_made_of_what_is_kept_last() {
             }
         });
     });
-    lapce.wait_until_app("both", |lapce| lapce.with_app(|_| DONE.get()));
-    pass_time(&mut lapce, 2000);
-    wait_for_files(&mut lapce, "none", &[]);
+    while !lapce.with_app(|_| DONE.get()) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(100));
+        lapce.settle();
+        assert_eq!(files_there(&lapce), [""; 0]);
+    }
 }
 
 /// As with `u` there, after the box for all files.
@@ -1007,7 +1071,7 @@ pub fn a_review_that_is_open_marks_what_another_lapce_has_reviewed() {
         let theirs = all.open_repository(machine, work.repository.clone());
         let id = WorkId::Branch("refs/heads/agent".to_string());
         let send = tab.scope.create_sender(move |files: WorkFiles| {
-            let content = Content::from(&files.content);
+            let content = Content::from(files.content.as_ref().unwrap());
             let files = FilesThen::from_work(files);
             let theirs = theirs.clone();
             theirs.all().patch(Some(Vec::new()));
@@ -1390,16 +1454,21 @@ pub fn u_ends_a_space_whose_marks_are_still_made() {
     open_agent(&mut lapce, 2, 153);
     go_to_tab(&mut lapce, 0);
     go_to(&mut lapce, "agent");
-    for is_u in [true, false] {
-        let row = row_of(&lapce, "agent");
+    let press = |lapce: &Lapce, keys: &'static str| {
+        let row = row_of(lapce, "agent");
         lapce.with_app(move |app| {
             let tab = app.active_window_tab().unwrap();
-            tab.turn_box(&row);
-            match is_u {
-                true => assert!(tab.turn_box_back().is_some()),
-                false => tab.turn_box(&row),
+            for key in keys.chars() {
+                match key {
+                    'u' => assert!(tab.turn_box_back().is_some()),
+                    _ => tab.turn_box(&row),
+                }
             }
         });
+    };
+    // The third Space comes while the marks of the first are still made, and does nothing.
+    for keys in [" u", "  ", "   "] {
+        press(&lapce, keys);
         pass_time(&mut lapce, 1000);
         wait_for_box(&mut lapce, "as if nothing was pressed", false);
         assert!(has_other(&lapce.snapshot()), "the one below stays");
@@ -1410,6 +1479,15 @@ pub fn u_ends_a_space_whose_marks_are_still_made() {
     }
     lapce.press_key(" ", &[]);
     wait_for_box(&mut lapce, "and it can be set", true);
+    let has_all = |lapce: &Lapce| reviewed_in_the_second_tab(lapce) == 153;
+    lapce.wait_until_app("all marks", has_all);
+    lapce.settle();
+    for keys in [" u", "  "] {
+        press(&lapce, keys);
+        pass_time(&mut lapce, 1000);
+        wait_for_box(&mut lapce, "it is not taken off", true);
+        lapce.wait_until_app("nor a mark", has_all);
+    }
 }
 
 /// The same lines are committed there, which gives it another name.
@@ -1477,14 +1555,18 @@ fn row_of(lapce: &Lapce, short: &'static str) -> WorkRow {
     })
 }
 
-/// The Review of another branch is open.
+/// The Review of another branch with the same lines is open.
 pub fn space_marks_nothing_of_other_work() {
     let (fixture, _) = three_files(true);
-    let folder = fixture.workspace().to_path_buf();
-    let profile = fixture.profile().to_path_buf();
-    git_in(&folder, &["branch", "other", "main"]);
-    commit_on(&folder, &profile, "other", "a.txt", "two");
+    // With the same lines in commits of its own.
+    let folder = beside(&fixture, "other");
+    let path = folder.to_str().unwrap();
+    let add = ["worktree", "add", "-q", "-b", "other", path, "main"];
+    git_in(fixture.workspace(), &add);
+    commit_three_files(&folder, 50);
     let mut lapce = listed(fixture);
+    let lines = |of| row_of(&lapce, of).git.unwrap().content.unwrap().lines;
+    assert_eq!(lines("other"), lines("agent"));
     open_agent(&mut lapce, 2, 3);
     go_to_tab(&mut lapce, 0);
     go_to(&mut lapce, "other");

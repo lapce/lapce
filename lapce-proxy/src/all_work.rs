@@ -2047,7 +2047,7 @@ impl Looker {
             }
         };
         Ok(content.map(|content| WorkFiles {
-            content,
+            content: Some(content),
             read,
             root: files.root().to_path_buf(),
             commit: commit.map(|commit| commit.to_string()),
@@ -2546,7 +2546,7 @@ mod tests {
                     true => now.files().unwrap(),
                     false => looker.content_at(&now).unwrap(),
                 };
-                let content = now.map(|now| now.content);
+                let content = now.and_then(|now| now.content);
                 assert_eq!(content, work.content, "{} {has_files}", work.short);
             }
         }
@@ -3731,7 +3731,7 @@ mod tests {
         assert_eq!(with_files.content, low.content);
         assert!(!with_files.files.is_empty());
         assert_eq!(
-            Some(&low.content),
+            low.content.as_ref(),
             seen(&repo, &repo.root)["low"].content.as_ref()
         );
         assert_eq!(low.files, []);
@@ -3743,6 +3743,19 @@ mod tests {
             before.commit != after.commit,
             "GitHub has said another base"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(repo.root.join("closed"), "closed\n").unwrap();
+            let none = fs::Permissions::from_mode(0o0);
+            fs::set_permissions(repo.root.join("closed"), none).unwrap();
+            let work = ask_with("high", true).unwrap();
+            assert_eq!(work.content, None);
+            let unread = work.files.iter().filter(|file| file.texts.is_none());
+            let unread: Vec<_> = unread.map(|file| file.diff.path()).collect();
+            assert_eq!(unread, [&work.root.join("closed")]);
+            assert!(work.files.len() > 1);
+        }
         assert!(core_rpc.rx().is_empty(), "nobody has asked for the list");
     }
 
