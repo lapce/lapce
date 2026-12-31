@@ -312,6 +312,7 @@ impl<'a> Cleaner<'a> {
                     how,
                     left_out: None,
                     left_out_names: Vec::new(),
+                    waits_in: None,
                     left_over: None,
                 },
                 branch: branch.clone(),
@@ -403,21 +404,45 @@ impl<'a> Cleaner<'a> {
     /// Writes down what waits beside its place, and gives whether that is another than was known. What
     /// was known of a disk stays while that is away.
     fn looks_beside(&self, noted: &mut Noted) -> bool {
-        let Some(tree) = noted.tree.clone().filter(|tree| !self.is_away(tree))
-        else {
+        let Some(tree) = noted.tree.clone() else {
             return false;
         };
+        if self.is_away(&tree) {
+            // Of one that git had removed, what waits is only what it had left out.
+            let cannot = matches!(noted.piece.how, How::CannotComeBack(_));
+            let is_told = noted.piece.waits_in.is_some() || noted.is_removed;
+            if !cannot || !noted.waits || is_told {
+                return false;
+            }
+            noted.piece.waits_in = Some(tree.aside);
+            return true;
+        }
         let is_aside = noted.is_aside();
         let has_left_out = has_more(&tree.left_out);
         // It can have gone away as it was looked at.
         if self.is_away(&tree) {
             return false;
         }
+        if has_left_out {
+            // Some can be back, and one can have been moved out twice.
+            let names = &mut noted.piece.left_out_names;
+            names.sort();
+            names.dedup();
+            // Nobody finds a file by its name where that is no text.
+            names.retain(|name| {
+                name.contains(char::REPLACEMENT_CHARACTER)
+                    || is_there(&tree.left_out.join(name))
+            });
+        }
         // What is left out of a worktree that waits as well is not for the trash.
         let left_out = (!is_aside && has_left_out).then_some(tree.left_out);
         let waits = has_left_out || is_aside;
-        let is_other = noted.waits != waits || noted.piece.left_out != left_out;
-        (noted.waits, noted.piece.left_out) = (waits, left_out);
+        let waits_in = is_aside.then_some(tree.aside);
+        let now = (waits, left_out, waits_in);
+        let piece = &mut noted.piece;
+        let is_other = (noted.waits, &piece.left_out, &piece.waits_in)
+            != (now.0, &now.1, &now.2);
+        (noted.waits, piece.left_out, piece.waits_in) = now;
         is_other
     }
 
@@ -672,10 +697,10 @@ impl<'a> Cleaner<'a> {
                 make_private_folder(&tree.left_out)
                     .map_err(|err| failed(err.into()))?;
                 note.pieces[n].has_left_out = true;
-                self.notes.write(note).map_err(failed)?;
             }
             let names = files.left_out.iter().map(|of| of.display().to_string());
             note.pieces[n].piece.left_out_names.extend(names);
+            self.notes.write(note).map_err(failed)?;
             for path in files.left_out.into_iter().chain(files.finders) {
                 let to = tree.left_out.join(&path);
                 // One that has come by the same name since.
@@ -1077,7 +1102,15 @@ impl Cleaner<'_> {
     /// Makes all again that is gone.
     pub(super) fn undo(&self, number: u64) -> Result<CleanedUp> {
         let mut note = self.note(number)?;
+        let is_back =
+            |of: &Noted| matches!(of.piece.how, How::CameBack | How::Stays(_));
         if note.is_closed {
+            // Whoever asked for it got no answer.
+            let is_undone = note.pieces.iter().all(is_back)
+                && note.pieces.iter().any(|of| of.piece.how == How::CameBack);
+            if is_undone {
+                return Ok(note.line());
+            }
             bail!("There is nothing to undo any more");
         }
         self.settle(&mut note);
@@ -1094,10 +1127,7 @@ impl Cleaner<'_> {
             self.has_ended(&mut note, n, how);
         }
         // The commits that only git's logs had led to are kept still, as those are gone.
-        note.is_closed = note
-            .pieces
-            .iter()
-            .all(|noted| matches!(noted.piece.how, How::CameBack | How::Stays(_)));
+        note.is_closed = note.pieces.iter().all(is_back);
         if note.is_closed {
             self.notes.write(&note)?;
         }
@@ -1106,6 +1136,9 @@ impl Cleaner<'_> {
 
     fn make_again(&self, noted: &Noted) -> Result<()> {
         let short = short_of(&noted.branch);
+        if noted.tree.as_ref().is_some_and(|tree| self.is_away(tree)) {
+            bail!(NO_DISK);
+        }
         let is_moved = self.is_moved(noted);
         match self.commit_of(&noted.branch)? {
             None => {
@@ -1286,17 +1319,45 @@ impl Cleaner<'_> {
         open
     }
 
-    /// What could not at its time, as something was in the way.
+    /// What could not at its time, as something was in the way. If that still is, the line says what it
+    /// is by now.
     fn go_back_at_last(&self, note: &mut Note) {
+        if note.is_closed {
+            return;
+        }
+        let is_undone = note.pieces.iter().any(|of| of.piece.how == How::CameBack);
         for n in 0..note.pieces.len() {
             let noted = &note.pieces[n];
-            if !note.is_closed
-                && matches!(noted.piece.how, How::CannotComeBack(_))
-                && self.is_moved(noted)
-                && self.go_back(noted).is_ok()
-                && self.is_back(noted)
-            {
-                self.has_ended(note, n, How::Stays(Why::Ended));
+            let How::CannotComeBack(before) = &noted.piece.how else {
+                continue;
+            };
+            let is_away = noted.tree.as_ref().is_some_and(|tree| self.is_away(tree));
+            let how = match self.is_moved(noted) {
+                _ if is_away && noted.waits => How::CannotComeBack(NO_DISK.into()),
+                // Its disk is there again, and only an undo makes it.
+                false if before == NO_DISK && !is_away => {
+                    match self.commit_of(&noted.branch) {
+                        Ok(None) => How::Gone,
+                        _ => How::CannotComeBack(IS_REMOVED.into()),
+                    }
+                }
+                false => continue,
+                true => match self.go_back(noted) {
+                    Ok(()) if !self.is_back(noted) => continue,
+                    Ok(()) if is_undone => How::CameBack,
+                    Ok(()) => How::Stays(Why::IsBack),
+                    Err(err) => {
+                        let words = git_message(&err);
+                        // What had failed first can stand under it.
+                        if before.starts_with(&words) {
+                            continue;
+                        }
+                        How::CannotComeBack(words)
+                    }
+                },
+            };
+            if noted.piece.how != how {
+                self.has_ended(note, n, how);
             }
         }
     }
@@ -1496,6 +1557,9 @@ fn set_up(own: &Path, tree: &Tree) -> Result<()> {
     }
     Ok(())
 }
+
+const NO_DISK: &str = "its disk is not there";
+const IS_REMOVED: &str = "its worktree is deleted already";
 
 fn on_no_disk(tree: &Tree) -> String {
     format!(
@@ -1723,6 +1787,8 @@ mod tests {
         /// Where a disk is mounted while that is there. None is known of all else.
         disk: Option<PathBuf>,
         is_off: Cell<bool>,
+        /// Whether that disk goes away as something is moved to the trash.
+        goes_at_trash: Cell<bool>,
     }
 
     impl Outside for Rig {
@@ -1739,7 +1805,10 @@ mod tests {
         }
 
         fn trash(&self, folder: &Path) -> Result<()> {
-            if !*self.has_trash.borrow() {
+            if self.goes_at_trash.get() {
+                fs::rename(self.beside("disk"), self.beside("away"))?;
+            }
+            if !*self.has_trash.borrow() || self.goes_at_trash.get() {
                 bail!("There is no trash");
             }
             let trash = self.beside("trash");
@@ -1790,6 +1859,7 @@ mod tests {
                 told: RefCell::new(Vec::new()),
                 disk: None,
                 is_off: Cell::new(false),
+                goes_at_trash: Cell::new(false),
             }
         }
 
@@ -2064,7 +2134,9 @@ mod tests {
         assert!(status.starts_with("## in") && status.lines().count() == 1);
         assert_eq!(test.rig.moved(), None);
         assert_eq!(test.start(), []);
-        assert!(test.cleaner().undo(line.number).is_err());
+        // Who has not heard of it asks again.
+        assert_eq!(test.undo(&line), line);
+        test.cleaner().close(line.number).unwrap();
         // It can go again.
         let line = test.delete(&["in"]);
         assert_eq!(hows(&line), [&How::Gone]);
@@ -2727,7 +2799,8 @@ mod tests {
         test.git("branch -D bare");
         let undone = test.undo(&line);
         assert_eq!(hows(&undone), [&How::CameBack, &How::CameBack]);
-        assert!(test.cleaner().undo(tip).is_err(), "all of it is back");
+        let again = test.cleaner().undo(tip).unwrap();
+        assert_eq!(hows(&again), [&How::CameBack, &How::CameBack]);
     }
 
     #[test]
@@ -3393,7 +3466,7 @@ mod tests {
             fs::rename(&disk, &away).unwrap();
             if is_undone {
                 let undone = test.undo(&line);
-                assert!(cannot_come_back(&undone, 0).ends_with("is not there now"));
+                assert_eq!(cannot_come_back(&undone, 0), super::NO_DISK);
                 assert_eq!(undone.pieces[0].left_out, left_out);
             }
             let closed = test.cleaner().close(line.number);
@@ -3439,11 +3512,7 @@ mod tests {
             if let Some(line) = &line {
                 assert_eq!(told.pieces[0].left_out, line.pieces[0].left_out);
                 let undone = test.undo(line);
-                let words = cannot_come_back(&undone, 0);
-                assert!(
-                    words.ends_with("on a disk that is not there now"),
-                    "{words}"
-                );
+                assert_eq!(cannot_come_back(&undone, 0), super::NO_DISK);
                 assert_eq!(undone.pieces[0].left_out, line.pieces[0].left_out);
             }
             assert!(test.cleaner().close(told.number).is_err());
@@ -3517,6 +3586,445 @@ mod tests {
         test.nothing_waits_untold(&about);
     }
 
+    /// "in" as the only one on a disk.
+    fn one_on_a_disk() -> Test {
+        let mut test = two();
+        let disk = test.setup.beside("disk");
+        fs::create_dir(&disk).unwrap();
+        test.git("worktree move ../in ../disk/in");
+        test.rig.disk = Some(real(&disk));
+        test
+    }
+
+    #[test]
+    fn a_deleted_one_is_gone_again_once_its_disk_is_there() {
+        let mut test = one_on_a_disk();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        let (mut files, refs) = (test.files(), test.refs());
+        let gone = test.delete(&["in"]);
+        assert_eq!(hows(&gone), [&How::Gone]);
+        assert!(gone.pieces[0].left_out.is_some());
+        fs::rename(&disk, &away).unwrap();
+        let undone = test.undo(&gone);
+        for line in [undone, test.start().remove(0)] {
+            assert_eq!(cannot_come_back(&line, 0), super::NO_DISK);
+            assert_eq!(line.pieces[0].waits_in, None, "git had removed it");
+        }
+        fs::rename(&away, &disk).unwrap();
+        let line = test.start().remove(0);
+        assert_eq!(hows(&line), [&How::Gone]);
+        assert_eq!(line.pieces[0].left_out, gone.pieces[0].left_out);
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        files.retain(|name, _| !name.starts_with("disk/in/target"));
+        assert_eq!((test.files(), test.refs()), (files, refs));
+    }
+
+    /// One whose branch could not be deleted, and has no worktree by then.
+    #[test]
+    fn what_only_an_undo_makes_again_is_told_once_its_disk_is_there() {
+        let mut test = one_on_a_disk();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        let (mut files, refs) = (test.files(), test.refs());
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::Unnames, |rig| {
+            fs::rename(rig.beside("disk"), rig.beside("away")).unwrap();
+            let lock = rig.root.join(".git/refs/heads/in.lock");
+            fs::write(lock, "").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        cannot_come_back(&line, 0);
+        assert_eq!(cannot_come_back(&test.start()[0], 0), super::NO_DISK);
+        fs::rename(&away, &disk).unwrap();
+        let line = test.start().remove(0);
+        assert_eq!(cannot_come_back(&line, 0), super::IS_REMOVED);
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        let lock = test.setup.repo.root.join(".git/refs/heads/in.lock");
+        fs::remove_file(lock).unwrap();
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        files.retain(|name, _| !name.starts_with("disk/in/target"));
+        assert_eq!((test.files(), test.refs()), (files, refs));
+    }
+
+    #[test]
+    fn why_it_did_not_go_stays_under_what_is_in_the_way() {
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::LookedAgain, |rig| {
+            // No folder can be made for what git leaves out.
+            fs::write(rig.moved().unwrap().join("1-in"), "").unwrap();
+            fs::create_dir(rig.beside("in")).unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        let words = cannot_come_back(&line, 0);
+        assert!(words.contains(" is there again\n"), "{words}");
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+    }
+
+    fn takes_its_branch(rig: &Rig) {
+        let repo = git2::Repository::open(&rig.root).unwrap();
+        let mut branch = repo.find_reference("refs/heads/in").unwrap();
+        branch.delete().unwrap();
+    }
+
+    fn leaves_a_file(rig: &Rig) {
+        let left_out = rig.moved().unwrap().join("1-in");
+        fs::create_dir_all(&left_out).unwrap();
+        fs::write(left_out.join("late"), "late\n").unwrap();
+    }
+
+    fn takes_what_git_has(rig: &Rig) {
+        let own = rig.root.join(".git/worktrees/in");
+        fs::rename(own, rig.beside("own")).unwrap();
+    }
+
+    /// Something takes a part of it between the last step and the look at it.
+    #[test]
+    fn it_is_back_only_if_all_of_it_is() {
+        type Takes = fn(&Rig);
+        let all: [(&str, Takes, &[At]); 3] = [
+            (
+                "branch",
+                takes_its_branch,
+                &[At::HasGoneBack, At::IsMadeAgain],
+            ),
+            ("file", leaves_a_file, &[At::HasGoneBack, At::IsMadeAgain]),
+            ("worktree", takes_what_git_has, &[At::IsMadeAgain]),
+        ];
+        for (what, takes, steps) in all {
+            for step in steps {
+                let about = format!("{what} at {step:?}");
+                let mut test = two();
+                let (mut files, refs) = (test.files(), test.refs());
+                let shown = test.shown(&["in"]);
+                let line = if *step == At::HasGoneBack {
+                    test.rig.at(At::HasMoved, move |rig| {
+                        let folder = rig.moved().unwrap().join("1");
+                        fs::write(folder.join("new.txt"), "new\n").unwrap();
+                        rig.at(At::HasGoneBack, takes);
+                    });
+                    files.insert("in/new.txt".into(), "new\n".into());
+                    test.delete_shown(&shown).unwrap()
+                } else {
+                    let gone = test.delete_shown(&shown).unwrap();
+                    files.retain(|name, _| !name.starts_with("in/target"));
+                    test.rig.at(*step, takes);
+                    test.undo(&gone)
+                };
+                assert!(test.rig.does.borrow().is_none(), "{about}");
+                let is_told = matches!(hows(&line)[..], [How::CannotComeBack(words)] if words.contains("not there"));
+                assert!(is_told, "{about}: {line:?}");
+                match what {
+                    "file" => {
+                        files.insert("in/late".into(), "late\n".into());
+                    }
+                    "worktree" => {
+                        let own = test.setup.repo.root.join(".git/worktrees/in");
+                        fs::rename(test.setup.beside("own"), own).unwrap();
+                    }
+                    _ => {}
+                }
+                assert_eq!(hows(&test.undo(&line)), [&How::CameBack], "{about}");
+                assert_eq!((test.files(), test.refs()), (files, refs), "{about}");
+                assert_eq!(test.rig.moved(), None, "{about}");
+            }
+        }
+    }
+
+    /// By a program that goes on in the folder after it was moved. No file tells of either.
+    #[test]
+    fn a_commit_or_a_switch_at_the_last_moment_is_seen() {
+        for is_commit in [false, true] {
+            let mut test = two();
+            test.git("branch other in");
+            let (files, before) = (test.files(), test.setup.tip("in"));
+            let shown = test.shown(&["in"]);
+            test.rig.at(At::Removes, move |rig| {
+                let folder = rig.moved().unwrap().join("1");
+                let at = ["-C", folder.to_str().unwrap()];
+                let does: &[&str] = match is_commit {
+                    true => &[
+                        "-c",
+                        "user.name=a",
+                        "-c",
+                        "user.email=a@b",
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        "late",
+                    ],
+                    false => &["switch", "-q", "other"],
+                };
+                rig.git(&[&at, does].concat());
+            });
+            let line = test.delete_shown(&shown).unwrap();
+            assert_eq!(hows(&line), [&How::Stays(Why::ChangedSince)]);
+            assert_eq!(test.files(), files);
+            assert_eq!(test.setup.tip("in") != before, is_commit);
+            let folder = test.setup.beside("in");
+            let on = test.setup.repo.git_in(&folder, "branch --show-current");
+            assert_eq!(on, if is_commit { "in" } else { "other" });
+        }
+    }
+
+    /// There is nothing else against either, before and after.
+    #[test]
+    fn another_commit_or_worktree_than_was_shown_is_seen() {
+        let mut test = two();
+        let first = test.setup.tip("bare");
+        test.git("worktree add -q ../bare bare");
+        let folder = test.setup.beside("bare");
+        test.setup
+            .repo
+            .git_in(&folder, "commit -q --allow-empty -m more");
+        test.git("worktree remove ../bare");
+        test.setup.merge("bare");
+        let refs = test.refs();
+        let shown = test.shown(&["bare"]);
+        let to = first.trim().to_string();
+        test.rig.at(At::Kept, move |rig| {
+            rig.git(&["update-ref", "refs/heads/bare", &to]);
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(hows(&line), [&How::Stays(Why::ChangedSince)]);
+        assert_eq!(test.setup.tip("bare"), first);
+        assert_ne!(test.refs(), refs);
+
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::Kept, |rig| {
+            rig.git(&["worktree", "move", "../in", "../elsewhere"]);
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(hows(&line), [&How::Stays(Why::ChangedSince)]);
+        assert!(test.setup.beside("elsewhere/.env").exists());
+    }
+
+    #[test]
+    fn what_the_trash_did_not_take_is_not_forgotten() {
+        let mut test = two();
+        let line = test.delete(&["in"]);
+        let left_out = line.pieces[0].left_out.clone().unwrap();
+        *test.rig.has_trash.borrow_mut() = false;
+        *test.rig.now.borrow_mut() += DAY * 31;
+        for _ in 0..2 {
+            test.start();
+            assert!(left_out.join(".env").exists());
+            assert!(test.all_refs().contains("refs/lapce"));
+        }
+        *test.rig.has_trash.borrow_mut() = true;
+        test.start();
+        assert!(test.rig.beside("trash/1-in/.env").exists());
+        assert!(!test.all_refs().contains("refs/lapce"));
+        assert_eq!(test.rig.moved(), None);
+    }
+
+    #[test]
+    fn the_commits_of_a_note_that_cannot_be_read_stay_for_thirty_days() {
+        let mut test = two();
+        let line = test.delete(&["in"]);
+        let folder = fs::read_dir(test.rig.data().join("clean-up")).unwrap();
+        let folder = folder.map(|entry| entry.unwrap().path()).next().unwrap();
+        fs::write(folder.join(format!("{}.json", line.number)), "{").unwrap();
+        test.cleaner().close(line.number).unwrap();
+        for days in [0, 29] {
+            *test.rig.now.borrow_mut() += DAY * days;
+            assert_eq!(test.start(), []);
+            assert!(test.all_refs().contains("refs/lapce"), "{days}");
+        }
+        *test.rig.now.borrow_mut() += DAY * 2;
+        assert_eq!(test.start(), []);
+        assert!(!test.all_refs().contains("refs/lapce"));
+    }
+
+    /// A person has made it again, and works on it there.
+    #[test]
+    fn an_undo_leaves_a_branch_to_the_worktree_that_has_it() {
+        for is_killed in [false, true] {
+            let mut test = two();
+            let (mut files, refs) = (test.files(), test.refs());
+            files.retain(|name, _| !name.starts_with("in/target"));
+            let tip = test.setup.tip("in");
+            let line = test.delete(&["in"]);
+            if is_killed {
+                test.rig.kill_at(At::HasAdded);
+                let undo = || test.undo(&line);
+                assert!(catch_unwind(AssertUnwindSafe(undo)).is_err());
+            } else {
+                test.git(&format!("branch in {}", tip.trim()));
+            }
+            test.git("worktree add -q ../other in");
+            let before = (test.files(), test.git("worktree list"));
+            let undone = test.undo(&line);
+            assert_eq!(cannot_come_back(&undone, 0), super::CHECKED_OUT);
+            let after = (test.files(), test.git("worktree list"));
+            assert_eq!(after, before, "{is_killed}");
+            test.git("worktree remove ../other");
+            assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+            assert_eq!((test.files(), test.refs()), (files, refs));
+        }
+    }
+
+    #[test]
+    fn a_branch_that_is_rebased_elsewhere_stays() {
+        let mut test = two();
+        let refs = test.refs();
+        let shown = test.shown(&["bare"]);
+        test.rig.at(At::Unnames, |rig| {
+            let args = ["worktree", "add", "-q", "--detach", "../other", "bare"];
+            rig.git(&args);
+            let rebase = rig.root.join(".git/worktrees/other/rebase-merge");
+            fs::create_dir(&rebase).unwrap();
+            fs::write(rebase.join("head-name"), "refs/heads/bare\n").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        let why = Why::Failed(super::CHECKED_OUT.to_string());
+        assert_eq!(hows(&line), [&How::Stays(why)]);
+        assert_eq!(test.refs(), refs);
+    }
+
+    #[test]
+    fn two_that_wait_each_go_back_to_their_own_place() {
+        for order in [[0, 1], [1, 0]] {
+            let mut test = two();
+            let folder = test.setup.merged("too");
+            fs::write(folder.join(".env"), "KEY=2\n").unwrap();
+            let (files, refs) = (test.files(), test.refs());
+            let mut lines = Vec::new();
+            for name in ["in", "too"] {
+                let shown = test.shown(&[name]);
+                test.rig.at(At::HasMoved, move |rig| {
+                    fs::create_dir(rig.beside(name)).unwrap();
+                    rig.app.borrow_mut().shown.push(id(name));
+                });
+                let line = test.delete_shown(&shown).unwrap();
+                cannot_come_back(&line, 0);
+                lines.push(line);
+            }
+            for n in order {
+                let (name, line) = (["in", "too"][n], &lines[n]);
+                fs::remove_dir(test.setup.beside(name)).unwrap();
+                assert_eq!(hows(&test.undo(line)), [&How::CameBack], "{name}");
+            }
+            assert_eq!((test.files(), test.refs()), (files, refs));
+            for name in ["in", "too"] {
+                let folder = test.setup.beside(name);
+                let on = test.setup.repo.git_in(&folder, "branch --show-current");
+                assert_eq!(on.trim(), name);
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_disk_had_is_known_as_it_goes_away_again() {
+        let mut test = one_on_a_disk();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::HasUnnamed, |rig| {
+            fs::rename(rig.beside("disk"), rig.beside("away")).unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(line.pieces[0].left_out, None);
+        fs::rename(&away, &disk).unwrap();
+        let line = test.start().remove(0);
+        assert!(line.pieces[0].left_out.is_some());
+        fs::rename(&disk, &away).unwrap();
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        fs::rename(&away, &disk).unwrap();
+        test.rig.goes_at_trash.set(true);
+        assert!(test.cleaner().close(line.number).is_err());
+        test.rig.goes_at_trash.set(false);
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        fs::rename(&away, &disk).unwrap();
+        test.cleaner().close(line.number).unwrap();
+        assert!(test.setup.beside("trash/1-in/.env").exists());
+    }
+
+    #[test]
+    fn a_worktree_that_waits_on_a_disk_keeps_its_line_without_it() {
+        for has_left_out in [false, true] {
+            let mut test = one_on_a_disk();
+            let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+            let shown = test.shown(&["in"]);
+            test.rig.at(At::TookOut, move |rig| {
+                fs::write(rig.beside("disk/in"), "").unwrap();
+                let entries = fs::read_dir(rig.beside("disk")).unwrap();
+                for entry in entries.map(|entry| entry.unwrap().path()) {
+                    if entry.join("1").is_dir() {
+                        fs::write(entry.join("1/new.txt"), "new\n").unwrap();
+                    }
+                }
+                if has_left_out {
+                    // git forgets it, and has its branch in another one.
+                    fs::remove_dir_all(rig.root.join(".git/worktrees/in")).unwrap();
+                    rig.git(&["worktree", "add", "-q", "../other", "in"]);
+                }
+            });
+            let line = test.delete_shown(&shown).unwrap();
+            cannot_come_back(&line, 0);
+            assert_eq!(line.pieces[0].left_out, None, "that is not for the trash");
+            fs::rename(&disk, &away).unwrap();
+            assert!(test.cleaner().close(line.number).is_err());
+            *test.rig.now.borrow_mut() += DAY * 31;
+            let without = test.start();
+            assert_eq!(without.len(), 1);
+            assert_eq!(cannot_come_back(&without[0], 0), super::NO_DISK);
+            let waits_in = &line.pieces[0].waits_in;
+            assert!(waits_in.is_some());
+            assert_eq!(&without[0].pieces[0].waits_in, waits_in);
+            assert_eq!(test.start(), without, "it is no news");
+            fs::rename(&away, &disk).unwrap();
+            let with = test.start().remove(0);
+            assert_ne!(cannot_come_back(&with, 0), super::NO_DISK);
+            assert_eq!(&with.pieces[0].waits_in, waits_in);
+            assert!(test.cleaner().close(line.number).is_err());
+            test.nothing_waits_untold("");
+        }
+    }
+
+    /// A person who does not need it deletes it, and can close the line.
+    #[test]
+    fn what_waited_and_was_deleted_holds_no_line() {
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::TookOut, |rig| {
+            fs::create_dir(rig.beside("in")).unwrap();
+            fs::write(rig.moved().unwrap().join("1/new.txt"), "new\n").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert!(line.pieces[0].waits_in.is_some());
+        fs::remove_dir_all(test.rig.moved().unwrap()).unwrap();
+        let line = test.start().remove(0);
+        assert_eq!(line.pieces[0].waits_in, None);
+        test.cleaner().close(line.number).unwrap();
+        assert!(test.start().is_empty());
+    }
+
+    /// After an undo it comes back too, and does not only stay.
+    #[test]
+    fn one_that_waits_comes_back_with_the_others_once_there_is_room() {
+        for is_undone in [false, true] {
+            let mut test = two();
+            let shown = test.shown(&["bare", "in"]);
+            test.rig.at(At::TookOut, |rig| {
+                fs::create_dir(rig.beside("in")).unwrap();
+                fs::write(rig.moved().unwrap().join("2/new.txt"), "new\n").unwrap();
+            });
+            let line = test.delete_shown(&shown).unwrap();
+            if is_undone {
+                test.undo(&line);
+            }
+            fs::remove_dir(test.setup.beside("in")).unwrap();
+            let line = test.start().remove(0);
+            let expected = match is_undone {
+                false => [&How::Gone, &How::Stays(Why::IsBack)],
+                true => [&How::CameBack, &How::CameBack],
+            };
+            assert_eq!(hows(&line), expected);
+            assert!(test.setup.beside("in/new.txt").exists());
+            test.cleaner().close(line.number).unwrap();
+        }
+    }
+
     /// The line says where the worktree waits, and once it is closed nothing says so.
     #[test]
     fn a_worktree_that_waits_is_told_once_and_keeps_its_line() {
@@ -3537,6 +4045,8 @@ mod tests {
             assert_eq!(real(Path::new(at)), real(&place), "{words}");
             let at = second.strip_prefix("Its worktree waits in ").unwrap();
             assert_eq!(real(Path::new(at)), real(&aside), "{words}");
+            let waits_in = line.pieces[0].waits_in.as_ref().unwrap();
+            assert_eq!(real(waits_in), real(&aside));
         };
         said(&line);
         said(&test.undo(&line));
@@ -3546,7 +4056,8 @@ mod tests {
         said(&test.start()[0]);
         fs::remove_dir(&place).unwrap();
         let closed = test.cleaner().close(line.number).unwrap();
-        assert_eq!(hows(&closed), [&How::Stays(Why::Ended)]);
+        assert_eq!(hows(&closed), [&How::Stays(Why::IsBack)]);
+        assert_eq!(closed.pieces[0].waits_in, None);
         test.nothing_waits_untold("");
         fs::remove_file(place.join("new.txt")).unwrap();
         assert_eq!(test.files(), files);
@@ -3642,6 +4153,26 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_no_text_is_told_of_too() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut test = two();
+        let name = std::ffi::OsStr::from_bytes(b"k\xffy.env");
+        let folder = test.setup.beside("in");
+        fs::write(folder.join(name), "KEY=1\n").unwrap();
+        fs::write(folder.join(".gitignore"), "target\n.env\nkept\n*.env\n").unwrap();
+        test.setup.repo.git_in(&folder, "commit -q -a -m ignored");
+        test.setup.merge("in");
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        let names = &line.pieces[0].left_out_names;
+        assert!(names.contains(&"k\u{fffd}y.env".to_string()), "{names:?}");
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        assert!(folder.join(name).exists());
+    }
+
     /// The worktree is not kept from its place by one file.
     #[test]
     fn a_file_written_anew_keeps_only_the_old_one_beside() {
@@ -3678,6 +4209,8 @@ mod tests {
                 assert!(folder.join("target/debug/x").exists(), "{about}");
                 let status = test.setup.repo.git_in(&folder, "status --porcelain");
                 assert_eq!(status, "", "{about}");
+                let names = &line.pieces[0].left_out_names;
+                assert_eq!(*names, [".env"], "the others are back: {about}");
                 if is_closed {
                     test.cleaner().close(line.number).unwrap();
                     let trash = test.setup.beside("trash/1-in/.env");
@@ -3999,7 +4532,7 @@ mod tests {
                 }
                 let (line, how) = match is_by_undo {
                     true => (test.cleaner().undo(number).unwrap(), How::CameBack),
-                    false => (test.start().remove(0), How::Stays(Why::Ended)),
+                    false => (test.start().remove(0), How::Stays(Why::IsBack)),
                 };
                 assert_eq!(hows(&line), [&how], "{about}");
                 assert_eq!((test.files(), test.refs()), (files, refs), "{about}");

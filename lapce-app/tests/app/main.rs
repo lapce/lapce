@@ -13,6 +13,7 @@ mod branches_panel;
 mod breakpoints;
 mod caret;
 mod changes;
+mod clean_up;
 mod closing_tabs;
 mod comment_box;
 mod comment_list;

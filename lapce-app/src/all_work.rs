@@ -542,12 +542,14 @@ pub struct AllWorkData {
     asks_again: Rc<Cell<Option<Timer>>>,
     /// Runs from when the first of the others were asked for, unless that failed.
     others_stay: Rc<Cell<Option<Timer>>>,
-    /// Whether the list is, as far as GitHub is asked.
+    /// Whether the list is, for the pages that others are asked for by.
     is_in_sight: Rc<Cell<bool>>,
     /// Whether the window was covered, hidden or out on a side when that was last seen to.
     is_covered: RwSignal<bool>,
     /// The two timers that see to it: one for the next frame, and one for its absence.
     look_out: Rc<Cell<Option<[Timer; 2]>>>,
+    /// Shows what came, once for all that comes in the same turn of the window.
+    shows_soon: Rc<Cell<Option<Timer>>>,
     cx: Scope,
     proxy: ProxyRpcHandler,
 }
@@ -576,6 +578,7 @@ impl AllWorkData {
             is_in_sight: Rc::new(Cell::new(true)),
             is_covered: cx.create_rw_signal(false),
             look_out: Rc::default(),
+            shows_soon: Rc::default(),
             cx,
             proxy,
         }
@@ -665,7 +668,6 @@ impl AllWorkData {
         });
         let data = self.clone();
         cx.create_effect(move |_| {
-            data.is_in_sight.set(is_seen.get());
             if is_seen.get() {
                 data.proxy.ask_github();
                 if data.shows_others.get_untracked() && !data.others_are_new() {
@@ -781,7 +783,10 @@ impl AllWorkData {
                 })
             })
         });
-        let is_wanted = cx.create_memo(move |_| is_typed.get() && is_seen());
+        let is_seen = cx.create_memo(move |_| is_seen());
+        let is_in_sight = self.is_in_sight.clone();
+        cx.create_effect(move |_| is_in_sight.set(is_seen.get()));
+        let is_wanted = cx.create_memo(move |_| is_typed.get() && is_seen.get());
         let looked = self.looked;
         let goes_on = cx.create_memo(move |_| {
             let is_next =
@@ -973,6 +978,7 @@ impl AllWorkData {
             self.repository.set(Some(repository));
         }
         self.put(list, |_| false);
+        self.show();
     }
 
     pub(crate) fn receive_changes(
@@ -984,6 +990,19 @@ impl AllWorkData {
         let gone: HashSet<_> = gone.iter().collect();
         self.now.set(now);
         self.put(changed, |id| !gone.contains(id));
+        let timer = self.shows_soon.take().unwrap_or_else(|| {
+            let data = self.clone();
+            Timer::after(Duration::ZERO, move || data.show_what_came())
+        });
+        self.shows_soon.set(Some(timer));
+    }
+
+    fn show_what_came(&self) {
+        let has_any = self.shows_soon.take().is_some();
+        // The window tab can have been closed since.
+        if has_any && self.now.try_get_untracked().is_some() {
+            self.show();
+        }
     }
 
     /// Puts `list` onto what is there, of which the rest stays that `stays`.
@@ -999,10 +1018,12 @@ impl AllWorkData {
         });
         let new = list.iter().filter(|work| new.contains_key(&work.id));
         self.told.borrow_mut().work.extend(new.cloned());
-        self.show();
     }
 
     fn show(&self) {
+        if let Some(timer) = self.shows_soon.take() {
+            timer.cancel();
+        }
         let of_branches = self.told.borrow().pull_requests();
         if self
             .of_branches
@@ -1047,7 +1068,10 @@ impl AllWorkData {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use floem::{
         headless::{HeadlessHarness, TestRoot},
@@ -1124,6 +1148,17 @@ mod tests {
         }
     }
 
+    /// With what the window does at the end of its turn.
+    fn receives(
+        data: &AllWorkData,
+        changed: &[ListedWork],
+        gone: &[WorkId],
+        now: i64,
+    ) {
+        data.receive_changes(changed, gone, now);
+        data.show_what_came();
+    }
+
     /// Each as "b1 #2", or "#2" for a pull request alone.
     fn shown(data: &AllWorkData) -> Vec<String> {
         let row = |row: WorkRow| {
@@ -1182,7 +1217,7 @@ mod tests {
             assert_eq!(pr.is_checked_out, pr.branch.is_some());
             pr.branch
         };
-        data.receive_changes(&[], &[work(1).id], 2);
+        receives(&data, &[], &[work(1).id], 2);
         assert_eq!(alone(1).as_deref(), Some("b1"));
         assert_eq!(alone(7), None);
         data.receive_from_github(&[told(all.clone())], &of_branches[1..], "gh");
@@ -1323,7 +1358,7 @@ mod tests {
             data.receive_others(of.clone(), after.map(str::to_string), Ok(answer));
         };
         let is_seen = cx.create_rw_signal(true);
-        data.ask_github_while(cx, move || is_seen.get());
+        data.search_while(cx, move || is_seen.get());
         work_search::write(data.search, "zig".to_string());
         data.ask_for_others();
         comes(None, &[11, 12], Some("a"));
@@ -1528,7 +1563,7 @@ mod tests {
         assert_eq!(shown(&data), ["b1", "b2"]);
         let mut later = work(2);
         later.changed = work(1).changed;
-        data.receive_changes(&[later], &[], 2);
+        receives(&data, &[later], &[], 2);
         assert_eq!(shown(&data), ["b1", "b2"]);
         cx.dispose();
     }
@@ -1661,7 +1696,7 @@ mod tests {
         assert!(runs.borrow().is_empty(), "all is the same");
         let mut other = work(50);
         other.changed += 1;
-        data.receive_changes(&[other.clone()], &[], 3);
+        receives(&data, &[other.clone()], &[], 3);
         assert_eq!(*runs.borrow(), ["b50"]);
         assert_eq!(*lists.borrow(), 1, "in the same order");
         runs.borrow_mut().clear();
@@ -1671,7 +1706,7 @@ mod tests {
             added: 1,
             removed: 0,
         });
-        data.receive_changes(&[other.clone()], &[], 4);
+        receives(&data, &[other.clone()], &[], 4);
         assert_eq!(*runs.borrow(), ["b50"], "it goes to the top");
         assert_eq!(*lists.borrow(), 2);
         assert_eq!(
@@ -1680,11 +1715,45 @@ mod tests {
         );
         runs.borrow_mut().clear();
 
-        data.receive_changes(&[work(200)], &[work(1).id], 5);
+        receives(&data, &[work(200)], &[work(1).id], 5);
         assert!(runs.borrow().is_empty(), "{:?}", runs.borrow());
         assert_eq!(data.rows.keys().len(), 100);
         assert!(!data.rows.contains_key(&RowId::Work(work(1).id)));
         assert_eq!(data.rows.keys().last(), Some(&RowId::Work(work(200).id)));
+        cx.dispose();
+    }
+
+    /// Each tells of one branch, and there can be hundreds.
+    #[test]
+    fn many_notes_in_a_turn_make_the_rows_once() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        data.receive(&all((0..100).map(work).collect()), 1);
+        let made = Rc::new(Cell::new(0));
+        cx.enter(|| {
+            let (rows, made) = (data.rows, made.clone());
+            Effect::new(move |_| {
+                rows.keys();
+                made.set(made.get() + 1);
+            });
+        });
+        made.set(0);
+        for n in 100..200 {
+            data.receive_changes(&[work(n)], &[work(n - 100).id], 2);
+        }
+        assert_eq!(made.get(), 0, "not for each");
+        data.show_what_came();
+        assert_eq!(made.get(), 1);
+        let ids: Vec<_> = (100..200).map(|n| RowId::Work(work(n).id)).collect();
+        assert_eq!(data.rows.keys(), ids);
+        data.show_what_came();
+        assert_eq!(made.get(), 1);
+        // The list itself has all that came before it.
+        data.receive_changes(&[work(7)], &[], 3);
+        data.receive(&all(vec![work(1), work(2)]), 4);
+        made.set(0);
+        data.show_what_came();
+        assert_eq!((made.get(), data.rows.keys().len()), (0, 2));
         cx.dispose();
     }
 
@@ -1701,7 +1770,7 @@ mod tests {
         data.begin_worktree(&id, "refs/heads/b2");
         let mut newer = work(2);
         newer.changed = 2_000;
-        data.receive_changes(&[newer.clone()], &[], 2);
+        receives(&data, &[newer.clone()], &[], 2);
         assert_eq!(now(), (newer, true));
         data.receive(&all(vec![work(1), work(2)]), 3);
         assert_eq!(now(), (work(2), true));
@@ -1731,7 +1800,7 @@ mod tests {
         // One that fails leaves a branch at the most.
         data.begin_worktree(&id, "refs/heads/b2");
         assert_eq!(shown(&data), ["b1", "#3"]);
-        data.receive_changes(&[work(2)], &[], 2);
+        receives(&data, &[work(2)], &[], 2);
         assert_eq!(shown(&data), ["b1", "b2 #3"]);
         assert!(data.makes_worktree_of(&row), "Enter asks for no other");
         assert!(
@@ -1780,7 +1849,7 @@ mod tests {
         let number = 3;
         let id = RowId::PullRequest(PullRequestId { repository, number });
         data.begin_worktree(&id, "refs/heads/b2");
-        data.receive_changes(&[work(2)], &[], 2);
+        receives(&data, &[work(2)], &[], 2);
         assert_eq!(shown(&data), ["b1", "b2 #3", "#4"]);
         assert_eq!(data.others.get_untracked().known, 1);
         // Who looks which one is of a branch knows it better.

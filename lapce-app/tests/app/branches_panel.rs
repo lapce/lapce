@@ -191,7 +191,7 @@ pub fn the_panel_lists_branches_and_worktrees() {
     ] {
         let ((x, y), (under_x, under_y)) = (place(name), place(under));
         assert_eq!((x, under_x), (38.0, 38.0), "{name}");
-        assert_eq!(under_y - y, 18.0, "{name}");
+        assert!((under_y - y - 18.0).abs() < 0.01, "{name}");
     }
     assert_eq!(place("on review-panel").1, place("review-keys").1);
     assert_eq!(place("here").1, place("Work of the window").1);

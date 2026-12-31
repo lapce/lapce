@@ -189,7 +189,7 @@ fn answers() -> PathBuf {
     folder
 }
 
-fn answer(lists: &Value) -> String {
+pub fn answer(lists: &Value) -> String {
     let mut data = json!({
         "viewer": {"login": "me"},
         "repository": {

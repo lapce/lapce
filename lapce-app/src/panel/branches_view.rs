@@ -14,7 +14,9 @@ use floem::{
     },
     style::{CursorStyle, Style},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
-    views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
+    views::{
+        Decorators, Empty, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
+    },
     window::Window,
 };
 use floem_store::Field;
@@ -25,12 +27,9 @@ use lapce_rpc::{
     },
 };
 
-mod looked;
-mod search_field;
-
-use looked::{Help, search_at_github};
-use search_field::{Move, Moves, SearchField};
-
+use self::clean_up_list::{CleanUpLines, CleanUpList};
+use self::looked::{Help, search_at_github};
+use self::search_field::{Move, Moves, SearchField};
 use super::{
     github_note::{self, GithubNote},
     kind::PanelKind,
@@ -43,9 +42,10 @@ use crate::{
     alert::wrapped,
     all_work::{AllWorkData, More, PullRequestOfRow, RowId, WorkRow},
     app::tooltip_label,
+    clean_up::size_words,
     command::InternalCommand,
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
-    focus_target::focused_by_a_press,
+    focus_target::{focused_by_a_press, navigable},
     focus_text::{FocusText, focus_text},
     review::{Step, comment_list::bar_of_keys},
     short_name::end_that_fits,
@@ -53,6 +53,10 @@ use crate::{
     window_tab::{Focus, WindowTabData},
     work_search::{Marks, Query, Searched, in_sight, take_keys},
 };
+
+mod clean_up_list;
+mod looked;
+mod search_field;
 
 type Config = ReadSignal<Arc<LapceConfig>>;
 
@@ -107,12 +111,38 @@ impl IntoView for BranchesPanel {
         let message = Message::new(move || in_place_of_list.get().flatten(), config)
             .into_view()
             .style(|s| s.padding(PADDING));
+        let is_cleaned = {
+            let (is_open, all_work) = (tab.clean_up.is_open, tab.all_work.clone());
+            // Else the panel says why there is nothing.
+            Memo::new(move |_| {
+                let has_none =
+                    |of: &Option<Result<_, _>>| matches!(of, Some(Err(_)));
+                is_open.get()
+                    && is_folder_open
+                    && !all_work.repository.with(has_none)
+            })
+        };
+        let not_in_clean_up =
+            move |s: Style| s.apply_if(is_cleaned.get(), |s| s.hide());
         let note = GithubNote::new(&tab);
         let has_buttons = note.has_buttons();
         let is_told_why = note.is_shown();
-        let note = note.into_view();
+        let note = Stack::new()
+            .children(note.into_view())
+            .style(move |s| not_in_clean_up(s.width_full().flex_shrink(0.0f32)));
+        let lines = CleanUpLines::new(tab.clone()).into_view();
+        let is_focused = RwSignal::new(false);
+        let clean_up = CleanUpList::new(tab.clone())
+            .takes_keys_as(is_focused)
+            .panel_width(width)
+            .into_view();
+        let clean_up = Stack::new()
+            .children(clean_up)
+            .style(move |s| s.size_full().apply_if(!is_cleaned.get(), |s| s.hide()));
         let search = tab.all_work.search;
-        let has_list = Memo::new(move |_| in_place_of_list.with(Option::is_none));
+        let has_list = Memo::new(move |_| {
+            in_place_of_list.with(Option::is_none) && !is_cleaned.get()
+        });
         Effect::new(move |_| search.is_shown().set(has_list.get()));
         let list = WorkList::new(tab.clone(), has_buttons)
             .told_why_over_it(is_told_why)
@@ -128,7 +158,6 @@ impl IntoView for BranchesPanel {
         )
         .into_view()
         .style(move |s| s.apply_if(!has_list.get(), |s| s.hide()));
-        let is_focused = RwSignal::new(false);
         // The keys that come to the panel are the list's, also once there is one.
         Effect::new(move |_| {
             if has_list.get() && is_focused.get() {
@@ -145,7 +174,7 @@ impl IntoView for BranchesPanel {
                 .apply_if(!has_list.get(), |s| s.hide())
         });
         Stack::new()
-            .children((field, note, message, list))
+            .children((field, note, lines, message, list, clean_up))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
                 let now = event.new_box.width();
                 if width.get_untracked() != now {
@@ -713,6 +742,10 @@ impl IntoView for WorkList {
                 (has_query.get().then_some(done.len()), of_all)
             })
         });
+        let clean_up = self.tab.clean_up.clone();
+        let much = Memo::new(move |_| clean_up.much());
+        let clean_up = self.tab.clean_up.clone();
+        let can_clean_up = Memo::new(move |_| clean_up.has_any());
         let wanted = self.wanted;
         let used_keys = RwSignal::new(0_usize);
         type At = (Option<Query>, Option<(usize, Item)>);
@@ -751,19 +784,31 @@ impl IntoView for WorkList {
                     } else {
                         is_open
                     };
-                    let words = move || match item {
-                        Item::Others => {
+                    let is_done = item == Item::Done;
+                    let words = move || match is_done {
+                        false => {
                             let found = order.with(|(query, order)| {
                                 query.as_ref().map(|_| order.others.len())
                             });
                             by_others(found, others.with(|of| of.count))
                         }
-                        _ => {
+                        true => {
+                            let much = much.get().filter(|_| !is_open.get());
                             let (found, all) = done.get();
-                            merged_or_closed(found, all)
+                            merged_or_closed(found, all, much)
                         }
                     };
+                    let clean_up = it.tab.clean_up.clone();
                     HeadRow::new(words, config)
+                        .clean_up(
+                            move || {
+                                is_done
+                                    && is_open.get()
+                                    && can_clean_up.get()
+                                    && !has_query.get()
+                            },
+                            move || clean_up.open(),
+                        )
                         .open(move || is_open.get())
                         .has_keys(move || is_at(&of_keys))
                         .on_press(move || {
@@ -947,18 +992,21 @@ fn by_others(found: Option<usize>, count: usize) -> String {
     }
 }
 
+/// `size` is what their worktrees take, where that is to be said.
 fn merged_or_closed(
     found: Option<usize>,
     (merged, closed): (usize, usize),
+    size: Option<u64>,
 ) -> String {
     let all = match (merged, closed) {
         (merged, 0) => format!("{merged} merged"),
         (0, closed) => format!("{closed} closed"),
         (merged, closed) => format!("{} merged or closed", merged + closed),
     };
-    match found {
-        Some(found) => format!("{found} of {all}"),
-        None => all,
+    match (found, size) {
+        (Some(found), _) => format!("{found} of {all}"),
+        (None, Some(size)) => format!("{all}, {}", size_words(size)),
+        (None, None) => all,
     }
 }
 
@@ -968,6 +1016,8 @@ struct HeadRow {
     is_open: Rc<dyn Fn() -> bool>,
     has_keys: Box<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
+    /// Stands at its end.
+    clean_up: Option<CleanUpButton>,
     config: Config,
 }
 
@@ -978,8 +1028,23 @@ impl HeadRow {
             is_open: Rc::new(|| false),
             has_keys: Box::new(|| false),
             on_press: Box::new(|| {}),
+            clean_up: None,
             config,
         }
+    }
+
+    /// A button for Clean Up at its end, while `has_any` to delete.
+    fn clean_up(
+        mut self,
+        has_any: impl Fn() -> bool + 'static,
+        on_press: impl Fn() + 'static,
+    ) -> Self {
+        self.clean_up = Some(CleanUpButton {
+            has_any: Box::new(has_any),
+            on_press: Box::new(on_press),
+            config: self.config,
+        });
+        self
     }
 
     fn open(mut self, is_open: impl Fn() -> bool + 'static) -> Self {
@@ -1008,9 +1073,14 @@ impl IntoView for HeadRow {
             is_open,
             has_keys,
             on_press,
+            clean_up,
             config,
         } = self;
         let (label, chevron) = (words.clone(), is_open.clone());
+        let clean_up = match clean_up {
+            Some(button) => button.into_any(),
+            None => Empty::new().into_any(),
+        };
         Stack::horizontal()
             .children((
                 bar_of_keys(has_keys, config),
@@ -1024,7 +1094,8 @@ impl IntoView for HeadRow {
                     icon_style(s, &config.get(), LapceColor::LAPCE_ICON_ACTIVE)
                 }),
                 Label::new(move || label())
-                    .style(|s| s.min_width(0.0).text_ellipsis()),
+                    .style(|s| s.min_width(0.0).margin_right(GAP).text_ellipsis()),
+                clean_up,
             ))
             .on_event_stop(listener::Click, move |_, _| on_press())
             .semantics(move |node| {
@@ -1038,6 +1109,47 @@ impl IntoView for HeadRow {
                     .items_center()
                     .border_top(1.0)
                     .border_color(config.color(LapceColor::LAPCE_BORDER))
+            })
+    }
+}
+
+struct CleanUpButton {
+    has_any: Box<dyn Fn() -> bool>,
+    on_press: Box<dyn Fn()>,
+    config: Config,
+}
+
+impl IntoView for CleanUpButton {
+    type V = Label;
+    type Intermediate = Label;
+
+    fn into_intermediate(self) -> Label {
+        let Self {
+            has_any,
+            on_press,
+            config,
+        } = self;
+        Label::new(|| "Clean Up...")
+            .on_event_stop(listener::Click, move |_, _| on_press())
+            .semantics(|node| {
+                node.set_role(Role::Button);
+                node.set_label("Clean Up...");
+            })
+            .style(move |s| {
+                let config = config.get();
+                let hovered = config.color(LapceColor::PANEL_HOVERED_BACKGROUND);
+                navigable(s, &config)
+                    .margin_left(floem::unit::LengthAuto::Auto)
+                    .flex_shrink(0.0f32)
+                    .padding_horiz(6.0)
+                    .padding_vert(1.0)
+                    .border(1.0)
+                    .border_radius(6.0)
+                    .border_color(config.color(LapceColor::LAPCE_BORDER))
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| s.background(hovered))
+                    .apply_if(!has_any(), |s| s.hide())
             })
     }
 }
@@ -2553,9 +2665,12 @@ mod tests {
     fn the_heads_say_how_many_of_them_match() {
         assert_eq!(by_others(Some(4), 77), "4 of 77 by others");
         assert_eq!(by_others(Some(1), 1), "1 of 1 by others");
-        assert_eq!(merged_or_closed(Some(2), (5, 4)), "2 of 9 merged or closed");
-        assert_eq!(merged_or_closed(Some(2), (9, 0)), "2 of 9 merged");
-        assert_eq!(merged_or_closed(None, (0, 9)), "9 closed");
+        assert_eq!(
+            merged_or_closed(Some(2), (5, 4), Some(7)),
+            "2 of 9 merged or closed"
+        );
+        assert_eq!(merged_or_closed(Some(2), (9, 0), None), "2 of 9 merged");
+        assert_eq!(merged_or_closed(None, (0, 9), None), "9 closed");
     }
 
     #[test]

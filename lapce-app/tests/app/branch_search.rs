@@ -14,6 +14,7 @@ use crate::{
         KEYS, LOOSE, PANEL, WENT_IN, WORK, at, beside, commit, folders, open_panel,
         wait_for_rows, work_of_each_kind,
     },
+    clean_up::{boxes, two},
     driver::{Fixture, Lapce, has_node, nodes},
     github::{OF_ALL, of_each_state},
     github_note::{page, put},
@@ -654,4 +655,56 @@ pub fn tab_stops_at_the_buttons_between_the_search_and_the_list() {
         lapce.press_key("Tab", &["shift"]);
         has_the_keys(&mut lapce, to, "Shift and Tab");
     }
+}
+
+pub fn clean_up_gives_the_search_back() {
+    let (merged, _) = two();
+    let mut lapce = start(merged.fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("what is merged", |o| head(o, "2 merged"));
+    lapce.click_node("ListBoxOption \"2 merged\"");
+    let clean_up = "Button \"Clean Up...\"";
+    lapce.wait_for("its button", |o| has_node(o, clean_up));
+    lapce.click_node(FIELD);
+    lapce.type_text("without");
+    let o = lapce.wait_for("the one", |o| head(o, "1 of 2 merged"));
+    assert!(!has_node(&o, clean_up), "it is of all, not of these: {o}");
+    lapce.run_command("Clean Up Merged Branches...");
+    let o = lapce.wait_for("the boxes", |o| boxes(o).len() == 2);
+    assert!(!has_node(&o, FIELD), "{o}");
+    lapce.press_key("Escape", &[]);
+    let o = lapce.wait_for("the list", |o| head(o, "1 of 2 merged"));
+    assert!(has_node(&o, FIELD) && boxes(&o).is_empty(), "{o}");
+    assert_eq!(text(&lapce), "without");
+
+    // The key of the panel leads to what is there.
+    lapce.run_command("Clean Up Merged Branches...");
+    lapce.wait_for("the boxes", |o| boxes(o).len() == 2);
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.run_command("Toggle Branches and Pull Requests Focus");
+    has_the_keys(
+        &mut lapce,
+        "ListBox \"Delete merged or closed branches",
+        "the command",
+    );
+    lapce.press_key("Escape", &[]);
+    has_the_keys(&mut lapce, LIST, "Escape");
+}
+
+pub fn a_search_asks_for_nothing_while_clean_up_chooses() {
+    let (fixture, folder) = with_pages(&three_pages(), 77);
+    let mut lapce = open_and_search(fixture);
+    lapce.type_text("zig");
+    lapce.settle();
+    lapce.run_command("Clean Up Merged Branches...");
+    lapce.settle();
+    assert!(!has_node(&lapce.snapshot(), FIELD));
+    stop_typing(&mut lapce);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    lapce.settle();
+    assert_eq!(known(&lapce), 0);
+    assert!(!folder.join("asked-a").exists());
+    lapce.press_key("Escape", &[]);
+    lapce.wait_for("none", |o| o.contains("No match for \\\"zig\\\"."));
+    assert_eq!(known(&lapce), 77);
 }
