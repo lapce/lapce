@@ -1067,7 +1067,10 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                         .into_any()
                 },
             )
-            .style(|s| s.min_width_full().justify_center()),
+            .style(move |s| {
+                s.width(scroll_width.get().max(header_rect.get().width() + 120.0))
+                    .justify_center()
+            }),
     )
     .on_event_stop(floem::event::listener::LayoutChanged, move |_, e| {
         let rect = e.new_box;
