@@ -3114,7 +3114,7 @@ mod tests {
         repo.git("add a");
         repo.git("commit -q -m a");
         repo.git("checkout -q -b work");
-        let mut with = |name: &str, text: &[u8]| {
+        let with = |name: &str, text: &[u8]| {
             fs::write(repo.root.join(name), text).unwrap();
             content_of(&repo, "work")
         };
