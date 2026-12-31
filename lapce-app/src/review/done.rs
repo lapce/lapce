@@ -111,6 +111,7 @@ mod tests {
         let all = AllComments::new(folder.join("comments"));
         let work = PieceOfWork {
             repository: "/r/.git".into(),
+            real_root: "/r".into(),
             root: "/r".into(),
             name: WorkName::Branch(branch.into()),
             before: Vec::new(),

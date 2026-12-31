@@ -44,8 +44,8 @@ use floem::reactive::{
 use lapce_rpc::{
     proxy::ProxyRpcHandler,
     source_control::{
-        FileDiff, HEAD, PieceOfWork, Review, ReviewBase, ReviewError, ReviewFile,
-        WorkId, WorkName,
+        FileDiff, HEAD, PieceOfWork, ReadAt, Review, ReviewBase, ReviewError,
+        ReviewFile, WorkId,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -127,6 +127,8 @@ pub struct ReviewData {
     to_send: RwSignal<Option<ToSend>>,
     /// Whether an answer has come since there is a review.
     is_answered: RwSignal<bool>,
+    /// When what the proxy told last was read.
+    read: RwSignal<ReadAt>,
     /// What git said if the last answer was its error and the one before still stands.
     failed: RwSignal<Option<String>>,
     /// One that waits for the list.
@@ -237,6 +239,7 @@ impl ReviewData {
             to_send: cx.create_rw_signal(None),
             review,
             is_answered: cx.create_rw_signal(false),
+            read: cx.create_rw_signal(ReadAt::default()),
             failed: cx.create_rw_signal(None),
             step: cx.create_rw_signal(None),
             asked: cx.create_rw_signal(None),
@@ -311,6 +314,7 @@ impl ReviewData {
         &self,
         base: &ReviewBase,
         review: &Result<Review, ReviewError>,
+        read: ReadAt,
         texts: &[(String, Option<String>)],
     ) {
         if self.base.with_untracked(|now| now.as_ref() != Some(base)) {
@@ -347,6 +351,10 @@ impl ReviewData {
         self.main_split.follow_index();
         let review = review.map(Arc::new);
         self.main_split.reviewed.set(review.clone().ok());
+        // One that has failed is still that of before.
+        if self.failed.with_untracked(Option::is_none) {
+            self.read.set(read);
+        }
         self.review.set(Some(review));
         self.is_answered.set(true);
         if let Some(step) = self.step.get_untracked() {
@@ -379,12 +387,13 @@ impl ReviewData {
 
     /// What the piece of work has now, if this review tells that as it changes, tracked. One against
     /// a base that somebody chose does not.
-    pub fn content(&self) -> Option<Content> {
+    pub fn content(&self) -> Option<(Content, ReadAt)> {
         let is_live =
             self.base.get() == Some(ReviewBase::Automatic) && self.is_answered.get();
         self.review.with(|review| {
             let review = review.as_ref().filter(|_| is_live)?.as_ref().ok()?;
-            review.content.as_ref().map(Content::from)
+            let content = Content::from(review.content.as_ref()?);
+            Some((content, self.read.get_untracked()))
         })
     }
 
@@ -402,7 +411,7 @@ impl ReviewData {
         match self.choice() {
             ReviewBase::Automatic => Vec::new(),
             base => {
-                let work = self.work().flatten().map(|work| work_id(&work));
+                let work = self.work().flatten().map(|work| WorkId::from(&work));
                 work.map(|id| (id, base)).into_iter().collect()
             }
         }
@@ -422,6 +431,15 @@ impl ReviewData {
         self.kept_work
     }
 
+    /// A person does something to marks, after which the list of all work takes nothing back that it
+    /// did before.
+    fn somebody_acts(&self) {
+        let kept = self.kept_work.get_untracked();
+        if let Some((kept, work)) = kept.zip(self.work_untracked()) {
+            kept.has_acted(&WorkId::from(&work));
+        }
+    }
+
     /// A person has done this to marks of the files of `content`, which are reviewed so far now.
     fn has_acted(&self, what: Whole, reviewed: Reviewed, content: &Content) {
         let kept = self.kept_work.get_untracked();
@@ -429,16 +447,17 @@ impl ReviewData {
         let (Some(kept), Some(work)) = (kept, work) else {
             return;
         };
+        let id = WorkId::from(&work);
         let has_box = kept.with_all(|all| {
-            let kept = all.get(&work.name).and_then(|one| one.reviewed.as_ref());
+            let kept = all.get(&id).and_then(|one| one.reviewed.as_ref());
             KeptWork::is_reviewed(kept, Some(content))
         });
         match reviewed {
             Reviewed::All if !has_box => {
-                kept.review(&work.name, Some(content.clone()), None);
+                kept.review(&id, Some(content.clone()), None);
             }
             Reviewed::None | Reviewed::Part if has_box && what == Whole::TakeOff => {
-                kept.review(&work.name, None, None);
+                kept.review(&id, None, None);
             }
             _ => {}
         }
@@ -508,14 +527,6 @@ impl ReviewData {
     fn is_in_workspace(&self, path: &Path) -> bool {
         let workspace = &self.main_split.common.workspace.path;
         workspace.as_ref().is_some_and(|of| path.starts_with(of))
-    }
-}
-
-/// By what the list of all work knows it.
-pub fn work_id(work: &PieceOfWork) -> WorkId {
-    match &work.name {
-        WorkName::Branch(name) => WorkId::Branch(name.clone()),
-        WorkName::Commit(_) => WorkId::Worktree(work.root.clone()),
     }
 }
 

@@ -6,7 +6,9 @@ use anyhow::{Result, bail};
 use git2::Oid;
 use lapce_rpc::source_control::{ReviewFile, WorkFile, WorkFiles};
 
-use super::{Changed, Ids, Now, Seen, changed_files, changed_work, review_texts};
+use super::{
+    Changed, Ids, Now, Reading, Seen, changed_files, changed_work, review_texts,
+};
 use crate::dispatch::WorkspaceRepository;
 
 /// How often it is read anew while somebody writes.
@@ -26,6 +28,7 @@ pub(crate) fn work_files(
     let (mut seen, mut of_head, mut ids) =
         (Seen::default(), Seen::default(), Ids::default());
     for _ in 0..TRIES {
+        let reading = Reading::begin();
         let Changed {
             files: changed,
             content,
@@ -50,6 +53,7 @@ pub(crate) fn work_files(
         if is_read {
             return Ok(Some(WorkFiles {
                 content,
+                read: reading.end(),
                 root: files.root().to_path_buf(),
                 commit: commit.map(|commit| commit.to_string()),
                 head: head.map(|head| head.to_string()),

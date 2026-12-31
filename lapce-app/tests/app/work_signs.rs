@@ -7,6 +7,7 @@ use std::{
 
 use floem::reactive::{Effect, SignalGet, SignalUpdate, SignalWith};
 use lapce_app::{
+    all_work::WorkRow,
     app::AppCommand,
     command::LapceWorkbenchCommand,
     db::LapceDb,
@@ -16,8 +17,10 @@ use lapce_app::{
         mark::Reviewed,
         reviewed::Whole,
     },
+    window::WindowData,
 };
 use lapce_rpc::{
+    github::PullRequestState,
     proxy::ProxyResponse,
     source_control::{ReviewBase, WorkFiles, WorkId, WorkName},
 };
@@ -35,6 +38,7 @@ use crate::{
 
 /// That of a branch that has several files.
 const TICKED: &str = ", reviewed, ";
+const REVIEWED: &str = "reviewed, ";
 thread_local! {
     static DONE: Cell<bool> = const { Cell::new(false) };
 }
@@ -170,6 +174,19 @@ pub fn a_dot_tells_of_lines_that_came_since_one_looked() {
     });
 }
 
+/// From now on till the row of "loose" says `words`.
+fn assert_no_dot_till(lapce: &mut Lapce, what: &str, words: &str) {
+    let has_dot = Cell::new(false);
+    lapce.wait_for(what, |o| {
+        has_dot.set(has_dot.get() || !dots(o).is_empty());
+        let rows = rows(o);
+        rows.iter()
+            .any(|row| row.contains("loose:") && row.contains(words))
+    });
+    assert!(!has_dot.get(), "{what}: before the list has heard");
+    wait_for_dots(lapce, what, &[]);
+}
+
 /// Review is off in the tab and no list is shown there, so nothing has told it of what it has.
 pub fn what_is_there_as_a_tab_is_left_was_looked_at() {
     let fixture = work_of_each_kind();
@@ -197,6 +214,9 @@ pub fn what_is_there_as_a_tab_is_left_was_looked_at() {
             lines += 1;
             let text = format!("kept\n{}", "and more\n".repeat(lines));
             write(&loose.join("kept.txt"), &text);
+            if shows_review {
+                wait_for_lines_in_review(&mut lapce, lines as u32);
+            }
             lapce.settle();
             let words = format!("{lines} added");
             let window_is_in_front = |lapce: &Lapce, is: bool| {
@@ -213,9 +233,8 @@ pub fn what_is_there_as_a_tab_is_left_was_looked_at() {
             if by_window {
                 window_is_in_front(&lapce, true);
             }
-            wait_for_words(&mut lapce, "loose", &words);
             let what = format!("review {shows_review}, window {by_window}");
-            wait_for_dots(&mut lapce, &what, &[]);
+            assert_no_dot_till(&mut lapce, &what, &words);
             go_to_tab(&mut lapce, 1);
         }
         go_to_tab(&mut lapce, 0);
@@ -228,6 +247,19 @@ pub fn what_is_there_as_a_tab_is_left_was_looked_at() {
         wait_for_dots(&mut lapce, "seen", &[]);
         go_to_tab(&mut lapce, 1);
     }
+}
+
+/// The Review in front has heard of it, and the list behind need not have.
+fn wait_for_lines_in_review(lapce: &mut Lapce, lines: u32) {
+    lapce.wait_until_app("in Review", move |lapce| {
+        lapce.with_app(move |app| {
+            let tab = app.active_window_tab().unwrap();
+            let review = Effect::untrack(|| tab.review.review());
+            let review = review.unwrap().unwrap();
+            let added = review.files.iter().filter_map(|file| file.lines);
+            added.map(|lines| lines.added as u32).sum::<u32>() == lines
+        })
+    });
 }
 
 /// A branch of three files with a worktree beside the window's, or without one.
@@ -310,6 +342,15 @@ fn wait_for_files(lapce: &mut Lapce, what: &str, expected: &'static [&'static st
 }
 
 fn open_agent(lapce: &mut Lapce, tabs: usize, count: usize) {
+    open_agent_in(lapce, "*tree", tabs, count);
+}
+
+fn open_agent_in(
+    lapce: &mut Lapce,
+    folder: &'static str,
+    tabs: usize,
+    count: usize,
+) {
     // Its lines can be told before its worktree, and a click would ask to make one then.
     lapce.wait_until_app("its worktree", |lapce| {
         lapce.with_app(|app| {
@@ -322,7 +363,7 @@ fn open_agent(lapce: &mut Lapce, tabs: usize, count: usize) {
     lapce.click_node("ListBoxOption \"agent\"");
     lapce.wait_until_app("its tab", move |lapce| {
         let all = folders(lapce);
-        all[0].len() == tabs && all[0].iter().any(|of| of == "*tree")
+        all[0].len() == tabs && all[0].iter().any(|of| of == folder)
     });
     lapce.wait_until_app("the list", move |lapce| {
         lapce.with_app(move |app| {
@@ -621,6 +662,8 @@ pub fn a_review_that_is_open_marks_what_another_lapce_has_reviewed() {
         let tab = app.active_window_tab().unwrap();
         let work = Effect::untrack(|| tab.review.work()).flatten().unwrap();
         let machine = tab.workspace.kind.to_string();
+        // A write of its own would bring what the other one has.
+        app.kept_work.flush();
         let all = AllKeptWork::new(LapceDb::global().comments_folder());
         let theirs = all.open_repository(machine, work.repository.clone());
         let id = WorkId::Branch("refs/heads/agent".to_string());
@@ -629,7 +672,7 @@ pub fn a_review_that_is_open_marks_what_another_lapce_has_reviewed() {
             let files = FilesThen::from_work(files);
             let theirs = theirs.clone();
             theirs.all().patch(Some(Vec::new()));
-            theirs.review(&work.name, Some(content), Some(files));
+            theirs.review(&WorkId::from(&work), Some(content), Some(files));
             all.flush();
             DONE.set(true);
         });
@@ -645,8 +688,8 @@ pub fn a_review_that_is_open_marks_what_another_lapce_has_reviewed() {
     lapce.with_app(|app| {
         let tab = app.active_window_tab().unwrap();
         let kept = tab.review.kept_work().get_untracked().unwrap();
-        let name = WorkName::Branch("refs/heads/other".to_string());
-        kept.review(&name, None, None);
+        let id = WorkId::Branch("refs/heads/other".to_string());
+        kept.review(&id, None, None);
     });
     pass_time(&mut lapce, 1000);
     wait_for_files(&mut lapce, "all", &["a.txt", "b.txt", "c.txt"]);
@@ -801,4 +844,349 @@ pub fn the_signs_stay_whole_at_their_places() {
             );
         }
     }
+}
+
+/// Nobody has looked at what is written after the window has gone.
+pub fn a_window_that_is_closed_has_nothing_in_front() {
+    let fixture = work_of_each_kind();
+    let loose = beside(&fixture, "loose");
+    let mut lapce = started(fixture);
+    let first = lapce.windows()[0];
+    let folder = Some(loose.clone());
+    lapce.with_app(move |app| {
+        app.run_app_command(AppCommand::NewWindow { folder });
+    });
+    lapce.wait_until_app("the window", |lapce| folders(lapce).len() == 2);
+    lapce.settle();
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            let tab = window.active_window_tab().unwrap();
+            let folder = tab.workspace.path.as_ref().unwrap();
+            let is_it = folder.ends_with("loose");
+            window.common.is_in_front.set(is_it);
+        }
+    });
+    lapce.settle();
+    lapce.with_app(|app| {
+        let windows = app.windows.get_untracked();
+        let mut windows = windows.iter();
+        let is_it = |window: &WindowData| {
+            let tab = window.active_window_tab().unwrap();
+            tab.workspace.path.as_ref().unwrap().ends_with("loose")
+        };
+        let (id, _) = windows.find(|(_, window)| is_it(window)).unwrap();
+        app.run_app_command(AppCommand::CloseWindow(*id));
+    });
+    lapce.wait_until_app("it is gone", |lapce| folders(lapce).len() == 1);
+    lapce.switch_to_window(first);
+    lapce.settle();
+    write(&loose.join("kept.txt"), "kept\nand more\nand more\n");
+    wait_for_dots(&mut lapce, "written to", &["loose"]);
+}
+
+/// A row that has no dot has one, and one with a dot goes on without.
+pub fn space_takes_the_dot_and_u_brings_it_back() {
+    let (fixture, tree) = three_files(true);
+    let mut lapce = listed(fixture);
+    write(&tree.join("b.txt"), "new\nand more\n");
+    wait_for_dots(&mut lapce, "written to", &["agent"]);
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "set", true);
+    wait_for_dots(&mut lapce, "by Space", &[]);
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "taken off", false);
+    lapce.press_key("u", &[]);
+    wait_for_box(&mut lapce, "back", true);
+    wait_for_dots(&mut lapce, "still none", &[]);
+    lapce.press_key("u", &[]);
+    wait_for_box(&mut lapce, "as at first", false);
+    wait_for_dots(&mut lapce, "it too", &["agent"]);
+    // Space twice at once, and Space and u.
+    for is_u in [false, true] {
+        let row = row_of(&lapce, "agent");
+        lapce.with_app(move |app| {
+            let tab = app.active_window_tab().unwrap();
+            tab.turn_box(&row);
+            match is_u {
+                true => assert!(tab.turn_box_back().is_some()),
+                false => tab.turn_box(&row),
+            }
+        });
+        pass_time(&mut lapce, 1000);
+        wait_for_box(&mut lapce, "as if nothing was pressed", false);
+        wait_for_dots(&mut lapce, "and the dot", &["agent"]);
+    }
+}
+
+const HAS_CHANGED: &str =
+    "Label value=\"It has changed. Press Space again to mark it as reviewed.\"";
+
+pub fn space_marks_no_lines_that_nobody_has_seen() {
+    a_line_comes_before_space(false);
+}
+
+pub fn space_marks_no_lines_that_an_open_review_alone_has() {
+    a_line_comes_before_space(true);
+}
+
+fn a_line_comes_before_space(is_open: bool) {
+    let (fixture, tree) = three_files(true);
+    let mut lapce = listed(fixture);
+    if is_open {
+        open_agent(&mut lapce, 2, 3);
+        go_to_tab(&mut lapce, 0);
+        go_to(&mut lapce, "agent");
+    }
+    // As it stays till the list hears of it.
+    let row = row_of(&lapce, "agent");
+    let then = row.git.as_ref().unwrap().content.clone().unwrap().lines;
+    write(&tree.join("b.txt"), "new\nnobody has seen this\n");
+    if is_open {
+        lapce.wait_until_app("in its Review", move |lapce| {
+            let then = then.clone();
+            lapce.with_app(move |app| {
+                let window = app.windows.get_untracked();
+                let window = window.values().next().unwrap().clone();
+                let (_, tab) = window.window_tabs.get_untracked()[1].clone();
+                let files = tab.common.marking.files.get_untracked();
+                let now = files.unwrap().content().map(|(now, _)| now.lines);
+                now.is_some_and(|now| now != then)
+            })
+        });
+    }
+    lapce.with_app(move |app| {
+        app.active_window_tab().unwrap().turn_box(&row);
+    });
+    lapce.wait_for("it says so", |o| has_node(o, HAS_CHANGED));
+    wait_for_words(&mut lapce, "agent", "4 added");
+    wait_for_box(&mut lapce, "nothing is kept", false);
+    wait_for_dots(&mut lapce, "nor looked at", &["agent"]);
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "again", true);
+    wait_for_dots(&mut lapce, "seen now", &[]);
+    assert!(!has_node(&lapce.snapshot(), HAS_CHANGED));
+    if is_open {
+        go_to_tab(&mut lapce, 1);
+    } else {
+        open_agent(&mut lapce, 2, 3);
+    }
+    wait_for_files(&mut lapce, "all", &["a.txt", "b.txt", "c.txt"]);
+}
+
+/// One is just back from the tab, and the row still says what was there before.
+pub fn space_marks_what_was_read_in_the_tab() {
+    let (fixture, tree) = three_files(true);
+    let mut lapce = listed(fixture);
+    let row = row_of(&lapce, "agent");
+    open_agent(&mut lapce, 2, 3);
+    write(&tree.join("b.txt"), "new\nread in the tab\n");
+    wait_for_lines_in_review(&mut lapce, 4);
+    lapce.settle();
+    go_to_tab(&mut lapce, 0);
+    lapce.with_app(move |app| {
+        app.active_window_tab().unwrap().turn_box(&row);
+    });
+    wait_for_box(&mut lapce, "what one has read", true);
+    assert!(!has_node(&lapce.snapshot(), HAS_CHANGED));
+}
+
+/// A person sets a mark in the Review after Space, and another box is below.
+pub fn u_leaves_a_box_whose_marks_were_changed_since() {
+    let (fixture, _) = three_files(true);
+    let folder = fixture.workspace().to_path_buf();
+    let profile = fixture.profile().to_path_buf();
+    git_in(&folder, &["branch", "other", "main"]);
+    commit_on(&folder, &profile, "other", "o.txt", "other");
+    let mut lapce = listed(fixture);
+    go_to(&mut lapce, "other");
+    lapce.press_key(" ", &[]);
+    let has_other = |o: &str| {
+        let rows = rows(o);
+        rows.iter()
+            .any(|row| row.contains("other:") && row.contains(REVIEWED))
+    };
+    lapce.wait_for("the other one", has_other);
+    go_to(&mut lapce, "agent");
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "set", true);
+    open_agent(&mut lapce, 2, 3);
+    wait_for_files(&mut lapce, "all", &["a.txt", "b.txt", "c.txt"]);
+    act(&lapce, &["a.txt"], Whole::TakeOff);
+    wait_for_files(&mut lapce, "one less", &["b.txt", "c.txt"]);
+    go_to_tab(&mut lapce, 0);
+    go_to(&mut lapce, "agent");
+    for _ in 0..2 {
+        lapce.press_key("u", &[]);
+        pass_time(&mut lapce, 500);
+        lapce.settle();
+        assert!(has_other(&lapce.snapshot()));
+        assert_eq!(at(&mut lapce).as_deref(), Some("agent"));
+    }
+    go_to_tab(&mut lapce, 1);
+    wait_for_files(&mut lapce, "as they were", &["b.txt", "c.txt"]);
+}
+
+/// With so many files the marks take a while, and another box is below.
+pub fn u_ends_a_space_whose_marks_are_still_made() {
+    let (fixture, tree) = three_files(true);
+    let folder = fixture.workspace().to_path_buf();
+    let profile = fixture.profile().to_path_buf();
+    for n in 0..150 {
+        write(&tree.join(format!("f{n:03}.txt")), &format!("text {n}\n"));
+    }
+    git_in(&folder, &["branch", "other", "main"]);
+    commit_on(&folder, &profile, "other", "o.txt", "other");
+    let mut lapce = listed(fixture);
+    go_to(&mut lapce, "other");
+    lapce.press_key(" ", &[]);
+    let has_other = |o: &str| {
+        let rows = rows(o);
+        rows.iter()
+            .any(|row| row.contains("other:") && row.contains(REVIEWED))
+    };
+    lapce.wait_for("the other one", has_other);
+    open_agent(&mut lapce, 2, 153);
+    go_to_tab(&mut lapce, 0);
+    go_to(&mut lapce, "agent");
+    for is_u in [true, false] {
+        let row = row_of(&lapce, "agent");
+        lapce.with_app(move |app| {
+            let tab = app.active_window_tab().unwrap();
+            tab.turn_box(&row);
+            match is_u {
+                true => assert!(tab.turn_box_back().is_some()),
+                false => tab.turn_box(&row),
+            }
+        });
+        pass_time(&mut lapce, 1000);
+        wait_for_box(&mut lapce, "as if nothing was pressed", false);
+        assert!(has_other(&lapce.snapshot()), "the one below stays");
+        go_to_tab(&mut lapce, 1);
+        wait_for_files(&mut lapce, "nor any mark", &[]);
+        go_to_tab(&mut lapce, 0);
+        go_to(&mut lapce, "agent");
+    }
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "and it can be set", true);
+}
+
+/// The same lines are committed there, which gives it another name.
+pub fn a_worktree_on_no_branch_keeps_its_signs() {
+    let fixture = Fixture::new().file("a.txt", "one\n").git("main", &[]);
+    let folder = fixture.workspace().to_path_buf();
+    let tree = beside(&fixture, "agent");
+    let path = tree.to_str().unwrap();
+    git_in(
+        &folder,
+        &["worktree", "add", "-q", "--detach", path, "main"],
+    );
+    commit(&tree, "a.txt", "two", 60);
+    write(&tree.join("b.txt"), "new\n");
+    let mut lapce = listed(fixture);
+    lapce.press_key(" ", &[]);
+    let has_box = |o: &str| rows(o).iter().any(|row| row.contains(REVIEWED));
+    lapce.wait_for("set", has_box);
+    git_in(&tree, &["add", "-A"]);
+    git_in(&tree, &["commit", "-q", "-m", "the same lines"]);
+    lapce.wait_for("the commit", |o| {
+        rows(o).iter().any(|row| row.contains("the same lines"))
+    });
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(has_box(&o) && dots(&o).is_empty(), "{o}");
+    open_agent_in(&mut lapce, "*agent", 2, 2);
+    wait_for_files(&mut lapce, "its marks", &["a.txt", "b.txt"]);
+    go_to_tab(&mut lapce, 0);
+    write(&tree.join("b.txt"), "new\nand more\n");
+    wait_for_dots(&mut lapce, "it goes on", &["agent"]);
+    assert!(!has_box(&lapce.snapshot()));
+}
+
+/// Without an address, as it would open in the browser.
+pub fn a_look_at_the_page_of_a_pull_request_takes_its_dot() {
+    let (fixture, _) = of_each_state();
+    let folder = fixture.workspace().to_path_buf();
+    let profile = fixture.profile().to_path_buf();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("all", |o| rows(o).len() == OF_ALL.len());
+    wait_for_contents(&mut lapce);
+    commit_on(&folder, &profile, "review-panel", "a.txt", "more");
+    lapce.wait_for("a dot", |o| dots(o).len() == 1);
+    lapce.settle();
+    let mut row = row_of(&lapce, "review-panel");
+    row.pull_request.as_mut().unwrap().of.url.clear();
+    lapce.with_app(move |app| {
+        app.active_window_tab().unwrap().view_on_github(&row);
+    });
+    wait_for_dots(&mut lapce, "seen there", &[]);
+}
+
+/// As the list has it now.
+fn row_of(lapce: &Lapce, short: &'static str) -> WorkRow {
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        let rows = tab.all_work.rows.get_untracked();
+        let is_it = |row: &WorkRow| {
+            let git = row.git.as_ref();
+            git.is_some_and(|git| git.short == short)
+        };
+        rows.into_iter().find(is_it).unwrap()
+    })
+}
+
+/// The Review of another branch is open.
+pub fn space_marks_nothing_of_other_work() {
+    let (fixture, _) = three_files(true);
+    let folder = fixture.workspace().to_path_buf();
+    let profile = fixture.profile().to_path_buf();
+    git_in(&folder, &["branch", "other", "main"]);
+    commit_on(&folder, &profile, "other", "a.txt", "two");
+    let mut lapce = listed(fixture);
+    open_agent(&mut lapce, 2, 3);
+    go_to_tab(&mut lapce, 0);
+    go_to(&mut lapce, "other");
+    lapce.press_key(" ", &[]);
+    lapce.wait_for("its box", |o| {
+        let rows = rows(o);
+        rows.iter()
+            .any(|row| row.contains("other:") && row.contains(REVIEWED))
+    });
+    wait_for_box(&mut lapce, "not that one", false);
+    go_to_tab(&mut lapce, 1);
+    wait_for_files(&mut lapce, "nor its files", &[]);
+}
+
+/// GitHub alone knows that it is merged, and git still counts its lines.
+pub fn space_does_nothing_in_a_merged_row_with_lines() {
+    let (fixture, _) = of_each_state();
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("all", |o| rows(o).len() == OF_ALL.len());
+    wait_for_contents(&mut lapce);
+    let both = lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        let rows = tab.all_work.rows.get_untracked();
+        let has_lines = |row: &WorkRow| {
+            let git = row.git.as_ref();
+            row.is_done() && git.is_some_and(|git| git.content.is_some())
+        };
+        let merged = rows.iter().find(|row| has_lines(row)).cloned();
+        // One of another person that was closed, and is not here.
+        let closed = rows.into_iter().find_map(|mut row| {
+            let pull_request = row.pull_request.as_mut()?;
+            pull_request.of.state = PullRequestState::Closed;
+            row.git.is_none().then_some(row)
+        });
+        [merged, closed].map(|row| row.expect("one of each"))
+    });
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        for row in both {
+            assert!(row.is_done());
+            tab.turn_box(&row);
+        }
+        assert!(tab.turn_box_back().is_none());
+        assert!(tab.all_work.note.get_untracked().is_none());
+    });
 }

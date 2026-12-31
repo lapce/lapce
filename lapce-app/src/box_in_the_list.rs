@@ -5,40 +5,53 @@ use std::{cell::RefCell, rc::Rc};
 use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_rpc::{
     proxy::ProxyResponse,
-    source_control::{ListedWork, WorkFiles, WorkId, WorkName},
+    source_control::{ListedWork, ReadAt, WorkFiles, WorkId},
 };
 
 use crate::{
     all_work::{RowId, WorkRow},
     review::{
-        all_marks::{MarkChange, WayBack, WorkMarks},
-        kept_work::{Content, FilesThen, KeptOfRepository, ReviewedBefore},
+        all_marks::{WayBack, WorkMarks, changes_back},
+        kept_work::{Content, FilesThen, KeptBefore, KeptOfRepository, Seen},
         reviewed::{ReviewedFiles, Whole},
     },
     window_tab::WindowTabData,
 };
 
 const NOT_HERE: &str = "Its lines are not here yet. Open it first.";
+const HAS_CHANGED: &str =
+    "It has changed. Press Space again to mark it as reviewed.";
 
-/// A box that a person has set or taken off, and what takes that back.
+/// A Space in the list.
 struct Turned {
+    number: u64,
     row: RowId,
+    work: WorkId,
     did: Did,
 }
 
 enum Did {
-    /// The files that the work has are asked for with this number.
-    Asked {
-        number: u64,
-        work: WorkId,
-        name: WorkName,
-        what: Whole,
-    },
-    Kept {
-        before: ReviewedBefore,
-        /// What it did to the marks of a Review that was open.
-        marks: Vec<(WorkMarks, WayBack)>,
-    },
+    /// The files that the work has are asked for.
+    Asked(Asked),
+    /// A Review that is open makes the marks, or takes them off.
+    Marks,
+    Kept(Box<IsKept>),
+}
+
+struct IsKept {
+    kept: KeptOfRepository,
+    before: KeptBefore,
+    /// The number that this act has.
+    act: u64,
+    /// What it did to the marks of a Review that was open.
+    marks: Vec<(WorkMarks, WayBack)>,
+}
+
+#[derive(Clone)]
+struct Asked {
+    what: Whole,
+    /// The lines that the person has seen, in the row or in a Review since.
+    lines: Vec<String>,
 }
 
 /// Those of a list, the last one at the end.
@@ -48,75 +61,121 @@ pub(crate) struct TurnedBoxes(Rc<RefCell<AllTurned>>);
 #[derive(Default)]
 struct AllTurned {
     boxes: Vec<Turned>,
-    asked: u64,
+    number: u64,
+    /// Work of which a Review still makes marks that are not wanted any more.
+    ending: Vec<WorkId>,
 }
 
 impl TurnedBoxes {
-    /// Gives the number of the question. Answers can come in another order.
-    fn ask(&self, row: RowId, work: &ListedWork, what: Whole) -> u64 {
+    /// Gives the number that the act goes by. Answers can come in another order.
+    fn push(&self, row: RowId, work: WorkId, did: Did) -> u64 {
         let mut all = self.0.borrow_mut();
-        all.asked += 1;
-        let number = all.asked;
-        let did = Did::Asked {
+        all.number += 1;
+        let number = all.number;
+        all.boxes.push(Turned {
             number,
-            work: work.id.clone(),
-            name: work.name.clone(),
-            what,
-        };
-        all.boxes.push(Turned { row, did });
+            row,
+            work,
+            did,
+        });
         number
     }
 
-    /// Whether the box of `work` was still asked about, which it is no more.
-    fn stop_asking(&self, work: &WorkId) -> bool {
+    fn remove(&self, number: u64) -> Option<Turned> {
         let mut all = self.0.borrow_mut();
-        let is_it = |of: &Turned| matches!(&of.did, Did::Asked { work: of, .. } if of == work);
-        let at = all.boxes.iter().position(is_it);
-        at.map(|at| all.boxes.remove(at)).is_some()
+        let at = all.boxes.iter().position(|of| of.number == number)?;
+        Some(all.boxes.remove(at))
     }
 
-    /// Keeps what question `number` brought, unless that was taken back meanwhile.
+    fn is_ending(&self, work: &WorkId) -> bool {
+        self.0.borrow().ending.contains(work)
+    }
+
+    /// Whether the last act on `work` was still at work, which is none any more.
+    fn end(&self, work: &WorkId) -> bool {
+        let all = &mut *self.0.borrow_mut();
+        let is_at_work =
+            |of: &Turned| of.work == *work && !matches!(of.did, Did::Kept(_));
+        let Some(at) = all.boxes.iter().position(is_at_work) else {
+            return false;
+        };
+        all.end(at);
+        true
+    }
+
+    /// Keeps what the question `number` brought. Gives false if these are not the lines that the
+    /// person has seen, and then nothing is kept.
     fn keep(
         &self,
         number: u64,
         files: Option<WorkFiles>,
         kept: Option<KeptOfRepository>,
-    ) {
-        let mut all = self.0.borrow_mut();
-        let of_it = |of: &Turned| match &of.did {
-            Did::Asked {
-                number: of,
-                name,
-                what,
-                ..
-            } if *of == number => Some((name.clone(), *what)),
+        seen: Seen,
+    ) -> bool {
+        let asked = self.0.borrow().boxes.iter().find_map(|of| match &of.did {
+            Did::Asked(asked) if of.number == number => {
+                Some((of.work.clone(), asked.clone()))
+            }
             _ => None,
-        };
-        let asked = all.boxes.iter().enumerate();
-        let mut asked = asked.filter_map(|(at, of)| Some((at, of_it(of)?)));
-        let Some((at, (name, what))) = asked.next() else {
-            return;
+        });
+        let Some((work, asked)) = asked else {
+            return true;
         };
         let (Some(files), Some(kept)) = (files, kept) else {
-            all.boxes.remove(at);
-            return;
+            self.remove(number);
+            return true;
         };
-        drop(all);
+        if !asked.lines.contains(&files.content.lines) {
+            self.remove(number);
+            return false;
+        }
         let content = Content::from(&files.content);
-        let content = (what == Whole::Mark).then_some(content);
-        let before = kept.review(&name, content, Some(FilesThen::from_work(files)));
-        let marks = Vec::new();
-        self.0.borrow_mut().boxes[at].did = Did::Kept { before, marks };
+        let content = (asked.what == Whole::Mark).then_some(content);
+        let before = kept.review(&work, content, Some(FilesThen::from_work(files)));
+        kept.look([seen]);
+        let act = kept.has_acted(&work);
+        let did = Did::Kept(Box::new(IsKept {
+            kept,
+            before,
+            act,
+            marks: Vec::new(),
+        }));
+        self.did(number, did);
+        true
     }
 
-    fn push(&self, row: RowId, did: Did) {
-        self.0.borrow_mut().boxes.push(Turned { row, did });
+    /// Gives false if it was ended meanwhile.
+    fn did(&self, number: u64, did: Did) -> bool {
+        let mut all = self.0.borrow_mut();
+        let of = all.boxes.iter_mut().find(|of| of.number == number);
+        of.map(|of| of.did = did).is_some()
     }
+
+    fn has_ended(&self, work: &WorkId) {
+        self.0.borrow_mut().ending.retain(|of| of != work);
+    }
+}
+
+impl AllTurned {
+    fn end(&mut self, at: usize) {
+        let ended = self.boxes.remove(at);
+        if matches!(ended.did, Did::Marks) {
+            self.ending.push(ended.work);
+        }
+    }
+}
+
+/// A Review that is open against its own base, and the marks of its work.
+struct OpenReview {
+    files: ReviewedFiles,
+    marks: WorkMarks,
+    content: Content,
+    read: ReadAt,
 }
 
 impl WindowTabData {
     /// Sets the box of a row, or takes it off.
-    pub(crate) fn turn_box(&self, row: &WorkRow) {
+    pub fn turn_box(&self, row: &WorkRow) {
         if row.is_done() {
             return;
         }
@@ -129,53 +188,117 @@ impl WindowTabData {
         else {
             return;
         };
-        self.all_work.look(&work.name, Some(Content::from(content)));
-        if self.all_work.turned.stop_asking(&work.id) {
+        let turned = &self.all_work.turned;
+        if turned.end(&work.id) || turned.is_ending(&work.id) {
             return;
         }
         let what = match row.is_reviewed {
             true => Whole::TakeOff,
             false => Whole::Mark,
         };
-        let Some((files, marks)) = self.open_review_of(work) else {
-            return self.turn_closed(row.id.clone(), work, what);
+        // The row hears of what was read in its tab a little later.
+        let looked = kept.looked(&work.id).and_then(|looked| looked.content);
+        let lines = [content.lines.clone()].into_iter();
+        let lines = lines.chain(looked.map(|of| of.lines));
+        let asked = Asked {
+            what,
+            lines: lines.collect(),
         };
-        let before = kept.reviewed_now(&work.name);
-        let (row, turned) = (row.id.clone(), self.all_work.turned.clone());
-        files.act_together(&files.names(), what, move |came| {
-            let marks = vec![(marks, came.way_back)];
-            turned.push(row, Did::Kept { before, marks });
+        let open = self
+            .open_review_of(work)
+            .filter(|open| asked.lines.contains(&open.content.lines));
+        let is_begun = open.is_some_and(|open| {
+            self.turn_open(row.id.clone(), &work.id, what, open, &kept)
         });
+        if !is_begun {
+            self.turn_closed(row.id.clone(), work, asked);
+        }
     }
 
-    /// The files of a Review of `work` against its own base, in whichever window tab one is open.
-    fn open_review_of(
-        &self,
-        work: &ListedWork,
-    ) -> Option<(ReviewedFiles, WorkMarks)> {
+    /// A Review of `work` against its own base, in whichever window tab one is open.
+    fn open_review_of(&self, work: &ListedWork) -> Option<OpenReview> {
         let repository = self.review.work_untracked()?.repository;
         let sending = &self.common.window_common.sending;
         sending.all_tabs(self.window_tab_id).find_map(|tab| {
             let its = tab.review.work_untracked()?;
             if tab.workspace.kind != self.workspace.kind
                 || its.repository != repository
-                || its.name != work.name
+                || WorkId::from(&its) != work.id
             {
                 return None;
             }
             let files = tab.common.marking.files.get_untracked()?;
-            files.content()?;
-            let marks = files.marks()?;
-            Some((files, marks))
+            let (content, read) = files.content()?;
+            Some(OpenReview {
+                read,
+                content,
+                marks: files.marks()?,
+                files,
+            })
         })
     }
 
+    /// Does it by the marks of a Review. Gives false if that is at work on all of them already.
+    fn turn_open(
+        &self,
+        row: RowId,
+        work: &WorkId,
+        what: Whole,
+        open: OpenReview,
+        kept: &KeptOfRepository,
+    ) -> bool {
+        let OpenReview {
+            files,
+            marks,
+            content,
+            read,
+        } = open;
+        let before = kept.now(work);
+        let all_work = self.all_work.clone();
+        let (kept, work) = (kept.clone(), work.clone());
+        let turned = all_work.turned.clone();
+        let number = turned.push(row, work.clone(), Did::Marks);
+        let names = files.names();
+        let its_files = files.clone();
+        let is_begun = files.act_together(&names, what, move |came| {
+            let turned = &all_work.turned;
+            let act = kept.last_act(&work);
+            let did = Did::Kept(Box::new(IsKept {
+                kept: kept.clone(),
+                before: before.clone(),
+                act,
+                marks: vec![(marks, came.way_back.clone())],
+            }));
+            if turned.did(number, did) {
+                kept.look([all_work.seen(&work, Some((content, read)))]);
+            } else {
+                turned.has_ended(&work);
+                kept.take_back(before);
+                its_files.take_marks_back(came.way_back, |_| {});
+            }
+        });
+        if !is_begun {
+            turned.remove(number);
+        }
+        is_begun
+    }
+
     /// Keeps what each file has now. The marks are made of that as a Review opens.
-    fn turn_closed(&self, row: RowId, work: &ListedWork, what: Whole) {
-        let (turned, kept) = (self.all_work.turned.clone(), self.all_work.kept);
-        let number = turned.ask(row, work, what);
+    fn turn_closed(&self, row: RowId, work: &ListedWork, asked: Asked) {
+        let all_work = self.all_work.clone();
+        let id = work.id.clone();
+        let number = all_work.turned.push(row, id.clone(), Did::Asked(asked));
         let send = self.scope.create_sender(move |files: Option<WorkFiles>| {
-            turned.keep(number, files, kept.get_untracked());
+            let now = files.as_ref().map(|of| (of.content.clone(), of.read));
+            let seen = now.as_ref().map(|(of, read)| (Content::from(of), *read));
+            let seen = all_work.seen(&id, seen);
+            let kept = all_work.kept.get_untracked();
+            if !all_work.turned.keep(number, files, kept, seen) {
+                all_work.note.set(Some(HAS_CHANGED));
+            }
+            if let Some((content, read)) = now {
+                all_work.receive_content(&id, content, read);
+            }
         });
         self.common
             .proxy
@@ -191,14 +314,36 @@ impl WindowTabData {
             });
     }
 
-    /// Takes back what [`Self::turn_box`] did last, and gives its row.
-    pub(crate) fn turn_box_back(&self) -> Option<RowId> {
-        let last = self.all_work.turned.0.borrow_mut().boxes.pop()?;
-        let Turned { row, did } = last;
-        let Did::Kept { before, mut marks } = did else {
-            return Some(row);
+    /// Takes back what [`Self::turn_box`] did last, and gives its row. If something else was done to
+    /// that work since, it does nothing, and forgets all that was done before that too.
+    pub fn turn_box_back(&self) -> Option<RowId> {
+        let turned = &self.all_work.turned;
+        let last = {
+            let all = &mut *turned.0.borrow_mut();
+            let at = all.boxes.len().checked_sub(1)?;
+            match all.boxes[at].did {
+                Did::Kept(_) => all.boxes.pop()?,
+                Did::Asked(_) | Did::Marks => {
+                    let row = all.boxes[at].row.clone();
+                    all.end(at);
+                    return Some(row);
+                }
+            }
         };
-        let kept = self.all_work.kept.get_untracked()?;
+        let Turned { row, work, did, .. } = last;
+        let Did::Kept(is_kept) = did else {
+            return None;
+        };
+        let IsKept {
+            kept,
+            before,
+            act,
+            mut marks,
+        } = *is_kept;
+        if kept.last_act(&work) != act || !self.all_work.is_told(&work) {
+            turned.0.borrow_mut().boxes.clear();
+            return None;
+        }
         let of_row = self.all_work.rows.by_key(row.clone());
         let open = of_row.try_get_untracked().and_then(|row| row.git);
         let open = open.and_then(|work| self.open_review_of(&work));
@@ -206,15 +351,10 @@ impl WindowTabData {
         for (marks, way_back) in marks {
             match &open {
                 // It knows the names that the files have now.
-                Some((files, of)) if of.is_same(&marks) => {
-                    files.take_marks_back(way_back, |_| {});
+                Some(open) if open.marks.is_same(&marks) => {
+                    open.files.take_marks_back(way_back, |_| {});
                 }
-                _ => {
-                    let changes = way_back
-                        .into_iter()
-                        .map(|(name, act)| MarkChange::new(name, None, act));
-                    marks.take_back(changes.collect(), |_| {});
-                }
+                _ => marks.take_back(changes_back(way_back), |_| {}),
             }
         }
         Some(row)
@@ -225,14 +365,17 @@ impl WindowTabData {
 mod tests {
     use floem::reactive::{Scope, SignalWith};
     use lapce_rpc::source_control::{
-        ListedWork, ReviewBase, StandsOn, WorkContent, WorkFiles, WorkId, WorkName,
+        ListedWork, ReadAt, ReviewBase, StandsOn, WorkContent, WorkFiles, WorkId,
+        WorkName,
     };
 
-    use super::TurnedBoxes;
+    use super::{Asked, Did, TurnedBoxes};
     use crate::{
         all_work::RowId,
         review::{
-            kept_work::{AllKeptWork, KeptOfRepository, KeptWork},
+            kept_work::{
+                AllKeptWork, KeptOfRepository, KeptWork, PullRequestThen, Seen,
+            },
             reviewed::Whole,
         },
     };
@@ -258,6 +401,7 @@ mod tests {
             is_this_windows: false,
             lines: None,
             content: None,
+            read: ReadAt::default(),
         }
     }
 
@@ -267,6 +411,7 @@ mod tests {
                 lines: lines.to_string(),
                 state: String::new(),
             },
+            read: ReadAt::default(),
             root: "/repo".into(),
             commit: None,
             head: None,
@@ -278,7 +423,7 @@ mod tests {
         let names = ["a", "b"].into_iter();
         let has = |name: &&str| {
             kept.all().with_untracked(|all| {
-                let one = KeptWork::find(all.as_ref()?, &work(name).name)?;
+                let one = KeptWork::find(all.as_ref()?, &work(name).id)?;
                 one.reviewed.as_ref()?.content.as_ref().map(|_| ())
             })
         };
@@ -297,43 +442,64 @@ mod tests {
         kept.all().patch(Some(Vec::new()));
         let turned = TurnedBoxes::default();
         let ask = |name: &str| {
-            let work = work(name);
-            turned.ask(RowId::Work(work.id.clone()), &work, Whole::Mark)
+            let id = work(name).id;
+            let lines = [name, "of now", "of before"].map(str::to_string);
+            let asked = Asked {
+                what: Whole::Mark,
+                lines: lines.to_vec(),
+            };
+            turned.push(RowId::Work(id.clone()), id, Did::Asked(asked))
+        };
+        let keep = |number: u64, lines: Option<&str>| {
+            let seen = Seen {
+                id: work("a").id,
+                content: None,
+                read_at: 0,
+                pull_request: PullRequestThen::NotTold,
+            };
+            let files = lines.and_then(files);
+            turned.keep(number, files, Some(kept.clone()), seen)
         };
         let last = || turned.0.borrow().boxes.last().map(|of| of.row.clone());
 
         let [a, b] = ["a", "b"].map(ask);
-        turned.keep(b, files("b"), Some(kept.clone()));
+        assert!(keep(b, Some("b")));
         assert_eq!(reviewed(&kept), ["b"]);
-        turned.keep(a, files("a"), Some(kept.clone()));
+        assert!(keep(a, Some("a")));
         assert_eq!(reviewed(&kept), ["a", "b"]);
         assert_eq!(last(), Some(RowId::Work(work("b").id)), "for u");
-        kept.review(&work("a").name, None, None);
-        kept.review(&work("b").name, None, None);
+        kept.review(&work("a").id, None, None);
+        kept.review(&work("b").id, None, None);
 
         // Space, Space and Space again, with the first answer at the end.
         let first = ask("a");
-        assert!(turned.stop_asking(&work("a").id));
-        assert!(!turned.stop_asking(&work("a").id));
-        turned.keep(first, files("a"), Some(kept.clone()));
+        assert!(turned.end(&work("a").id));
+        assert!(!turned.end(&work("a").id));
+        assert!(keep(first, Some("a")));
         assert!(reviewed(&kept).is_empty());
         let count = turned.0.borrow().boxes.len();
         let second = ask("a");
-        assert!(turned.stop_asking(&work("a").id));
+        assert!(turned.end(&work("a").id));
         let third = ask("a");
-        turned.keep(third, files("of now"), Some(kept.clone()));
-        turned.keep(second, files("of before"), Some(kept.clone()));
+        assert!(keep(third, Some("of now")));
+        assert!(keep(second, Some("of before")));
         let is_of_now = kept.all().with_untracked(|all| {
-            let one = KeptWork::find(all.as_ref().unwrap(), &work("a").name);
+            let one = KeptWork::find(all.as_ref().unwrap(), &work("a").id);
             let content = one.unwrap().reviewed.as_ref().unwrap().content.clone();
             content.unwrap().lines == "of now"
         });
         assert!(is_of_now);
         assert_eq!(turned.0.borrow().boxes.len(), count + 1);
 
+        // Lines that nobody has seen.
+        let other = ask("b");
+        assert!(!keep(other, Some("written since")));
+        assert_eq!(reviewed(&kept), ["a"]);
+        assert_eq!(turned.0.borrow().boxes.len(), count + 1);
+
         // One that brings nothing leaves nothing to take back.
         let gone = ask("b");
-        turned.keep(gone, None, Some(kept.clone()));
+        assert!(keep(gone, None));
         assert_eq!(turned.0.borrow().boxes.len(), count + 1);
         cx.dispose();
     }

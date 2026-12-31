@@ -2485,9 +2485,10 @@ impl WindowTabData {
             CoreNotification::Review {
                 base,
                 review,
+                read,
                 texts,
             } => {
-                self.review.receive(base, review, texts);
+                self.review.receive(base, review, *read, texts);
             }
             CoreNotification::AllWork { all, now } => {
                 self.all_work.receive(all, *now);

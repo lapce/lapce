@@ -1,26 +1,27 @@
 //! What a person sees of the work of a window tab, which has no dot in the lists then.
 
+use std::rc::{Rc, Weak};
+
 use floem::reactive::{Scope, SignalGet, SignalUpdate, SignalWith};
 use lapce_rpc::{
     proxy::ProxyResponse,
-    source_control::{WorkId, WorkName},
+    source_control::{ReadAt, WorkId},
 };
 
 use crate::{
-    id::WindowTabId,
-    review::{
-        kept_work::{Content, KeptOfRepository},
-        work_id,
-    },
+    all_work::WorkRow,
+    command::InternalCommand,
+    review::kept_work::{Content, KeptOfRepository},
     window_tab::WindowTabData,
 };
 
 /// The work that a person has in front.
 #[derive(Clone)]
 pub struct InFront {
-    pub(crate) tab: WindowTabId,
+    /// Gone with the tab, and then nothing is in front there.
+    pub(crate) tab: Weak<()>,
     pub(crate) kept: KeptOfRepository,
-    pub(crate) name: WorkName,
+    pub(crate) id: WorkId,
 }
 
 impl WindowTabData {
@@ -64,58 +65,74 @@ impl WindowTabData {
             let is_seen = is_seen.get();
             work.with(|work| {
                 let work = work.as_ref().filter(|_| is_seen)?;
-                Some((work_id(work), work.name.clone()))
+                Some(WorkId::from(work))
             })
         });
         let of_all = self.all_work.in_front.clone();
-        let tab = self.window_tab_id;
-        cx.create_effect(move |was_seen: Option<bool>| {
-            let is_seen = is_seen.get();
-            let it = in_front.get().zip(kept.get());
-            let it = it.map(|((_, name), kept)| InFront { tab, kept, name });
-            // The next window can be in front before this one is not.
-            let is_ours = || {
-                of_all
-                    .with_untracked(|it| it.as_ref().is_some_and(|it| it.tab == tab))
-            };
-            if is_seen || (was_seen == Some(true) && is_ours()) {
-                of_all.set(it);
+        let of_tab = Rc::new(());
+        cx.create_effect(move |_| {
+            let tab = Rc::downgrade(&of_tab);
+            if is_seen.get() {
+                let it = in_front.get().zip(kept.get());
+                of_all.set(it.map(|(id, kept)| InFront { tab, kept, id }));
+                return;
             }
-            is_seen
+            // The next window can be in front before this one is not.
+            let is_ours = of_all.with_untracked(|it| {
+                it.as_ref().is_some_and(|it| it.tab.ptr_eq(&tab))
+            });
+            if is_ours {
+                of_all.set(None);
+            }
         });
         let tab = self.clone();
-        cx.create_effect(move |before: Option<Option<(WorkId, WorkName)>>| {
+        cx.create_effect(move |before: Option<Option<WorkId>>| {
             let now = in_front.get();
-            if let Some((id, name)) = before.flatten()
-                && now.as_ref().is_none_or(|(_, now)| *now != name)
+            if let Some(id) = before.flatten()
+                && now.as_ref() != Some(&id)
             {
-                tab.look_once_more(id, name);
+                tab.look_once_more(id);
             }
             now
         });
         let (review, all_work) = (self.review.clone(), self.all_work.clone());
         cx.create_effect(move |_| {
             if is_read.get()
-                && let Some((_, name)) = in_front.get()
+                && let Some(id) = in_front.get()
             {
-                all_work.look(&name, review.content());
+                all_work.look(&id, review.content());
             }
         });
     }
 
+    /// Opens the page of the pull request of `row`, which shows what the work has.
+    pub fn view_on_github(&self, row: &WorkRow) {
+        if let Some(work) = &row.git {
+            let content = work.content.as_ref();
+            let content = content.map(|of| (Content::from(of), work.read));
+            self.all_work.look(&work.id, content);
+        }
+        if let Some(pr) = &row.pull_request {
+            let uri = pr.of.url.clone();
+            let command = self.common.internal_command;
+            command.send(InternalCommand::OpenWebUri { uri });
+        }
+    }
+
     /// Asks for what was there as the tab was left, unless Review has told it.
-    fn look_once_more(&self, id: WorkId, name: WorkName) {
+    fn look_once_more(&self, id: WorkId) {
         let content = floem::reactive::Effect::untrack(|| self.review.content());
         if content.is_some() {
             return;
         }
         let all_work = self.all_work.clone();
-        let send = self.scope.create_sender(move |content| {
-            all_work.look(&name, Some(content));
+        let of = id.clone();
+        let send = self.scope.create_sender(move |content: (Content, ReadAt)| {
+            all_work.look(&of, Some(content));
         });
         self.common.proxy.work_files(id, false, move |answer| {
             if let Ok(ProxyResponse::WorkFiles { work: Some(work) }) = answer {
-                send(Content::from(&work.content));
+                send((Content::from(&work.content), work.read));
             }
         });
     }

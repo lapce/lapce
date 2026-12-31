@@ -21,7 +21,7 @@ use lapce_core::buffer::{Buffer, rope_text::RopeText};
 use lapce_rpc::{
     buffer::BufferId,
     proxy::{ProxyResponse, ProxyRpcHandler},
-    source_control::{FileDiff, ReviewText, TextIds},
+    source_control::{FileDiff, ReadAt, ReviewText, TextIds},
 };
 
 use super::{
@@ -66,7 +66,7 @@ struct List {
     version: String,
     files: Vec<Listed>,
     /// What the work has with these, where it is against its own base.
-    content: Option<Content>,
+    content: Option<(Content, ReadAt)>,
 }
 
 impl List {
@@ -446,7 +446,7 @@ impl ReviewedFiles {
                 return;
             }
             it.acted.set(None);
-            if let Some(content) = &list.content {
+            if let Some((content, _)) = &list.content {
                 let state = Effect::untrack(|| it.all()).map(|all| all.state());
                 it.review
                     .has_acted(what, state.unwrap_or_default(), content);
@@ -473,7 +473,7 @@ impl ReviewedFiles {
     }
 
     /// What the work has with the files of the list, if that is against its own base.
-    pub fn content(&self) -> Option<Content> {
+    pub fn content(&self) -> Option<(Content, ReadAt)> {
         self.list
             .with_untracked(|list| list.as_ref()?.content.clone())
     }
@@ -635,9 +635,9 @@ impl ReviewedFiles {
         let (Some(list), Some(marks)) = (list, self.review.marks_untracked()) else {
             return done(FilesMarked::default());
         };
-        let acted = self.acted;
+        let acts = self.acts();
         let done = move |came| {
-            acted.set(Some(what));
+            acts(what);
             done(came);
         };
         let wanted: HashSet<_> = files.iter().collect();
@@ -659,15 +659,15 @@ impl ReviewedFiles {
     }
 
     /// As [`Self::act_on_files`], for the whole list or a folder, which is told of if it takes long.
-    /// It does nothing while another one is still at work.
+    /// It does nothing and is false while another one is still at work.
     pub fn act_together(
         &self,
         names: &[String],
         what: Whole,
         done: impl FnOnce(FilesMarked) + 'static,
-    ) {
+    ) -> bool {
         if self.is_on_all.replace(true) {
-            return;
+            return false;
         }
         let files = names.len();
         let on_all = self.on_all.clone();
@@ -681,6 +681,7 @@ impl ReviewedFiles {
             on_all.set(None);
             done(came);
         });
+        true
     }
 
     /// What is being done to many files for longer than a second, tracked.
@@ -710,9 +711,9 @@ impl ReviewedFiles {
         let was = names.get(&file.name).cloned();
         let of = (file.name.clone(), file.base_name.clone());
         let change = change(&list, of, was, texts, lines, what);
-        let acted = self.acted;
+        let acts = self.acts();
         marks.act(vec![change], move |way_back| {
-            acted.set(Some(what));
+            acts(what);
             done(way_back);
         });
     }
@@ -725,11 +726,20 @@ impl ReviewedFiles {
         way_back: WayBack,
         done: impl FnOnce(Option<Vec<String>>) + 'static,
     ) {
-        let acted = self.acted;
+        let acts = self.acts();
         self.take_marks_back(way_back, move |names| {
-            acted.set(Some(Whole::TakeOff));
+            acts(Whole::TakeOff);
             done(names);
         });
+    }
+
+    /// Hears what a person has done to marks once that is done.
+    fn acts(&self) -> impl Fn(Whole) + use<> {
+        let (review, acted) = (self.review.clone(), self.acted);
+        move |what| {
+            review.somebody_acts();
+            acted.set(Some(what));
+        }
     }
 
     /// As [`Self::take_back`], and what is kept as reviewed stays.
@@ -741,6 +751,7 @@ impl ReviewedFiles {
         let Some(marks) = self.review.marks_untracked() else {
             return;
         };
+        self.acted.set(None);
         let list = self.list.get_untracked();
         let names = list.as_ref().map(|list| names_of_marks(list, &marks));
         let names = names.unwrap_or_default();

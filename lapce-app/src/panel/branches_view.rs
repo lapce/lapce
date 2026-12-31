@@ -50,7 +50,6 @@ use crate::{
     review::{
         Step,
         comment_list::{NoteInPanel, bar_of_keys},
-        kept_work::Content,
     },
     settings::checkbox,
     short_name::end_that_fits,
@@ -468,18 +467,6 @@ impl WorkList {
         }
     }
 
-    fn view_on_github(&self, row: &WorkRow) {
-        if let Some(work) = &row.git {
-            let content = work.content.as_ref().map(Content::from);
-            self.tab.all_work.look(&work.name, content);
-        }
-        if let Some(pr) = &row.pull_request {
-            let uri = pr.of.url.clone();
-            let command = self.tab.common.internal_command;
-            command.send(InternalCommand::OpenWebUri { uri });
-        }
-    }
-
     fn menu(&self, id: &RowId) -> Menu {
         let row = self.row(id);
         let (work, pr) = match &row {
@@ -510,7 +497,7 @@ impl WorkList {
         };
         let it = self.clone();
         menu.separator().item("View on GitHub", |item| {
-            item.action(move || it.view_on_github(&row))
+            item.action(move || it.tab.view_on_github(&row))
         })
     }
 
@@ -2604,6 +2591,7 @@ mod tests {
                 removed: 18,
             }),
             content: None,
+            read: Default::default(),
         }
     }
 

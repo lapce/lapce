@@ -9,7 +9,8 @@ use std::{
 use floem::reactive::SignalWith;
 use floem_store::Store;
 use lapce_rpc::source_control::{
-    PieceOfWork, TextIds, WorkBefore, WorkContent, WorkFiles, WorkName, text_id,
+    PieceOfWork, ReadAt, TextIds, WorkBefore, WorkContent, WorkFiles, WorkId,
+    WorkName, text_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -74,15 +75,28 @@ pub struct Looked {
     pub at: i64,
     /// None till it is told for the first time, which counts as looked at.
     pub content: Option<Content>,
+    /// When the reading of it began, by the clock that [`ReadAt`] has. 0 if that is not known.
+    #[serde(default)]
+    pub read_at: i64,
     pub pull_request: PullRequestThen,
+}
+
+impl Looked {
+    /// Whether what was read at `read` is of before, and so tells nothing new. `now` is by the same
+    /// clock, which can have been set back since.
+    pub fn is_after(&self, read: ReadAt, now: i64) -> bool {
+        read.ended < self.read_at && self.read_at <= now
+    }
 }
 
 /// What somebody sees of a piece of work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
-    pub name: WorkName,
+    pub id: WorkId,
     /// None where it is not told now, and then what was seen last stays.
     pub content: Option<Content>,
+    /// When the reading of it began.
+    pub read_at: i64,
     /// As `content`, where it is [`PullRequestThen::NotTold`].
     pub pull_request: PullRequestThen,
 }
@@ -162,7 +176,8 @@ pub struct ReviewedFile {
 pub enum KeptId {
     /// Of the repository itself, which is there once Lapce knows it.
     Repository,
-    Work(WorkName),
+    /// A worktree that is on no branch by its folder, as its commit moves.
+    Work(WorkId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Store)]
@@ -203,21 +218,25 @@ impl KeptWork {
 
     fn look(&mut self, seen: Seen) {
         let then = self.looked.as_ref();
-        let content = seen
-            .content
-            .or_else(|| then.and_then(|then| then.content.clone()));
+        let (content, read_at) = match (seen.content, then) {
+            (Some(content), _) => (Some(content), seen.read_at),
+            (None, Some(then)) => (then.content.clone(), then.read_at),
+            (None, None) => (None, 0),
+        };
         let pull_request = match (seen.pull_request, then) {
             (PullRequestThen::NotTold, Some(then)) => then.pull_request.clone(),
             (now, _) => now,
         };
         if then.is_some_and(|then| {
             (&then.content, &then.pull_request) == (&content, &pull_request)
+                && read_at <= then.read_at
         }) {
             return;
         }
         self.looked = Some(Looked {
             at: after(then.map(|then| then.at)),
             content,
+            read_at,
             pull_request,
         });
     }
@@ -259,9 +278,8 @@ impl KeptWork {
         }
     }
 
-    /// That of the work with this name.
-    pub fn find<'a>(all: &'a [Self], name: &WorkName) -> Option<&'a Self> {
-        let is_it = |one: &&Self| matches!(&one.id, KeptId::Work(of) if of == name);
+    pub fn find<'a>(all: &'a [Self], id: &WorkId) -> Option<&'a Self> {
+        let is_it = |one: &&Self| matches!(&one.id, KeptId::Work(of) if of == id);
         all.iter().find(is_it)
     }
 
@@ -301,7 +319,23 @@ pub struct BesideWork {
     /// The texts that this Lapce has brought. An undo can need one that the disk has no more.
     texts: Texts,
     /// What takes back the marks that were made of what was kept, by when that was.
-    made: HashMap<(WorkName, i64), Vec<(WorkMarks, WayBack)>>,
+    made: HashMap<(WorkId, i64), Vec<(WorkMarks, WayBack)>>,
+    /// Since when that is kept which came back as something after it was taken back.
+    renewed: HashMap<(WorkId, i64), i64>,
+    /// What was taken back. A Review can still make marks of it.
+    taken_back: HashSet<(WorkId, i64)>,
+    /// What a person did last to the marks or the box, by its number.
+    acts: HashMap<WorkId, u64>,
+    /// How a person has looked last, by its number.
+    looks: HashMap<WorkId, u64>,
+    number: u64,
+}
+
+impl BesideWork {
+    fn next_number(&mut self) -> u64 {
+        self.number += 1;
+        self.number
+    }
 }
 
 /// Those that were changed, and the texts of these.
@@ -407,6 +441,7 @@ impl AllKeptWork {
         repository: PathBuf,
     ) -> KeptOfRepository {
         let all_work = PieceOfWork {
+            real_root: PathBuf::new(),
             root: PathBuf::new(),
             repository,
             // No branch has an empty name.
@@ -422,47 +457,45 @@ fn after(then: Option<i64>) -> i64 {
     then.map_or(i64::MIN, |then| then + 1).max(now())
 }
 
-/// What was kept as reviewed of a piece of work before somebody changed that.
+/// What was kept of a piece of work before somebody changed that.
 #[derive(Clone, Debug)]
-pub struct ReviewedBefore {
-    name: WorkName,
+pub struct KeptBefore {
+    id: WorkId,
     reviewed: Option<Reviewed>,
     texts: Texts,
-    /// When it was changed then, if it was.
+    /// Since when that is kept as reviewed which was put in its place, if that was.
     changed_at: Option<i64>,
-}
-
-impl ReviewedBefore {
-    pub fn name(&self) -> &WorkName {
-        &self.name
-    }
+    looked: Option<Looked>,
+    /// The number of the last act then, and that of the last look.
+    act: u64,
+    look: u64,
 }
 
 impl KeptOfRepository {
     fn with_one<R>(
         &self,
-        name: &WorkName,
+        id: &WorkId,
         read: impl FnOnce(Option<&KeptWork>) -> R,
     ) -> R {
         self.all().with_untracked(|all| {
-            read(KeptWork::find(all.as_deref().unwrap_or_default(), name))
+            read(KeptWork::find(all.as_deref().unwrap_or_default(), id))
         })
     }
 
-    /// All by the names of the work. Nothing is read before they are.
+    /// All by the ids of the work. Nothing is read before they are.
     pub fn with_all<R: Default>(
         &self,
-        read: impl FnOnce(&HashMap<&WorkName, &KeptWork>) -> R,
+        read: impl FnOnce(&HashMap<&WorkId, &KeptWork>) -> R,
     ) -> R {
         self.all().with_untracked(|all| {
             let Some(all) = all else {
                 return R::default();
             };
-            let named = all.iter().filter_map(|one| match &one.id {
-                KeptId::Work(name) => Some((name, one)),
+            let works = all.iter().filter_map(|one| match &one.id {
+                KeptId::Work(id) => Some((id, one)),
                 KeptId::Repository => None,
             });
-            read(&named.collect())
+            read(&works.collect())
         })
     }
 
@@ -495,11 +528,7 @@ impl KeptOfRepository {
 
     /// Takes in which work there is. What there is as Lapce sees the repository for the first time
     /// counts as looked at, till `is_all` of it was told.
-    pub fn are_there(
-        &self,
-        names: impl IntoIterator<Item = WorkName>,
-        is_all: bool,
-    ) {
+    pub fn are_there(&self, works: impl IntoIterator<Item = WorkId>, is_all: bool) {
         let known = self.all().with_untracked(|all| {
             let all = all.as_ref()?.iter();
             Some(all.map(|one| (one.id.clone(), one.there)).collect())
@@ -511,7 +540,7 @@ impl KeptOfRepository {
         let is_first = !known.contains_key(&KeptId::Repository);
         let mut ids = Vec::new();
         ids.extend((is_first && is_all).then_some(KeptId::Repository));
-        ids.extend(names.into_iter().map(KeptId::Work).filter(|id| {
+        ids.extend(works.into_iter().map(KeptId::Work).filter(|id| {
             match known.get(id) {
                 Some(there) => now - there > THERE_FOR,
                 None => is_first,
@@ -525,6 +554,7 @@ impl KeptOfRepository {
                     one.looked = Some(Looked {
                         at: now,
                         content: None,
+                        read_at: 0,
                         pull_request: PullRequestThen::NotTold,
                     });
                 }
@@ -537,26 +567,59 @@ impl KeptOfRepository {
     /// Somebody has looked at these, or what they have now is taken over.
     pub fn look(&self, all: impl IntoIterator<Item = Seen>) {
         let change = |seen: Seen| {
-            let id = KeptId::Work(seen.name.clone());
+            let id = KeptId::Work(seen.id.clone());
             (id, move |one: &mut KeptWork| one.look(seen))
         };
         self.change(all.into_iter().map(change).collect());
     }
 
-    /// What is kept as reviewed now.
-    pub fn reviewed_now(&self, name: &WorkName) -> ReviewedBefore {
-        let before = self.with_one(name, |one| one?.reviewed.clone());
-        let its_texts = before
+    /// What a person does to the marks or the box of `id` counts from now on as the last act, which
+    /// alone can be taken back.
+    pub fn has_acted(&self, id: &WorkId) -> u64 {
+        let beside = &mut self.beside.borrow_mut();
+        let number = beside.next_number();
+        beside.acts.insert(id.clone(), number);
+        number
+    }
+
+    pub fn last_act(&self, id: &WorkId) -> u64 {
+        self.beside.borrow().acts.get(id).copied().unwrap_or(0)
+    }
+
+    /// A person has looked at it, and not only at its row.
+    pub fn has_looked(&self, id: &WorkId) {
+        let beside = &mut self.beside.borrow_mut();
+        let number = beside.next_number();
+        beside.looks.insert(id.clone(), number);
+    }
+
+    pub fn looked(&self, id: &WorkId) -> Option<Looked> {
+        self.with_one(id, |one| one?.looked.clone())
+    }
+
+    fn last_look(&self, id: &WorkId) -> u64 {
+        self.beside.borrow().looks.get(id).copied().unwrap_or(0)
+    }
+
+    /// What is kept now.
+    pub fn now(&self, id: &WorkId) -> KeptBefore {
+        let one = self.with_one(id, |one| one.cloned());
+        let (looked, reviewed) =
+            one.map_or((None, None), |one| (one.looked, one.reviewed));
+        let its_texts = reviewed
             .iter()
             .flat_map(|of| of.files.iter().chain(&of.texts));
         let its_texts = its_texts
             .filter_map(|id| Some((id.clone(), self.text(id)?)))
             .collect();
-        ReviewedBefore {
-            name: name.clone(),
-            reviewed: before,
+        KeptBefore {
+            id: id.clone(),
+            reviewed,
             texts: its_texts,
             changed_at: None,
+            looked,
+            act: self.last_act(id),
+            look: self.last_look(id),
         }
     }
 
@@ -565,11 +628,11 @@ impl KeptOfRepository {
     /// back.
     pub fn review(
         &self,
-        name: &WorkName,
+        id: &WorkId,
         content: Option<Content>,
         files: Option<(FilesThen, HashMap<String, String>)>,
-    ) -> ReviewedBefore {
-        let mut before = self.reviewed_now(name);
+    ) -> KeptBefore {
+        let mut before = self.now(id);
         let (mut texts, mut ids) = (Texts::new(), Vec::new());
         let files = files.and_then(|(files, not_committed)| {
             for (id, text) in not_committed {
@@ -589,17 +652,26 @@ impl KeptOfRepository {
             files,
             texts: ids,
         };
-        before.changed_at = Some(self.put(name, now, texts));
+        before.changed_at = Some(self.put(id, now, texts));
         before
     }
 
-    /// Has what is kept as reviewed be as it was before. Gives what takes back the marks that were
-    /// made since of what was kept.
-    pub fn take_back(&self, before: ReviewedBefore) -> Vec<(WorkMarks, WayBack)> {
-        let made = before.changed_at.and_then(|at| {
-            let made = &mut self.beside.borrow_mut().made;
-            made.remove(&(before.name.clone(), at))
-        });
+    /// Has what is kept be as it was before, with the dot unless somebody has looked since. Gives
+    /// what takes back the marks that were made since of what was kept.
+    pub fn take_back(&self, before: KeptBefore) -> Vec<(WorkMarks, WayBack)> {
+        let mut made = Vec::new();
+        {
+            let beside = &mut *self.beside.borrow_mut();
+            let mut at = before.changed_at;
+            while let Some(since) = at {
+                let kept = (before.id.clone(), since);
+                made.extend(beside.made.remove(&kept).into_iter().flatten());
+                at = beside.renewed.remove(&kept);
+                beside.taken_back.insert(kept);
+            }
+            beside.acts.insert(before.id.clone(), before.act);
+        }
+        let was_at = before.reviewed.as_ref().map(|reviewed| reviewed.at);
         let reviewed = before.reviewed.unwrap_or(Reviewed {
             at: 0,
             is_marked: true,
@@ -607,46 +679,88 @@ impl KeptOfRepository {
             files: None,
             texts: Vec::new(),
         });
-        self.put(&before.name, reviewed, before.texts);
-        made.unwrap_or_default()
+        let at = self.put(&before.id, reviewed, before.texts);
+        if let Some(was_at) = was_at {
+            let renewed = &mut self.beside.borrow_mut().renewed;
+            renewed.insert((before.id.clone(), was_at), at);
+        }
+        if self.last_look(&before.id) == before.look {
+            self.look_as_before(before.id, before.looked);
+        }
+        made
+    }
+
+    fn look_as_before(&self, id: WorkId, looked: Option<Looked>) {
+        // Another Lapce takes the later one, so that there is none for one that has never looked. No
+        // work has this content.
+        let looked = looked.unwrap_or_else(|| Looked {
+            at: 0,
+            content: Some(Content {
+                lines: String::new(),
+                state: String::new(),
+            }),
+            read_at: 0,
+            pull_request: PullRequestThen::NotTold,
+        });
+        let change = move |one: &mut KeptWork| {
+            let is_it = |now: &Looked| {
+                (&now.content, &now.pull_request)
+                    == (&looked.content, &looked.pull_request)
+            };
+            if !one.looked.as_ref().is_some_and(is_it) {
+                let at = after(one.looked.as_ref().map(|now| now.at));
+                one.looked = Some(Looked { at, ..looked });
+            }
+        };
+        self.change(vec![(KeptId::Work(id), change)]);
     }
 
     /// Gives when that was.
-    fn put(&self, name: &WorkName, reviewed: Reviewed, texts: Texts) -> i64 {
+    fn put(&self, id: &WorkId, reviewed: Reviewed, texts: Texts) -> i64 {
         self.beside.borrow_mut().texts.extend(texts);
-        let at = self.with_one(name, |one| {
+        let at = self.with_one(id, |one| {
             after(one.and_then(|one| Some(one.reviewed.as_ref()?.at)))
         });
         let change = |one: &mut KeptWork| {
             one.reviewed = Some(Reviewed { at, ..reviewed });
         };
-        self.change(vec![(KeptId::Work(name.clone()), change)]);
+        self.change(vec![(KeptId::Work(id.clone()), change)]);
         at
     }
 
     /// Whether what was kept as reviewed at that time still stands.
-    pub fn is_kept(&self, name: &WorkName, at: i64) -> bool {
-        self.with_one(name, |one| {
+    pub fn is_kept(&self, id: &WorkId, at: i64) -> bool {
+        self.with_one(id, |one| {
             let reviewed = one.and_then(|one| one.reviewed.as_ref());
             reviewed.is_some_and(|reviewed| reviewed.at == at)
         })
     }
 
-    /// A Review has the marks of what was kept at that time.
+    /// A Review has the marks of what was kept at that time. Gives them back if that was taken back
+    /// meanwhile.
     pub fn has_marks(
         &self,
-        name: &WorkName,
+        id: &WorkId,
         at: i64,
         marks: WorkMarks,
         way_back: WayBack,
-    ) {
-        if !way_back.is_empty() {
-            let made = &mut self.beside.borrow_mut().made;
-            made.entry((name.clone(), at))
-                .or_default()
-                .push((marks, way_back));
+    ) -> WayBack {
+        let kept = (id.clone(), at);
+        {
+            let beside = &mut *self.beside.borrow_mut();
+            if beside.taken_back.contains(&kept) {
+                return way_back;
+            }
+            if !way_back.is_empty() {
+                beside.made.entry(kept).or_default().push((marks, way_back));
+            }
         }
-        if !self.is_kept(name, at) {
+        self.is_marked(id, at);
+        WayBack::new()
+    }
+
+    fn is_marked(&self, id: &WorkId, at: i64) {
+        if !self.is_kept(id, at) {
             return;
         }
         let change = |one: &mut KeptWork| {
@@ -656,7 +770,7 @@ impl KeptOfRepository {
                 reviewed.texts.clear();
             }
         };
-        self.change(vec![(KeptId::Work(name.clone()), change)]);
+        self.change(vec![(KeptId::Work(id.clone()), change)]);
     }
 
     pub(super) fn text(&self, id: &str) -> Option<std::sync::Arc<str>> {
@@ -676,20 +790,24 @@ impl KeptOfRepository {
         let has_any = |one: Option<&KeptWork>| {
             one.is_some_and(|one| one.looked.is_some() || one.reviewed.is_some())
         };
-        if self.with_one(&work.name, has_any) {
+        let id = WorkId::from(work);
+        if self.with_one(&id, has_any) {
             return;
         }
         let before = work.before.iter().find_map(|before| {
-            self.with_one(&before.name, |one| {
-                one.filter(|one| has_any(Some(one))).cloned()
-            })
+            let of = WorkId::from(&PieceOfWork {
+                name: before.name.clone(),
+                before: Vec::new(),
+                ..work.clone()
+            });
+            self.with_one(&of, |one| one.filter(|one| has_any(Some(one))).cloned())
         });
         if let Some(before) = before {
             let change = |one: &mut KeptWork| {
                 one.looked = before.looked;
                 one.reviewed = before.reviewed;
             };
-            self.change(vec![(KeptId::Work(work.name.clone()), change)]);
+            self.change(vec![(KeptId::Work(id), change)]);
         }
     }
 }
@@ -699,10 +817,13 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::review::{all_marks::AllMarks, kept_folder::KeptFolder};
+    use crate::review::{
+        all_marks::{Act, AllMarks},
+        kept_folder::KeptFolder,
+    };
 
-    fn branch(name: &str) -> WorkName {
-        WorkName::Branch(format!("refs/heads/{name}"))
+    fn branch(name: &str) -> WorkId {
+        WorkId::Branch(format!("refs/heads/{name}"))
     }
 
     fn content(lines: &str, state: &str) -> Content {
@@ -718,8 +839,9 @@ mod tests {
         pull_request: PullRequestThen,
     ) -> Seen {
         Seen {
-            name: branch(name),
+            id: branch(name),
             content,
+            read_at: 0,
             pull_request,
         }
     }
@@ -732,6 +854,7 @@ mod tests {
         Looked {
             at: 1,
             content,
+            read_at: 0,
             pull_request,
         }
     }
@@ -1005,15 +1128,9 @@ mod tests {
             let reviewed = lapce.one("a").unwrap().reviewed.unwrap();
             lapce.kept.files_then(&reviewed)?.commit
         };
-        let work = PieceOfWork {
-            root: "/r".into(),
-            repository: "/r/.git".into(),
-            name: a.clone(),
-            before: Vec::new(),
-        };
         let marks = AllMarks::new(disk.path().to_path_buf()).open(
             "Local".to_string(),
-            &work,
+            &work("a"),
             0,
         );
         let (first, second) = (review("c"), review("d"));
@@ -1021,6 +1138,73 @@ mod tests {
         assert_eq!(commit().as_deref(), Some("d"));
         lapce.kept.has_marks(&a, second, marks, Vec::new());
         assert_eq!(commit(), None);
+    }
+
+    fn work(name: &str) -> PieceOfWork {
+        PieceOfWork {
+            real_root: "/r".into(),
+            root: "/r".into(),
+            repository: "/r/.git".into(),
+            name: WorkName::Branch(format!("refs/heads/{name}")),
+            before: Vec::new(),
+        }
+    }
+
+    fn way_back(name: &str) -> WayBack {
+        vec![(name.to_string(), Act::TakeBack(Default::default()))]
+    }
+
+    /// Space, Space and `u`, a Review that marks it, and `u`.
+    #[test]
+    fn a_box_that_came_back_takes_the_marks_of_it_along() {
+        let disk = tempfile::tempdir().unwrap();
+        let lapce = Lapce::new(disk.path());
+        let (kept, a) = (&lapce.kept, branch("a"));
+        let now = content("l", "s");
+        let marks = AllMarks::new(disk.path().to_path_buf());
+        let marks = marks.open("Local".to_string(), &work("a"), 0);
+        let at = || lapce.one("a").unwrap().reviewed.unwrap().at;
+        let first = kept.review(&a, Some(now.clone()), None);
+        let was_at = at();
+        let second = kept.review(&a, None, None);
+        assert!(kept.take_back(second).is_empty());
+        assert!(lapce.is_reviewed("a", &now));
+        let of_now = way_back("a.txt");
+        assert!(kept.has_marks(&a, at(), marks.clone(), of_now).is_empty());
+        assert_eq!(kept.take_back(first).len(), 1);
+        assert!(!lapce.is_reviewed("a", &now));
+        // Those that a Review was still at.
+        let late = way_back("b.txt");
+        assert_eq!(kept.has_marks(&a, was_at, marks, late).len(), 1);
+    }
+
+    #[test]
+    fn a_dot_comes_back_with_the_box_unless_somebody_has_looked() {
+        for (is_known, looks) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
+            let disk = tempfile::tempdir().unwrap();
+            let lapce = Lapce::new(disk.path());
+            let (kept, a) = (&lapce.kept, branch("a"));
+            let now = content("l", "s");
+            let looked = |content: Content| {
+                kept.look([seen("a", Some(content), PullRequestThen::None)]);
+            };
+            if is_known {
+                looked(content("before", "before"));
+            }
+            assert!(lapce.has_dot("a", &now));
+            let before = kept.review(&a, Some(now.clone()), None);
+            looked(now.clone());
+            assert!(!lapce.has_dot("a", &now));
+            if looks {
+                kept.has_looked(&a);
+            }
+            kept.take_back(before);
+            assert_eq!(lapce.has_dot("a", &now), !looks);
+            lapce.write();
+            assert_eq!(Lapce::new(disk.path()).has_dot("a", &now), !looks);
+        }
     }
 
     #[test]
@@ -1035,14 +1219,15 @@ mod tests {
             .look([seen("old", Some(now.clone()), none.clone())]);
         lapce.kept.review(&branch("old"), Some(now.clone()), None);
         let before = |name: &str| WorkBefore {
-            name: branch(name),
+            name: WorkName::Branch(format!("refs/heads/{name}")),
             until: 0,
             is_of_base: false,
         };
         let work = PieceOfWork {
             repository: PathBuf::from("/r/.git"),
+            real_root: PathBuf::from("/r"),
             root: PathBuf::from("/r"),
-            name: branch("new"),
+            name: WorkName::Branch("refs/heads/new".to_string()),
             before: vec![before("unknown"), before("old")],
         };
         lapce.kept.carry(&work);

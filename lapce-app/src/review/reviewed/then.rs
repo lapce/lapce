@@ -11,14 +11,14 @@ use floem::reactive::{Scope, SignalGet, SignalWith};
 use floem_rope::Rope;
 use lapce_rpc::{
     proxy::ProxyResponse,
-    source_control::{ReviewBase, ReviewText, WorkName},
+    source_control::{ReviewBase, ReviewText, WorkId},
 };
 
 use super::{
     AT_ONCE, List, Listed, ReviewedFiles, Whole, as_shown, change, names_of_marks,
 };
 use crate::review::{
-    all_marks::{MarkChange, WorkMarks},
+    all_marks::{MarkChange, WorkMarks, changes_back},
     kept_work::{FilesThen, KeptOfRepository, KeptWork, Reviewed, ReviewedFile},
     mark::{Lines, NEW, OLD, ShownText, ShownTexts},
 };
@@ -35,23 +35,23 @@ impl ReviewedFiles {
             if !marks.all().with(Option::is_some) {
                 return None;
             }
-            let name = review.work()??.name;
+            let id = WorkId::from(&review.work()??);
             let kept = review.kept_work().get()?;
             let reviewed = kept.all().with(|all| {
-                let one = KeptWork::find(all.as_ref()?, &name)?;
+                let one = KeptWork::find(all.as_ref()?, &id)?;
                 one.reviewed.clone().filter(|of| of.files.is_some())
             })?;
-            Some((name, reviewed))
+            Some((id, reviewed))
         });
         let it = self.clone();
         cx.create_effect(move |_| {
-            if let Some((name, reviewed)) = kept.get() {
-                floem::reactive::Effect::untrack(|| it.mark_as_then(name, reviewed));
+            if let Some((id, reviewed)) = kept.get() {
+                floem::reactive::Effect::untrack(|| it.mark_as_then(id, reviewed));
             }
         });
     }
 
-    fn mark_as_then(&self, name: WorkName, reviewed: Reviewed) {
+    fn mark_as_then(&self, id: WorkId, reviewed: Reviewed) {
         let (Some(list), Some(marks), Some(kept), Some(Some(work))) = (
             self.list.get_untracked(),
             self.marks(),
@@ -61,14 +61,15 @@ impl ReviewedFiles {
             return;
         };
         let Some(then) = kept.files_then(&reviewed) else {
-            return kept.has_marks(&name, reviewed.at, marks, Vec::new());
+            kept.has_marks(&id, reviewed.at, marks, Vec::new());
+            return;
         };
         let marking = Marking {
             files: self.clone(),
             list,
             marks,
             kept,
-            name,
+            id,
             at: reviewed.at,
             what: match reviewed.content {
                 Some(_) => Whole::Mark,
@@ -91,7 +92,7 @@ struct Marking {
     list: Rc<List>,
     marks: WorkMarks,
     kept: KeptOfRepository,
-    name: WorkName,
+    id: WorkId,
     /// When it was reviewed.
     at: i64,
     what: Whole,
@@ -233,7 +234,7 @@ impl Marking {
 
     fn mark(&self) {
         // Something else was kept meanwhile, whose marks are made then.
-        if !self.kept.is_kept(&self.name, self.at) {
+        if !self.kept.is_kept(&self.id, self.at) {
             return;
         }
         let names = names_of_marks(&self.list, &self.marks);
@@ -242,9 +243,12 @@ impl Marking {
             self.change(file, was, texts)
         });
         let (kept, marks) = (self.kept.clone(), self.marks.clone());
-        let (name, at) = (self.name.clone(), self.at);
+        let (id, at) = (self.id.clone(), self.at);
         self.marks.act(changes.collect(), move |way_back| {
-            kept.has_marks(&name, at, marks, way_back);
+            let not_kept = kept.has_marks(&id, at, marks.clone(), way_back);
+            if !not_kept.is_empty() {
+                marks.take_back(changes_back(not_kept), |_| {});
+            }
         });
     }
 
