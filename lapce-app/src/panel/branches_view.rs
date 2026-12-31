@@ -9,14 +9,15 @@ use floem::{
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
     menu::Menu,
     reactive::{
-        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
+        Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
     },
     style::{CursorStyle, Style},
     ui_events::keyboard::{Key, Modifiers, NamedKey},
     views::{Decorators, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector},
     window::Window,
 };
-use floem_store::Store;
+use floem_store::Field;
 use lapce_rpc::{
     github::{Checks, PullRequestState, clean},
     source_control::{
@@ -50,7 +51,7 @@ use crate::{
     short_name::end_that_fits,
     title_name::PrState,
     window_tab::{Focus, WindowTabData},
-    work_search::{Marks, Query, Searched, in_sight},
+    work_search::{Marks, Query, Searched, in_sight, take_keys},
 };
 
 type Config = ReadSignal<Arc<LapceConfig>>;
@@ -108,11 +109,14 @@ impl IntoView for BranchesPanel {
             .style(|s| s.padding(PADDING));
         let note = GithubNote::new(&tab);
         let has_buttons = note.has_buttons();
+        let is_told_why = note.is_shown();
         let note = note.into_view();
         let search = tab.all_work.search;
         let has_list = Memo::new(move |_| in_place_of_list.with(Option::is_none));
-        Effect::new(move |_| search.is_shown.set(has_list.get()));
-        let list = WorkList::new(tab.clone(), has_buttons).panel_width(width);
+        Effect::new(move |_| search.is_shown().set(has_list.get()));
+        let list = WorkList::new(tab.clone(), has_buttons)
+            .told_why_over_it(is_told_why)
+            .panel_width(width);
         let moves = list.moves.clone();
         let list = list.into_view();
         let list_id = list.id();
@@ -365,6 +369,8 @@ struct WorkList {
     is_under_pointer: RwSignal<bool>,
     /// Whether there are buttons between the field of the search and the list.
     has_buttons_over: Memo<bool>,
+    /// Whether the line over it says why GitHub did not answer.
+    is_told_why: Memo<bool>,
 }
 
 impl WorkList {
@@ -372,6 +378,7 @@ impl WorkList {
         Self {
             tab,
             has_buttons_over,
+            is_told_why: Memo::new(|_| false),
             panel_width: RwSignal::new(f64::INFINITY),
             shows_done: RwSignal::new(false),
             wanted: RwSignal::new(None),
@@ -384,6 +391,11 @@ impl WorkList {
 
     fn panel_width(mut self, width: RwSignal<f64>) -> Self {
         self.panel_width = width;
+        self
+    }
+
+    fn told_why_over_it(mut self, is_told: Memo<bool>) -> Self {
+        self.is_told_why = is_told;
         self
     }
 
@@ -456,8 +468,10 @@ impl WorkList {
             Item::Done => (1, self.shows_done),
             Item::Work(_) | Item::More(_) | Item::Looked => return None,
         };
-        Some(match search.query().is_some() {
-            true => !search.closed.get()[at],
+        let is_searched =
+            search.text().with(|text| Query::from_text(text).is_some());
+        Some(match is_searched {
+            true => !search.closed().get()[at],
             false => is_open.get(),
         })
     }
@@ -469,9 +483,11 @@ impl WorkList {
         }
         let all_work = &self.tab.all_work;
         let is_others = *item == Item::Others;
-        if Effect::untrack(|| all_work.search.query().is_some()) {
+        let search = all_work.search;
+        let is_word = |text: &String| Query::from_text(text).is_some();
+        if search.text().with_untracked(is_word) {
             let at = if is_others { 0 } else { 1 };
-            all_work.search.closed.update(|closed| closed[at] = !opens);
+            search.closed().update(|closed| closed[at] = !opens);
         } else if is_others {
             all_work.shows_others.set(opens);
             if opens {
@@ -504,7 +520,7 @@ impl WorkList {
         match help {
             Some(Help::Try) => all_work.try_to_search(),
             Some(Help::Search(at)) => {
-                let text = all_work.search.text.get_untracked();
+                let text = all_work.search.text().get_untracked();
                 let command = self.tab.common.internal_command;
                 if let Some(uri) = search_at_github(&at, &text) {
                     command.send(InternalCommand::OpenWebUri { uri });
@@ -532,7 +548,11 @@ impl WorkList {
         if goes_to_the_field(key, modifiers)
             && !(is_tab && self.has_buttons_over.get_untracked())
         {
-            self.tab.all_work.search.has_keys.set(true);
+            let search = self.tab.all_work.search;
+            match is_tab {
+                true => search.has_keys().set(true),
+                false => take_keys(search),
+            }
             return EventPropagation::Stop;
         }
         let arrow = match key {
@@ -556,7 +576,7 @@ impl WorkList {
             ListKey::Step(Step::Previous)
                 if at == 0 && matches!(key, Key::Named(_)) =>
             {
-                self.tab.all_work.search.has_keys.set(true);
+                self.tab.all_work.search.has_keys().set(true);
             }
             ListKey::Step(Step::Previous) => go(at.saturating_sub(1)),
             ListKey::End { is_first: true } => go(0),
@@ -578,7 +598,10 @@ fn goes_to_the_field(key: &Key, modifiers: Modifiers) -> bool {
         false => Modifiers::CONTROL,
     };
     match key {
-        Key::Character(letter) if letter == "f" => modifiers == of_find,
+        // It is a big one with Caps Lock.
+        Key::Character(letter) if letter.eq_ignore_ascii_case("f") => {
+            modifiers == of_find
+        }
         // It is on another key with Shift in some layouts.
         Key::Character(letter) if letter == "/" => {
             !modifiers.intersects(!Modifiers::SHIFT)
@@ -599,7 +622,8 @@ impl IntoView for WorkList {
         let (has_keys, under) = (self.has_keys, self.is_under_pointer);
         let has_used_keys = self.has_used_keys;
         let search = self.tab.all_work.search;
-        let query = Memo::new(move |_| search.query());
+        let query =
+            Memo::new(move |_| search.text().with(|text| Query::from_text(text)));
         let has_query = Memo::new(move |_| query.with(Option::is_some));
         let own = Memo::new(move |_| {
             rows.with(|rows| {
@@ -636,13 +660,16 @@ impl IntoView for WorkList {
             others.with(|others| (others.count > 0, others.more.is_some()))
         });
         let looked = self.tab.all_work.looked;
+        let is_told_why = self.is_told_why;
         let looked = Memo::new(move |_| {
             let has_matches = order
                 .with(|(query, order)| query.is_some().then(|| !order.is_empty()))?;
-            let text = search.text.get();
+            let text = search.text().get();
             others.with(|others| {
-                looked
-                    .with(|looked| looked::note(looked, others, &text, has_matches))
+                let is_told_why = is_told_why.get();
+                looked.with(|looked| {
+                    looked::note(looked, others, &text, has_matches, is_told_why)
+                })
             })
         });
         let is_looked_through = Memo::new(move |_| looked.with(Option::is_some));
@@ -703,8 +730,8 @@ impl IntoView for WorkList {
         });
         let focus = self.tab.common.focus;
         let field_has_keys = Memo::new(move |_| {
-            search.has_keys.get()
-                && search.is_shown.get()
+            search.has_keys().get()
+                && search.is_shown().get()
                 && focus.get() == Focus::Panel(PanelKind::Branches)
         });
         let has_bar = Memo::new(move |_| has_keys.get() || field_has_keys.get());
@@ -762,7 +789,14 @@ impl IntoView for WorkList {
                         height_of_why,
                         config,
                     )
-                    .has_keys(move || is_at(&item))
+                    .has_keys(move || {
+                        let has_button = |note: &Option<RowNote>| {
+                            note.as_ref().is_some_and(|note| note.button.is_some())
+                        };
+                        // Alone and without one there is nothing to press.
+                        let is_alone = || items.with(|(_, items)| items.len() == 1);
+                        is_at(&item) && (looked.with(has_button) || !is_alone())
+                    })
                     .on_press(move || it.help_the_search())
                     .into_view()
                     .style(move |s| s.min_height(line_height.get() as f32))
@@ -807,7 +841,11 @@ impl IntoView for WorkList {
         let shown = move || {
             let used = used_keys.get();
             let (_, at) = at.get();
-            let (at, _) = at.filter(|_| has_bar.get())?;
+            let (at, item) = at.filter(|_| has_bar.get())?;
+            // How high it is is known once it is there.
+            if matches!(item, Item::More(_) | Item::Looked) {
+                height_of_why.track();
+            }
             let (head, more) = items.with_untracked(|(_, items)| {
                 let more = items.iter().find(|item| matches!(item, Item::More(_)));
                 let head = items.iter().position(|item| *item == Item::Others);
@@ -1206,7 +1244,7 @@ impl IntoView for NoteRow {
             .on_event_stop(listener::Click, move |_, _| press())
             .semantics(move |node| {
                 node.set_role(Role::ListBoxOption);
-                node.set_label(words());
+                node.set_label(words().replace('\n', " "));
             })
             .style(move |s| {
                 let config = config.get();
@@ -1490,7 +1528,8 @@ impl Words {
             marks: moved(&self.marks.author, "by ".len()),
             ..of(&format!("by {author}"))
         };
-        match (&self.pr, &self.by, &self.title) {
+        let author = self.author.as_ref().filter(|_| self.marks.needs_author);
+        match (&self.pr, self.by.as_ref().or(author), &self.title) {
             _ if self.is_made => of(MAKING),
             // What matches is to be seen.
             (Some(_), Some(author), _) if self.marks.needs_branch => {
@@ -1503,9 +1542,6 @@ impl Words {
                 }
             }
             (Some(_), Some(author), _) => by(author),
-            (Some(_), None, _) if self.marks.needs_author => {
-                by(self.author.as_deref().unwrap_or_default())
-            }
             (Some(_), None, _) => self.of_branch(),
             (None, _, Some(title)) => Line {
                 marks: self.marks.title.clone(),
@@ -1786,7 +1822,7 @@ fn date(seconds: i64) -> String {
 /// One piece of work in two lines.
 struct WorkRowView {
     id: RowId,
-    rows: Store<Vec<WorkRow>>,
+    rows: Field<Vec<WorkRow>>,
     now: RwSignal<i64>,
     panel_width: RwSignal<f64>,
     selected: Rc<dyn Fn() -> bool>,
@@ -1801,7 +1837,7 @@ struct WorkRowView {
 impl WorkRowView {
     fn new(
         id: RowId,
-        rows: Store<Vec<WorkRow>>,
+        rows: Field<Vec<WorkRow>>,
         now: RwSignal<i64>,
         query: Memo<Option<Query>>,
         config: Config,
@@ -2265,8 +2301,9 @@ mod tests {
     };
 
     use super::{
-        Begins, Fits, Item, Line, Order, Place, PrWords, Shown, Words, ago, at,
-        by_others, date, in_place_of_list, merged_or_closed,
+        Begins, Fits, Item, Key, Line, Modifiers, Order, Place, PrWords, Shown,
+        Words, ago, at, by_others, date, goes_to_the_field, in_place_of_list,
+        merged_or_closed,
     };
     use crate::{
         all_work::{PullRequestOfRow, RowId, WorkRow},
@@ -2707,6 +2744,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_shows_who_has_made_it_and_its_branch_if_both_match() {
+        let mut row = row(work("elsewhere"));
+        let mut pr = pull_request();
+        pr.of.author = Some("me".to_string());
+        for is_own in [true, false] {
+            pr.is_own = is_own;
+            row.pull_request = Some(pr.clone());
+            let second = |text: &str| {
+                let query = Query::from_text(text).unwrap();
+                let line = Words::of(&row).searched_for(&query).second();
+                let lit = line.marks.iter().map(|mark| &line.text[mark.clone()]);
+                let lit = lit.collect::<Vec<_>>().join(" ");
+                (line.text.clone(), lit)
+            };
+            let of = |text: &str, lit: &str| (text.to_string(), lit.to_string());
+            assert_eq!(second("me else"), of("me:elsewhere", "me else"));
+            assert_eq!(second("me"), of("by me", "me"));
+        }
+    }
+
+    #[test]
+    fn the_key_of_find_goes_to_the_field_with_caps_lock_on() {
+        let of_find = match cfg!(target_os = "macos") {
+            true => Modifiers::META,
+            false => Modifiers::CONTROL,
+        };
+        for (letter, more, is_it) in [
+            ("f", Modifiers::empty(), true),
+            ("F", Modifiers::empty(), true),
+            ("F", Modifiers::SHIFT, false),
+        ] {
+            let key = Key::Character(letter.into());
+            assert_eq!(goes_to_the_field(&key, of_find | more), is_it, "{letter}");
+        }
+    }
+
+    #[test]
     fn a_row_with_a_pull_request_says_that_its_worktree_is_made() {
         let mut row = row(work("b"));
         let mut pr = pull_request();
@@ -2862,6 +2936,24 @@ mod tests {
         assert_eq!(first("cut", 268.0), "Its title is cut");
         assert_eq!(first("cut", 267.0), "...title is cut");
         assert_eq!(first("title", 227.0), "Its title is cut");
+    }
+
+    #[test]
+    fn a_branch_keeps_its_front_where_that_is_what_matches() {
+        let row = row(work("panels/tabs/keep-their-height"));
+        let first = |text: &str| {
+            let words =
+                Words::of(&row).searched_for(&Query::from_text(text).unwrap());
+            let width = |text: &str| text.len() as f64 * 10.0;
+            Fits::of(&words, "2d", 13.0, 240.0, width, width).first
+        };
+        let at_end = first("height");
+        assert!(at_end.text.ends_with("height"), "{at_end:?}");
+        assert!(!at_end.text.contains("panels"), "it is cut: {at_end:?}");
+        assert_eq!(&at_end.text[at_end.marks[0].clone()], "height");
+        let at_front = first("panels");
+        assert!(at_front.text.starts_with("panels"), "{at_front:?}");
+        assert_eq!(&at_front.text[at_front.marks[0].clone()], "panels");
     }
 
     #[test]

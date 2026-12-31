@@ -11,14 +11,17 @@ use winit::event::Ime;
 
 use crate::{
     branches_panel::{
-        KEYS, LOOSE, PANEL, WENT_IN, WORK, at, folders, open_panel, wait_for_rows,
-        work_of_each_kind,
+        KEYS, LOOSE, PANEL, WENT_IN, WORK, at, beside, commit, folders, open_panel,
+        wait_for_rows, work_of_each_kind,
     },
     driver::{Fixture, Lapce, has_node, nodes},
     github::{OF_ALL, of_each_state},
     github_note::{page, put},
     review_panel::{rows, set_panel_width, start},
-    tests::{lapce_focus, move_pointer, pass_time, read_first_tab, with_first_tab},
+    tests::{
+        git_in, lapce_focus, move_pointer, pass_time, read_first_tab, turn_wheel,
+        with_first_tab,
+    },
 };
 
 const FIELD: &str = "TextInput \"Search branches and pull requests\"";
@@ -26,7 +29,7 @@ const LIST: &str = "ListBox \"Branches and Pull Requests\"";
 const CROSS: &str = "Button \"Clear Search\"";
 
 fn text(lapce: &Lapce) -> String {
-    read_first_tab(lapce, |tab| tab.all_work.search.text.get_untracked())
+    read_first_tab(lapce, |tab| tab.all_work.search.text().get_untracked())
 }
 
 /// What a person has typed so far is asked for half a second later.
@@ -105,6 +108,12 @@ pub fn a_search_lists_what_matches_and_the_keys_go_on_in_the_field() {
     assert_eq!(at(&mut lapce).as_deref(), Some("work"));
     assert!(!has_node(&lapce.snapshot(), CROSS));
     let top = lapce.node_bounds(LIST).1;
+    let field = lapce.node_bounds(FIELD);
+    assert_eq!((field.0, field.3.round()), (10.0, 31.0), "as in Extensions");
+    assert!(
+        (field.1 + field.3 + 10.0 - top).abs() < 0.5,
+        "{field:?} {top}"
+    );
 
     // Of the window's own work one is further down.
     lapce.press_key("/", &[]);
@@ -115,6 +124,10 @@ pub fn a_search_lists_what_matches_and_the_keys_go_on_in_the_field() {
     assert_eq!(at(&mut lapce).as_deref(), Some("review-keys"));
     assert!(has_node(&lapce.snapshot(), CROSS));
     assert_eq!(lapce.node_bounds(LIST).1, top, "the cross moves nothing");
+    assert_eq!(lapce.node_bounds(FIELD), field, "it stands in the field");
+    let cross = lapce.node_bounds(CROSS);
+    let end = |of: (f64, f64, f64, f64)| of.0 + of.2;
+    assert!(cross.0 > field.0 && end(cross) < end(field), "{cross:?}");
     lapce.type_text("o");
     let o = lapce.wait_for("with wo", |o| rows(o) == [WORK]);
     assert!(!o.contains("merged\""), "no head without a match: {o}");
@@ -222,6 +235,32 @@ pub fn each_way_into_the_search_and_out_of_it() {
     lapce.type_text("work");
     lapce.settle();
     assert_eq!(text(&lapce), "work");
+
+    // As the two keys do. An arrow leaves the text to be written on.
+    lapce.press_key("Tab", &[]);
+    has_the_keys(&mut lapce, LIST, "Tab");
+    lapce.press_key("/", &[]);
+    lapce.type_text("w");
+    lapce.settle();
+    assert_eq!(text(&lapce), "w");
+    lapce.press_key("Tab", &[]);
+    lapce.press_command_key("f", &[]);
+    lapce.type_text("w");
+    lapce.settle();
+    assert_eq!(text(&lapce), "w");
+    lapce.press_key("Tab", &[]);
+    lapce.press_key("Home", &[]);
+    lapce.press_key("ArrowUp", &[]);
+    lapce.type_text("o");
+    lapce.settle();
+    assert_eq!(text(&lapce), "wo");
+    lapce.press_key("Tab", &[]);
+    lapce.press_key("Tab", &["shift"]);
+    lapce.type_text("r");
+    lapce.settle();
+    assert_eq!(text(&lapce), "wor");
+    lapce.press_key("Tab", &[]);
+    has_the_keys(&mut lapce, LIST, "Tab");
     lapce.click_node(CROSS);
     has_the_keys(&mut lapce, FIELD, "the cross");
     assert_eq!(text(&lapce), "");
@@ -261,6 +300,7 @@ pub fn the_heads_are_open_and_counted_under_a_search() {
     lapce.type_text("squashed");
     let o = lapce.wait_for("what is merged", |o| head(o, "1 of 2 merged"));
     assert!(o.contains("Pull request 14,"), "{o}");
+    assert!(!o.contains("by others\""), "no head without a match: {o}");
     lapce.press_key("Escape", &[]);
     let o = lapce.wait_for("as before", |o| head(o, "2 merged"));
     assert!(
@@ -310,8 +350,18 @@ pub fn a_search_asks_for_the_missing_pages_once_it_is_typed() {
     stop_typing(&mut lapce);
     let o = lapce.wait_for("none", |o| o.contains("No match for \\\"#1759\\\"."));
     assert!(rows(&o).is_empty(), "{o}");
+    assert_eq!(at(&mut lapce), None, "there is nothing to press");
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!asked("a") && !asked("last"));
+
+    // After the time that they stay all of them are asked for, and those that are known are there.
+    lapce.press_key("Escape", &[]);
+    pass_time(&mut lapce, 5 * 60 * 1000);
+    lapce.type_text("#175");
+    stop_typing(&mut lapce);
+    lapce.wait_until("all again", || asked("a") && asked("last"));
+    let o = lapce.wait_for("the one", |o| numbers(o) == [175]);
+    assert!(!o.contains("Looking at"), "{o}");
 }
 
 pub fn a_search_asks_for_nothing_that_nobody_waits_for() {
@@ -382,9 +432,22 @@ pub fn a_search_that_does_not_reach_github_says_so() {
     put(&folder, "unreached", "");
     lapce.type_text("#11");
     stop_typing(&mut lapce);
-    let why = "No match for \\\"#11\\\". 77 of 77 not searched.\"";
+    let why = "No match for \\\"#11\\\". 77 of 77 by others not searched\
+               : GitHub can't be reached.\"";
     let o = lapce.wait_for("why", |o| o.contains(why));
     assert!(rows(&o).is_empty(), "{o}");
+    let first = at(&mut lapce);
+    assert!(first.is_some_and(|name| name.starts_with("No match")));
+    // GitHub is asked for the list again, whose line says why then. An answer that is younger than
+    // ten seconds would be taken again.
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    lapce.click_panel_switcher("Source Control");
+    lapce.settle();
+    open_panel(&mut lapce);
+    lapce.wait_for("the line", |o| {
+        o.contains("GitHub can't be reached. Pull requests are as of")
+            && o.contains("77 of 77 by others not searched.\"")
+    });
     std::fs::remove_file(folder.join("unreached")).unwrap();
     lapce.click_node("Button \"Try Again\"");
     lapce.wait_for("all", |o| !o.contains("not searched"));
@@ -446,10 +509,85 @@ pub fn a_row_is_opened_while_more_are_looked_for() {
         let windows = app.windows.get_untracked();
         let window = windows.values().next().unwrap();
         let tab = window.active_window_tab().unwrap();
-        tab.all_work.search.text.get_untracked()
+        tab.all_work.search.text().get_untracked()
     });
     assert_eq!(text, "");
     assert_eq!(self::text(&lapce), "o");
+}
+
+pub fn the_order_stands_still_under_a_search() {
+    let fixture = work_of_each_kind();
+    let panel = beside(&fixture, "panel");
+    let path = panel.to_str().unwrap();
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["worktree", "add", "-q", path, "review-panel"]);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    move_pointer(&lapce, 700.0, 600.0);
+    lapce.click_node(FIELD);
+    move_pointer(&lapce, 700.0, 600.0);
+    lapce.type_text("review");
+    wait_for_rows(&mut lapce, "the two", &[KEYS, PANEL]);
+    let names = |o: &str| -> Vec<String> {
+        let name = |row: String| row.split(':').next().unwrap().to_string();
+        rows(o).into_iter().map(name).collect()
+    };
+    commit(&panel, "a.txt", "More files", -20);
+    let o = lapce.wait_for("its title", |o| o.contains("More files"));
+    assert_eq!(names(&o), ["review-keys", "review-panel"]);
+    lapce.press_key("Escape", &[]);
+    let o = lapce.wait_for("all", |o| names(o).len() == 4);
+    assert_eq!(names(&o)[0], "review-panel");
+}
+
+pub fn the_row_of_the_search_is_brought_in_sight() {
+    let pages = json!({ "first": page(100, 30, Some("a")) });
+    let (fixture, _) = with_pages(&pages, 77);
+    let mut lapce = open_and_search(fixture);
+    let wheel = |lapce: &mut Lapce, down: f32| {
+        let (x, y, _, _) = lapce.node_bounds(LIST);
+        turn_wheel(lapce, x + 100.0, y + 100.0, 0.0, down);
+        move_pointer(lapce, 700.0, 600.0);
+        lapce.settle();
+        assert_eq!(at(lapce), None, "it is scrolled away");
+    };
+    lapce.click_node("ListBoxOption \"77 pull requests by others\"");
+    lapce.wait_until_app("the first page", |lapce| known(lapce) == 30);
+    lapce.settle();
+    lapce.click_node(FIELD);
+    lapce.settle();
+    wheel(&mut lapce, -9.0);
+    // At once, as only those of others match it, and the row that asks for more goes with it.
+    lapce.send_ime(Ime::Commit("of-1".to_string()));
+    lapce.wait_for("some", |o| head(o, "30 of 77 by others"));
+    let first = at(&mut lapce);
+    assert!(first.is_some(), "a text brings the first one in sight");
+
+    for _ in 0..40 {
+        lapce.press_key("ArrowDown", &[]);
+    }
+    lapce.settle();
+    let why = "47 of 77 by others not searched: GitHub can't be reached.";
+    let last = Some(why.to_string());
+    stop_typing(&mut lapce);
+    lapce.wait_for("why", |o| head(o, why));
+    lapce.settle();
+    assert_eq!(at(&mut lapce), last);
+    let whole = |lapce: &mut Lapce| {
+        let [row, list] = [format!("ListBoxOption \"{why}\""), LIST.to_string()]
+            .map(|node| lapce.node_bounds(&node));
+        assert!(
+            row.1 + row.3 <= list.1 + list.3 + 0.5,
+            "{row:?} in {list:?}"
+        );
+    };
+    whole(&mut lapce);
+    wheel(&mut lapce, 10.0);
+    lapce.press_key("ArrowDown", &[]);
+    lapce.settle();
+    assert_eq!(at(&mut lapce), last, "Down does, also at the last one");
+    whole(&mut lapce);
 }
 
 /// A key of the list is the input method's as long as it composes.

@@ -36,23 +36,28 @@ impl Help {
     }
 }
 
-/// None where all were looked at and some match.
+/// None where all were looked at and some match. Why some were not is left to the line over the list
+/// if that `is_told_why`.
 pub(super) fn note(
     looked: &Looked,
     others: &Others,
     text: &str,
     has_matches: bool,
+    is_told_why: bool,
 ) -> Option<RowNote> {
     let (known, count) = (others.known, others.count);
     let none = (!has_matches).then(|| format!("No match for \"{}\".", text.trim()));
     let words = match &looked.failed {
         Some(err) => {
             let missing = count.saturating_sub(known);
-            let missing = format!("{missing} of {count} not searched.");
-            let why =
-                (*err != GithubError::NotReached).then(|| github_note::why(err));
-            let all = [none, Some(missing), why].into_iter().flatten();
-            all.collect::<Vec<_>>().join(" ")
+            let missing = format!("{missing} of {count} by others not searched");
+            let why = match err {
+                _ if is_told_why => ".".to_string(),
+                GithubError::NotSignedIn => ": not signed in to GitHub.".to_string(),
+                err => format!(": {}", github_note::why(err)),
+            };
+            let all = [none, Some(missing + &why)].into_iter().flatten();
+            all.collect::<Vec<_>>().join("\n")
         }
         None if looked.is_to_ask => {
             return Some(RowNote::waits(format!(
@@ -98,7 +103,7 @@ mod tests {
                 known,
                 more: None,
             };
-            let note = note(looked, &others, " zig ", has_matches)?;
+            let note = note(looked, &others, " zig ", has_matches, false)?;
             Some((note.text, note.button))
         };
         let says = |text: &str, button| Some((text.to_string(), button));
@@ -135,24 +140,38 @@ mod tests {
         let not_reached = failed(GithubError::NotReached);
         assert_eq!(
             of(&not_reached, 30, 77, true),
-            says("47 of 77 not searched.", again),
+            says(
+                "47 of 77 by others not searched: GitHub can't be reached.",
+                again,
+            ),
         );
         assert_eq!(
             of(&not_reached, 30, 77, false),
-            says("No match for \"zig\". 47 of 77 not searched.", again),
+            says(
+                "No match for \"zig\".\n47 of 77 by others not searched: \
+                 GitHub can't be reached.",
+                again,
+            ),
         );
         assert_eq!(
             of(&failed(GithubError::Other("Go slow.".into())), 30, 77, true),
-            says("47 of 77 not searched. Go slow.", again),
+            says("47 of 77 by others not searched: Go slow.", again),
         );
         for (err, why) in [
-            (GithubError::NotSignedIn, "Not signed in to GitHub."),
+            (GithubError::NotSignedIn, "not signed in to GitHub."),
             (GithubError::NoProgram, "gh is not installed."),
             (GithubError::TooOld, "gh is too old."),
         ] {
-            let text = format!("47 of 77 not searched. {why}");
+            let text = format!("47 of 77 by others not searched: {why}");
             assert_eq!(of(&failed(err), 30, 77, true), says(&text, None));
         }
+        let others = Others {
+            count: 77,
+            known: 30,
+            more: None,
+        };
+        let told = note(&not_reached, &others, "zig", true, true).unwrap();
+        assert_eq!(told.text, "47 of 77 by others not searched.");
     }
 
     #[test]

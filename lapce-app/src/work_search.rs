@@ -2,58 +2,42 @@
 
 use std::ops::Range;
 
-use floem::reactive::{RwSignal, Scope, SignalUpdate, SignalWith};
+use floem::reactive::{SignalUpdate, SignalWith};
+use floem_store::{Field, Store};
 
 use crate::all_work::{PullRequestOfRow, WorkRow};
 
 /// What a person searches for in a window tab.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, Default, Store)]
 pub struct WorkSearch {
-    pub text: RwSignal<String>,
+    pub text: String,
     /// Which of the two rows that open and close were closed under this text: that of the others,
     /// and that of what is merged or closed.
-    pub closed: RwSignal<[bool; 2]>,
+    pub closed: [bool; 2],
     /// Whether the keys that are the panel's are the field's.
-    pub has_keys: RwSignal<bool>,
+    pub has_keys: bool,
     /// Whether the field is there, as it is over a list.
-    pub is_shown: RwSignal<bool>,
+    pub is_shown: bool,
     /// Selects all of the text each time that it is another number.
-    pub selects: RwSignal<usize>,
+    pub selects: usize,
 }
 
-impl WorkSearch {
-    pub fn new(cx: Scope) -> Self {
-        Self {
-            text: cx.create_rw_signal(String::new()),
-            closed: cx.create_rw_signal([false; 2]),
-            has_keys: cx.create_rw_signal(false),
-            is_shown: cx.create_rw_signal(false),
-            selects: cx.create_rw_signal(0),
-        }
+/// Puts `now` into the field. Whether something else is searched for with it.
+pub fn write(search: Field<WorkSearch>, now: String) -> bool {
+    let is_new = search
+        .text()
+        .with_untracked(|text| Query::from_text(text) != Query::from_text(&now));
+    if is_new {
+        search.closed().set([false; 2]);
     }
+    search.text().set(now);
+    is_new
+}
 
-    /// What is searched for, tracked.
-    pub fn query(&self) -> Option<Query> {
-        self.text.with(|text| Query::from_text(text))
-    }
-
-    /// Whether that is something else with the text `now`.
-    pub fn write(&self, now: String) -> bool {
-        let is_new = self
-            .text
-            .with_untracked(|text| Query::from_text(text) != Query::from_text(&now));
-        if is_new {
-            self.closed.set([false; 2]);
-        }
-        self.text.set(now);
-        is_new
-    }
-
-    /// Has the field take the keys, with its text selected, once the panel has them.
-    pub fn takes_keys(&self) {
-        self.has_keys.set(true);
-        self.selects.update(|selects| *selects += 1);
-    }
+/// Has the field take the keys, with its text selected, once the panel has them.
+pub fn take_keys(search: Field<WorkSearch>) {
+    search.has_keys().set(true);
+    search.selects().update(|selects| *selects += 1);
 }
 
 /// The words of a text, each of which has to be in a row.
@@ -101,11 +85,23 @@ fn small(letter: char) -> impl Iterator<Item = char> {
     letter.to_lowercase().map(one)
 }
 
+/// What a capital i with a dot has over the small one.
+const DOT: char = '\u{307}';
+
+/// Whether `letter` says no more of the small one before it, as an i has a dot.
+fn is_dot_of_i(before: Option<char>, letter: char) -> bool {
+    before == Some('i') && letter == DOT
+}
+
 /// How many bytes `text` begins with of `letters`, if it does.
 fn begins(text: &str, letters: &[char]) -> Option<usize> {
     let mut letters = letters.iter();
+    let mut before = None;
     for (at, letter) in text.char_indices() {
         for letter in small(letter) {
+            if is_dot_of_i(before.replace(letter), letter) {
+                continue;
+            }
             match letters.next() {
                 Some(wanted) if *wanted != letter => return None,
                 // It is a part of one that is two in small.
@@ -113,7 +109,10 @@ fn begins(text: &str, letters: &[char]) -> Option<usize> {
             }
         }
         if letters.as_slice().is_empty() {
-            return Some(at + letter.len_utf8());
+            let end = at + letter.len_utf8();
+            let dot = text[end..].chars().next();
+            let has_dot = dot.is_some_and(|dot| is_dot_of_i(before, dot));
+            return Some(if has_dot { end + DOT.len_utf8() } else { end });
         }
     }
     None
@@ -124,8 +123,12 @@ impl From<&str> for Word {
         let digits = word.strip_prefix('#').unwrap_or(word);
         let is_number =
             !digits.is_empty() && digits.bytes().all(|of| of.is_ascii_digit());
+        let mut before = None;
+        let letters = word.chars().flat_map(small);
+        let letters =
+            letters.filter(|letter| !is_dot_of_i(before.replace(*letter), *letter));
         Self {
-            letters: word.chars().flat_map(small).collect(),
+            letters: letters.collect(),
             number: is_number.then(|| digits.to_string()),
         }
     }
@@ -332,6 +335,9 @@ mod tests {
             ("οδός", "Η ΟΔΌΣ"),
             ("ЖУК", "жук"),
             ("i\u{307}stanbul", "İstanbul"),
+            ("istanbul", "İstanbul"),
+            ("İSTANBUL", "Istanbul"),
+            ("istan", "i\u{307}stanbul"),
             ("为什", "为什么"),
         ] {
             let title = Searched {
@@ -340,6 +346,16 @@ mod tests {
             };
             assert!(Query::from_text(text).unwrap().matches(&title), "{text}");
         }
+    }
+
+    #[test]
+    fn the_dot_of_a_letter_is_marked_with_it() {
+        let title = Searched {
+            title: "in i\u{307}s",
+            ..Searched::default()
+        };
+        let marks = Query::from_text("i").unwrap().marks(&title);
+        assert_eq!(marks.title, [0..1, 3..6]);
     }
 
     #[test]

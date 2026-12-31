@@ -1418,6 +1418,8 @@ pub const ALL: &[Test] = &[
     Test::headless_only("an_input_method_has_the_keys_of_the_search", crate::branch_search::an_input_method_has_the_keys_of_the_search),
     Test::headless_only("tab_stops_at_the_buttons_between_the_search_and_the_list", crate::branch_search::tab_stops_at_the_buttons_between_the_search_and_the_list),
     Test::headless_only("the_search_tells_its_key_under_the_pointer", crate::branch_search::the_search_tells_its_key_under_the_pointer),
+    Test::headless_only("the_order_stands_still_under_a_search", crate::branch_search::the_order_stands_still_under_a_search),
+    Test::headless_only("the_row_of_the_search_is_brought_in_sight", crate::branch_search::the_row_of_the_search_is_brought_in_sight),
     Test::headless_only("a_folder_of_a_repository_without_github_has_no_line", crate::github_note::a_folder_of_a_repository_without_github_has_no_line),
     Test::headless_only("the_work_is_looked_for_only_while_it_is_seen", branches_panel::the_work_is_looked_for_only_while_it_is_seen),
     Test::headless_only("the_work_has_the_base_of_review_and_its_times_go_on", branches_panel::the_work_has_the_base_of_review_and_its_times_go_on),

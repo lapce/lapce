@@ -144,6 +144,11 @@ impl GithubNote {
         }
     }
 
+    pub(super) fn is_shown(&self) -> Memo<bool> {
+        let note = self.note;
+        Memo::new(move |_| note.with(Option::is_some))
+    }
+
     /// Whether Tab has something to stop at there.
     pub(super) fn has_buttons(&self) -> Memo<bool> {
         let note = self.note;

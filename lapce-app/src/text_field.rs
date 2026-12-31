@@ -33,7 +33,7 @@ pub struct TextField {
     begins_at_end: bool,
     composed: Option<Composed>,
     selection: Option<LastSelection>,
-    selects: Option<RwSignal<usize>>,
+    selects: Option<Box<dyn Fn() -> usize>>,
 }
 
 /// What an input method composes in a field, which has it in no text yet. A field that is taken away
@@ -203,8 +203,8 @@ impl TextField {
     }
 
     /// Selects all of the text each time that `when` is another number.
-    pub fn selects_all(mut self, when: RwSignal<usize>) -> Self {
-        self.selects = Some(when);
+    pub fn selects_all(mut self, when: impl Fn() -> usize + 'static) -> Self {
+        self.selects = Some(Box::new(when));
         self
     }
 }
@@ -246,7 +246,7 @@ impl IntoView for TextField {
         }
         if let Some(when) = self.selects {
             Effect::new(move |before: Option<usize>| {
-                let now = when.get();
+                let now = when();
                 if before.unwrap_or(0) != now {
                     handle.select(0..handle.text().len());
                 }

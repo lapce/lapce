@@ -121,6 +121,7 @@ use crate::{
     tracing::*,
     unsaved_tabs::Unsaved,
     window::WindowCommonData,
+    work_search,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
 };
 
@@ -1587,7 +1588,7 @@ impl WindowTabData {
             ToggleBranchesFocus => {
                 self.toggle_panel_focus(PanelKind::Branches);
                 if self.is_panel_focused(PanelKind::Branches) {
-                    self.all_work.search.takes_keys();
+                    work_search::take_keys(self.all_work.search);
                 }
             }
             ToggleReviewFocus => {
@@ -2779,8 +2780,8 @@ impl WindowTabData {
             Focus::Panel(PanelKind::Plugin) => FocusTarget::ExtensionSearch,
             Focus::Panel(PanelKind::SourceControl) => FocusTarget::CommitMessage,
             Focus::Panel(PanelKind::Branches)
-                if self.all_work.search.has_keys.get()
-                    && self.all_work.search.is_shown.get() =>
+                if self.all_work.search.has_keys().get()
+                    && self.all_work.search.is_shown().get() =>
             {
                 FocusTarget::BranchSearch
             }
@@ -2795,7 +2796,7 @@ impl WindowTabData {
             self.common.commented.close();
         }
         let is_search = *target == FocusTarget::BranchSearch;
-        let has_keys = self.all_work.search.has_keys;
+        let has_keys = self.all_work.search.has_keys();
         if (is_search || *target == FocusTarget::Panel(PanelKind::Branches))
             && has_keys.get_untracked() != is_search
         {
@@ -3815,7 +3816,7 @@ impl WindowTabData {
         }
         self.panel.show_panel(&kind);
         if kind == PanelKind::Branches {
-            self.all_work.search.has_keys.set(false);
+            self.all_work.search.has_keys().set(false);
         }
         if kind == PanelKind::Search {
             let is_in_an_editor =

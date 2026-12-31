@@ -13,7 +13,7 @@ use floem::{
     Timer,
     reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
 };
-use floem_store::Store;
+use floem_store::{Field, Store};
 use lapce_rpc::{
     RpcError,
     github::{
@@ -26,7 +26,7 @@ use lapce_rpc::{
     },
 };
 
-use crate::work_search::WorkSearch;
+use crate::work_search::{Query, WorkSearch};
 
 /// How often its clock goes on.
 const TICK: Duration = Duration::from_secs(30);
@@ -153,6 +153,13 @@ impl WorkRow {
     }
 }
 
+/// The list and what is searched for in it.
+#[derive(Default, Store)]
+struct Listed {
+    rows: Vec<WorkRow>,
+    search: WorkSearch,
+}
+
 /// What each side has told last.
 #[derive(Default)]
 struct Told {
@@ -177,6 +184,20 @@ struct OpenOnes {
     pages: usize,
     /// Those that take the place of them once they are as many, or all there are.
     anew: Option<Vec<PullRequest>>,
+}
+
+impl OpenOnes {
+    /// Those that are known stay till the ones that are asked for from here on have come.
+    fn begin_anew(&mut self) {
+        self.next = Next::First;
+        self.pages = 0;
+        self.anew = None;
+    }
+
+    /// Whether these are known from before, and asked for once more or about to be.
+    fn is_of_before(&self) -> bool {
+        self.next == Next::First || self.anew.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -398,10 +419,16 @@ impl Told {
             };
             if let Some(after) = after {
                 let page = (repository.clone(), after);
-                if known.is_none_or(|known| known.pages < PAGES) {
-                    to_search.get_or_insert_with(|| page.clone());
-                } else {
-                    rest.push(from);
+                // Each was looked at: they are asked for anew, and there are no others.
+                let is_known_whole = known.is_some_and(OpenOnes::is_of_before)
+                    && (1..=came).contains(&count);
+                let has_pages = known.is_none_or(|known| known.pages < PAGES);
+                match is_known_whole {
+                    true => {}
+                    false if has_pages => {
+                        to_search.get_or_insert_with(|| page.clone());
+                    }
+                    false => rest.push(from),
                 }
                 next.get_or_insert(page);
             }
@@ -417,10 +444,11 @@ impl Told {
             all.any(|from| from.parent.as_ref() == Some(&of.repository))
         };
         let rest = rest.iter().find(is_parent).or(rest.first());
+        let is_missing = to_search.is_some() || rest.is_some();
         let looked = Looked {
             is_to_ask: to_search.is_some(),
             is_asking: self.is_asking,
-            failed: self.failed.clone(),
+            failed: self.failed.clone().filter(|_| is_missing),
             rest: rest.map(|of| of.repository.clone()),
         };
         Rows {
@@ -446,10 +474,8 @@ impl Told {
             Err(err) => {
                 self.failed = Some(err);
                 let known = self.open.iter_mut().find(|open| open.of == of);
-                if let Some(known) = known
-                    && known.anew.take().is_some()
-                {
-                    known.next = Next::First;
+                if let Some(known) = known.filter(|known| known.is_of_before()) {
+                    known.begin_anew();
                 }
                 return false;
             }
@@ -469,7 +495,7 @@ impl Told {
             return false;
         };
         known.next = next;
-        known.pages = if after.is_none() { 1 } else { known.pages + 1 };
+        known.pages += 1;
         let mut anew = match (known.anew.take(), after) {
             (_, None) => Vec::new(),
             (Some(anew), _) => anew,
@@ -493,7 +519,7 @@ impl Told {
 #[derive(Clone)]
 pub struct AllWorkData {
     /// The newest first. A row that is the same runs nothing when others change.
-    pub rows: Store<Vec<WorkRow>>,
+    pub rows: Field<Vec<WorkRow>>,
     /// The repository of all of it, or why there is none. None till it is told.
     pub repository: RwSignal<Option<Result<PathBuf, ReviewError>>>,
     /// The clock of the repository's machine, in seconds since 1970. It goes on by half minutes
@@ -508,7 +534,7 @@ pub struct AllWorkData {
     /// Whether they are listed. As long as they are, they are asked for with the rest.
     pub shows_others: RwSignal<bool>,
     pub looked: RwSignal<Looked>,
-    pub search: WorkSearch,
+    pub search: Field<WorkSearch>,
     /// What starts GitHub's own command on the machine of the repository.
     pub gh: RwSignal<String>,
     told: Rc<RefCell<Told>>,
@@ -516,6 +542,8 @@ pub struct AllWorkData {
     asks_again: Rc<Cell<Option<Timer>>>,
     /// Runs from when the first of the others were asked for, unless that failed.
     others_stay: Rc<Cell<Option<Timer>>>,
+    /// Whether the list is, as far as GitHub is asked.
+    is_in_sight: Rc<Cell<bool>>,
     /// Whether the window was covered, hidden or out on a side when that was last seen to.
     is_covered: RwSignal<bool>,
     /// The two timers that see to it: one for the next frame, and one for its absence.
@@ -526,8 +554,12 @@ pub struct AllWorkData {
 
 impl AllWorkData {
     pub fn new(cx: Scope, proxy: ProxyRpcHandler) -> Self {
+        let (rows, search) = cx.enter(|| {
+            let listed = Store::new(Listed::default());
+            (listed.rows().to_field(), listed.search().to_field())
+        });
         Self {
-            rows: cx.enter(|| Store::new(Vec::new())),
+            rows,
             repository: cx.create_rw_signal(None),
             now: cx.create_rw_signal(0),
             github: cx.create_rw_signal(Vec::new()),
@@ -535,12 +567,13 @@ impl AllWorkData {
             others: cx.create_rw_signal(Others::default()),
             shows_others: cx.create_rw_signal(false),
             looked: cx.create_rw_signal(Looked::default()),
-            search: WorkSearch::new(cx),
+            search,
             gh: cx.create_rw_signal("gh".to_string()),
             told: Rc::default(),
             tick: Rc::default(),
             asks_again: Rc::default(),
             others_stay: Rc::default(),
+            is_in_sight: Rc::new(Cell::new(true)),
             is_covered: cx.create_rw_signal(false),
             look_out: Rc::default(),
             cx,
@@ -632,6 +665,7 @@ impl AllWorkData {
         });
         let data = self.clone();
         cx.create_effect(move |_| {
+            data.is_in_sight.set(is_seen.get());
             if is_seen.get() {
                 data.proxy.ask_github();
                 if data.shows_others.get_untracked() && !data.others_are_new() {
@@ -697,10 +731,7 @@ impl AllWorkData {
             if told.is_asking {
                 return;
             }
-            for open in &mut told.open {
-                open.next = Next::First;
-                open.pages = 0;
-            }
+            told.open.iter_mut().for_each(OpenOnes::begin_anew);
         }
         self.ask_for_others();
     }
@@ -732,8 +763,9 @@ impl AllWorkData {
     /// Asks for the missing ones while `is_seen` and a text is searched for, one page after another.
     /// Each letter begins the wait for the next one again.
     pub fn search_while(&self, cx: Scope, is_seen: impl Fn() -> bool + 'static) {
-        let search = self.search;
-        let query = cx.create_memo(move |_| search.query());
+        let text = self.search.text();
+        let query =
+            cx.create_memo(move |_| text.with(|text| Query::from_text(text)));
         let is_typed = cx.create_rw_signal(false);
         cx.create_effect(move |before: Option<Option<Timer>>| {
             if let Some(timer) = before.flatten() {
@@ -818,11 +850,30 @@ impl AllWorkData {
         if answer.is_err() {
             self.others_stay_for(None);
         }
-        let goes_on = self.told.borrow_mut().take_open_ones(of, after, answer);
-        match goes_on {
-            true => self.ask_for_others(),
-            false => self.show(),
+        let goes_on = {
+            let mut told = self.told.borrow_mut();
+            told.take_open_ones(of, after, answer)
+        };
+        if goes_on && self.others_are_wanted() {
+            self.ask_for_others();
+            return;
         }
+        if goes_on {
+            let mut told = self.told.borrow_mut();
+            told.open.iter_mut().for_each(OpenOnes::begin_anew);
+            self.others_stay_for(None);
+        }
+        self.show();
+    }
+
+    /// Whether somebody sees them, or would if they matched.
+    fn others_are_wanted(&self) -> bool {
+        let is_searched = || {
+            let text = self.search.text();
+            text.with_untracked(|text| Query::from_text(text).is_some())
+        };
+        let shows_others = self.shows_others.get_untracked();
+        self.is_in_sight.get() && (shows_others || is_searched())
     }
 
     pub(crate) fn receive_from_github(
@@ -1015,6 +1066,8 @@ mod tests {
         },
     };
 
+    use crate::work_search;
+
     use super::{
         AllWorkData, Looked, More, PullRequestId, PullRequestOfRow, RowId, Sight,
         WorkRow,
@@ -1173,7 +1226,17 @@ mod tests {
         for (of, pages) in [(&fork, 3..10), (&forked, 0..10_u64)] {
             for page in pages {
                 assert!(looked().is_to_ask);
-                data.ask_to_search();
+                if page == 5 {
+                    let before = Some("p4".to_string());
+                    let failed = Err(GithubError::NotReached);
+                    data.ask_to_search();
+                    data.receive_others(of.repository.clone(), before, failed);
+                    assert!(looked().failed.is_some());
+                    // For the search, where scrolling would go on in the first one.
+                    data.try_to_search();
+                } else {
+                    data.ask_to_search();
+                }
                 let asked = proxy.rx().try_iter().filter_map(|rpc| match rpc {
                     ProxyRpc::Request(
                         _,
@@ -1198,6 +1261,107 @@ mod tests {
         assert_eq!(data.others.get_untracked().known, 20);
         data.ask_for_others();
         assert_eq!(proxy.rx().try_iter().count(), 1, "one can go on scrolling");
+
+        // Anew they are looked through as far as before, and once more if that failed.
+        let failed = || Err(GithubError::NotReached);
+        let next = Some("p9".to_string());
+        data.receive_others(fork.repository.clone(), next, failed());
+        work_search::write(data.search, "title".to_string());
+        for has_failed in [false, true] {
+            data.ask_for_others_anew();
+            assert!(looked().is_to_ask, "after a failure: {has_failed}");
+            answers(&fork, 0);
+            answers(&fork, 1);
+            let before = Some("p1".to_string());
+            data.receive_others(fork.repository.clone(), before, failed());
+            assert!(looked().is_to_ask && looked().failed.is_some());
+            proxy.rx().try_iter().count();
+            data.try_to_search();
+            let is_first = |rpc| {
+                let ProxyRpc::Request(_, request) = rpc else {
+                    return false;
+                };
+                matches!(request, ProxyRequest::OpenPullRequests { after: None, .. })
+            };
+            assert!(proxy.rx().try_iter().any(is_first));
+            data.receive_others(fork.repository.clone(), None, failed());
+        }
+        data.ask_to_search();
+        for page in 0..10 {
+            assert!(data.looked.get_untracked().is_asking, "at {page}");
+            answers(&fork, page);
+        }
+    }
+
+    /// Known all, and then asked for anew.
+    #[test]
+    fn what_is_known_was_looked_at_till_it_has_come_anew() {
+        let cx = Scope::new();
+        let proxy = ProxyRpcHandler::new();
+        let data = AllWorkData::new(cx, proxy.clone());
+        let mut from = told(Vec::new());
+        from.open = Some(3);
+        let of = from.repository.clone();
+        data.receive(&all(vec![work(1)]), 1);
+        data.receive_from_github(&[from], &[], "gh");
+        let asked = || {
+            let asked = proxy.rx().try_iter().filter_map(|rpc| match rpc {
+                ProxyRpc::Request(
+                    _,
+                    ProxyRequest::OpenPullRequests { after, .. },
+                ) => Some(after),
+                _ => None,
+            });
+            asked.collect::<Vec<_>>()
+        };
+        let comes = |after: Option<&str>, numbers: &[u64], next: Option<&str>| {
+            let pull_requests = numbers.iter().map(|n| pull_request(*n, "ann"));
+            let answer = OpenPullRequests {
+                pull_requests: pull_requests.collect(),
+                next: next.map(str::to_string),
+            };
+            data.receive_others(of.clone(), after.map(str::to_string), Ok(answer));
+        };
+        let is_seen = cx.create_rw_signal(true);
+        data.ask_github_while(cx, move || is_seen.get());
+        work_search::write(data.search, "zig".to_string());
+        data.ask_for_others();
+        comes(None, &[11, 12], Some("a"));
+        assert!(data.looked.get_untracked().is_to_ask);
+        data.ask_to_search();
+        comes(Some("a"), &[13], None);
+        assert_eq!(data.looked.get_untracked(), Looked::default());
+        asked();
+
+        data.ask_for_others_anew();
+        let looked = || data.looked.get_untracked();
+        assert!(!looked().is_to_ask && looked().failed.is_none());
+        let failed = Err(GithubError::NotReached);
+        data.receive_others(of.clone(), None, failed);
+        assert!(!looked().is_to_ask && looked().failed.is_none());
+
+        // Each page only while somebody waits for it.
+        asked();
+        data.ask_for_others_anew();
+        comes(None, &[11, 12], Some("a"));
+        assert_eq!(asked(), [None, Some("a".to_string())]);
+        comes(Some("a"), &[13], None);
+        let empties = || {
+            work_search::write(data.search, String::new());
+        };
+        for (what, leaves) in [
+            ("the field", &empties as &dyn Fn()),
+            ("the panel", &|| is_seen.set(false)),
+        ] {
+            work_search::write(data.search, "zig".to_string());
+            data.ask_for_others_anew();
+            leaves();
+            comes(None, &[11, 12], Some("a"));
+            assert_eq!(asked(), [None], "{what}");
+            assert_eq!(data.others.get_untracked().known, 3, "they stay");
+            assert!(!data.others_are_new(), "they are asked for again");
+        }
+        cx.dispose();
     }
 
     /// The two count for themselves.
@@ -1319,6 +1483,7 @@ mod tests {
         assert!(asked().is_empty());
 
         // What is known stays till the first page is there again.
+        data.shows_others.set(true);
         data.ask_for_others_anew();
         assert_eq!(asked(), lapce(None));
         assert_eq!(others_of_rows(), [80, 79, 78]);

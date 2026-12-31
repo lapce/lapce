@@ -10,7 +10,6 @@ use floem::{
     views::{Decorators, PlaceholderTextClass, Stack},
 };
 
-use super::PADDING;
 use crate::{
     app::{field_icon, tooltip_label},
     command::LapceWorkbenchCommand,
@@ -20,6 +19,7 @@ use crate::{
     review::Step,
     text_field::{Composed, TextField},
     window_tab::{Focus, WindowTabData},
+    work_search,
 };
 
 /// What the field does to the list under it.
@@ -30,6 +30,10 @@ pub(super) enum Move {
     /// To where a list begins that is searched for something else.
     Anew,
 }
+
+/// What the button of the cross has beside its icon, and what stands between it and the field's end.
+const AROUND_CROSS: f64 = 10.0;
+const FROM_END: f64 = 3.0;
 
 type Moved = Box<dyn Fn(Move)>;
 
@@ -119,15 +123,16 @@ impl IntoView for SearchField {
             let moves = moves.clone();
             Rc::new(move |now: String| {
                 Effect::batch(|| {
-                    if search.write(now) {
+                    if work_search::write(search, now) {
                         moves.go(Move::Anew);
                     }
                 });
             })
         };
         let [of_escape, of_cross] = [change.clone(), change.clone()];
+        let is_empty = move || search.text().with(String::is_empty);
         let field = TextField::following(
-            move || search.text.get(),
+            move || search.text().get(),
             move |now| change(now),
             "Search branches and pull requests",
             FocusTarget::BranchSearch,
@@ -135,15 +140,18 @@ impl IntoView for SearchField {
         )
         .placeholder("Search by title, number, author")
         .composes_in(composed)
-        .selects_all(search.selects)
+        .selects_all(move || search.selects().get())
         .style(move |s| {
             let config = config.get();
-            let dim = config.color(LapceColor::PANEL_FOREGROUND_DIM);
+            let foreground = config.color(LapceColor::EDITOR_FOREGROUND);
+            let cross = config.ui.icon_size() as f64 + AROUND_CROSS + FROM_END;
             s.width_full()
-                .padding_horiz(8.0)
-                .padding_vert(3.0)
-                .color(config.color(LapceColor::EDITOR_FOREGROUND))
-                .class(PlaceholderTextClass, move |s| s.color(dim))
+                .padding_horiz(9.0)
+                .padding_vert(4.0)
+                .line_height(1.6)
+                .apply_if(!is_empty(), |s| s.padding_right(cross + 4.0))
+                .color(foreground)
+                .class(PlaceholderTextClass, move |s| s.color(foreground))
         });
         let before_the_field = EventCallbackConfig {
             phases: Phases::CAPTURE,
@@ -164,7 +172,7 @@ impl IntoView for SearchField {
                         }
                         FieldKey::ToList => to_list(),
                         FieldKey::Escape => {
-                            match search.text.with_untracked(String::is_empty) {
+                            match search.text().with_untracked(String::is_empty) {
                                 true => to_list(),
                                 false => of_escape(String::new()),
                             }
@@ -191,13 +199,12 @@ impl IntoView for SearchField {
             format!("By title, branch, number or author{key}")
         };
         let field = tooltip_label(config, field, tip)
-            .style(|s| s.flex_grow(1.0f32).flex_basis(0.0).min_width(0.0));
+            .style(|s| s.width_full().min_width(0.0));
         let empties = move || {
             of_cross(String::new());
-            search.has_keys.set(true);
+            search.has_keys().set(true);
             focus.set(Focus::Panel(PanelKind::Branches));
         };
-        let is_empty = move || search.text.with(String::is_empty);
         let cross = Stack::new()
             .children(field_icon(
                 || LapceIcons::CLOSE,
@@ -208,19 +215,19 @@ impl IntoView for SearchField {
                 config,
             ))
             .style(move |s| {
-                s.flex_shrink(0.0f32)
-                    .margin_left(4.0)
-                    // The row stays as high as it is without it.
-                    .margin_vert(-4.0)
+                s.absolute()
+                    .inset_top(0.0)
+                    .inset_bottom(0.0)
+                    .inset_right(FROM_END)
+                    .items_center()
                     .apply_if(is_empty(), |s| s.hide())
             });
-        Stack::horizontal().children((field, cross)).style(|s| {
-            s.width_full()
-                .flex_shrink(0.0f32)
-                .items_center()
-                .padding_horiz(PADDING)
-                .padding_vert(6.0)
-        })
+        let field = Stack::new()
+            .children((field, cross))
+            .style(|s| s.width_full());
+        Stack::new()
+            .children(field)
+            .style(|s| s.width_full().flex_shrink(0.0f32).padding(10.0))
     }
 }
 
