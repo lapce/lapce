@@ -332,14 +332,14 @@ fn make_branch<'a>(
     Ok(fetched)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::{
         fs,
-        io::{BufRead, BufReader, Write},
-        net::{TcpListener, TcpStream},
+        io::{BufRead, BufReader, Read, Write},
+        net::{Shutdown, TcpListener, TcpStream},
         path::{Path, PathBuf},
-        process::Command,
+        process::{Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -449,6 +449,11 @@ mod tests {
 
     const TOKEN: &str = "gho_never_kept";
 
+    /// As git's config and its shell take it on Windows too, where a "\\" is none of a path.
+    fn in_git(path: &Path) -> String {
+        path.to_str().unwrap().replace('\\', "/")
+    }
+
     /// A clone, and beside it what is at GitHub, by the paths of its addresses, with a pull request
     /// of a branch that only its own ref has.
     struct Setup {
@@ -465,12 +470,16 @@ mod tests {
             let mut repo = Repo::new();
             for name in ["lapce", "me", "mossy"] {
                 let folder = beside.path().join(name).join("lapce.git");
-                repo.git(&format!("clone -q --bare . {}", folder.display()));
+                repo.git(&format!("clone -q --bare . {}", in_git(&folder)));
             }
             for (name, url) in remotes {
                 repo.git(&format!("remote add {name} {url}"));
             }
-            let gh = beside.path().join("gh");
+            // Windows starts no script, but one of its own that hands it on.
+            let gh = match cfg!(windows) {
+                true => beside.path().join("gh.cmd"),
+                false => beside.path().join("gh"),
+            };
             let mut setup = Self {
                 repo,
                 gh: Gh::of_tests(gh.into(), Duration::from_secs(20)),
@@ -485,11 +494,13 @@ mod tests {
                 &format!(
                     "[credential]\nhelper = !{0}/theirs\n\
                      [credential \"http://127.0.0.1\"]\nhelper = !{0}/theirs\n",
-                    setup.beside.path().display()
+                    in_git(setup.beside.path())
                 ),
             );
-            let theirs = "cat | sed \"s/^/$1 /\" >> \"$(dirname \"$0\")/told\"\n";
+            let theirs = "while read -r line; do echo \"$1 $line\"; done \
+                >> \"${0%/*}/told\"\n";
             setup.program("theirs", theirs);
+            setup.write("gh.cmd", "@sh \"%~dp0gh\" %*\r\n");
             setup.signed_in(false);
             setup
         }
@@ -514,7 +525,11 @@ mod tests {
         /// Another test that starts a program meanwhile would have the file open for writing if it
         /// was written here, and then it does not start.
         fn program(&self, name: &str, text: &str) {
-            self.write("text", &format!("#!/bin/sh\n{text}"));
+            let text = format!("#!/bin/sh\n{text}");
+            if cfg!(windows) {
+                return self.write(name, &text);
+            }
+            self.write("text", &text);
             let words = "cat text > \"$0\" && chmod +x \"$0\"";
             let made = Command::new("sh")
                 .args(["-c", words, name])
@@ -528,7 +543,7 @@ mod tests {
             self.program(
                 "gh",
                 &format!(
-                    "cd \"$(dirname \"$0\")\"\n\
+                    "cd \"${{0%[/\\\\]*}}\"\n\
                      case \"$*\" in\n\
                      'auth token --hostname github.com') exit {end} ;;\n\
                      --version) echo 'gh version 2.88.1 (2026-03-12)' ;;\n\
@@ -559,7 +574,7 @@ mod tests {
         }
 
         fn at_files(&self) -> impl Fn() -> Command + use<> {
-            self.git(&format!("{}/", self.beside.path().display()))
+            self.git(&format!("{}/", in_git(self.beside.path())))
         }
 
         #[track_caller]
@@ -657,7 +672,7 @@ mod tests {
     #[test]
     fn the_ssh_of_the_person_is_used_and_asks_nobody() {
         let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
-        let folder = setup.beside.path().display().to_string();
+        let folder = in_git(setup.beside.path());
         setup.program(
             "ssh",
             &format!(
@@ -672,7 +687,9 @@ mod tests {
         let of_a_killed_one = format!("update-ref {FETCHED}1000-7-0 HEAD");
         setup.repo.git(&of_a_killed_one);
         assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
-        assert_eq!(setup.read("env"), "0 never lapce-has-nobody-to-ask\n");
+        let asks = if cfg!(windows) { "force" } else { "never" };
+        let told = format!("0 {asks} lapce-has-nobody-to-ask\n");
+        assert_eq!(setup.read("env"), told);
         assert_eq!(setup.follows("patch-1"), ["origin", "refs/pull/7/head"]);
     }
 
@@ -722,7 +739,7 @@ mod tests {
         let address = serve(setup.beside.path().to_path_buf());
         setup.program("window", "touch \"$(dirname \"$0\")/opened\"\n");
         let window = setup.beside.path().join("window");
-        let window = format!("config core.askPass {}", window.display());
+        let window = format!("config core.askPass {}", in_git(&window));
         setup.repo.git(&window);
         let git = setup.git(&address);
         let pr = pull_request(7, "patch-1");
@@ -773,12 +790,20 @@ mod tests {
     #[test]
     fn a_fetch_that_hangs_is_ended_with_all_that_it_started() {
         let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
-        let folder = setup.beside.path().display().to_string();
+        let folder = in_git(setup.beside.path());
+        // The shell of git for Windows has numbers of its own for what it starts.
+        let (group, second) = match cfg!(windows) {
+            true => (
+                format!("cat /proc/$$/winpid > {folder}/group"),
+                format!("cat /proc/$!/winpid >> {folder}/group"),
+            ),
+            false => (format!("ps -o pgid= -p $$ > {folder}/group"), String::new()),
+        };
         setup.program(
             "ssh",
             &format!(
-                "trap 'echo > {folder}/told' TERM\n\
-                 ps -o pgid= -p $$ > {folder}/group\nsleep 300 &\nsleep 300"
+                "trap 'echo > {folder}/told' TERM\n{group}\nsleep 300 &\n\
+                 {second}\nsleep 300"
             ),
         );
         setup
@@ -786,7 +811,9 @@ mod tests {
             .git(&format!("config core.sshCommand {folder}/ssh"));
         setup.repo.git("config ssh.variant simple");
         // Long enough for a loaded machine to start the ssh.
-        setup.stalls_after = Duration::from_secs(4);
+        // A shell starts slowly on Windows.
+        let limit = if cfg!(windows) { 10 } else { 4 };
+        setup.stalls_after = Duration::from_secs(limit);
         let git = setup.git("http://127.0.0.1:1/");
         let begun = Instant::now();
         let pr = pull_request(7, "patch-1");
@@ -794,8 +821,23 @@ mod tests {
         assert_eq!(host, None, "a login is not what is missing");
         assert_eq!(words, "GitHub has not answered for two minutes.");
         assert!(begun.elapsed() < Duration::from_secs(30));
-        assert_eq!(setup.read("told"), "\n", "it can take its files away");
-        let group = setup.read("group").trim().to_string();
+        let group = setup.read("group");
+        let mut left = left_of(group.trim());
+        // Windows gives no word on when one that was ended is gone.
+        let ended = Instant::now();
+        while !left.is_empty() && ended.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(100));
+            left = left_of(group.trim());
+        }
+        assert!(left.is_empty(), "{left:?}");
+        if cfg!(unix) {
+            assert_eq!(setup.read("told"), "\n", "it can take its files away");
+        }
+    }
+
+    /// Which processes of the group run still.
+    #[cfg(unix)]
+    fn left_of(group: &str) -> Vec<String> {
         assert!(!group.is_empty());
         let left = Command::new("ps")
             .args(["-A", "-o", "pgid=,stat=,command="])
@@ -804,18 +846,83 @@ mod tests {
         let left = String::from_utf8_lossy(&left.stdout).into_owned();
         let runs = |line: &&str| {
             let mut words = line.split_whitespace();
-            words.next() == Some(&group)
+            words.next() == Some(group)
                 && words.next().is_some_and(|state| !state.starts_with('Z'))
         };
-        let left: Vec<_> = left.lines().filter(runs).collect();
-        assert!(left.is_empty(), "{left:?}");
+        left.lines().filter(runs).map(str::to_string).collect()
+    }
+
+    /// Which of these processes run still, each with what started it.
+    #[cfg(windows)]
+    fn left_of(processes: &str) -> Vec<String> {
+        let all = crate::job::tests::running();
+        let ids = processes.lines().map(|id| id.trim().parse().unwrap());
+        let ids: Vec<u32> = ids.collect();
+        assert_eq!(ids.len(), 2, "{processes}");
+        let told = |(id, parent, name): &(u32, u32, String)| {
+            let above = all.iter().find(|(id, ..)| id == parent);
+            let above = above.map_or("gone", |(.., name)| name);
+            format!("{name} {id}, started by {parent}, which is {above}")
+        };
+        let left = all.iter().filter(|(id, ..)| ids.contains(id));
+        left.map(told).collect()
+    }
+
+    /// Gives the repositories under `root` as `git daemon` does, 250 KB in a second.
+    fn serve_slowly(root: PathBuf) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("git://{}/", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut to, _) = listener.accept().unwrap();
+            let mut from = to.try_clone().unwrap();
+            // "003agit-upload-pack /lapce/lapce.git\0host=127.0.0.1:1234\0"
+            let mut length = [0; 4];
+            from.read_exact(&mut length).unwrap();
+            let length = std::str::from_utf8(&length).unwrap();
+            let mut asked = vec![0; usize::from_str_radix(length, 16).unwrap() - 4];
+            from.read_exact(&mut asked).unwrap();
+            let asked = String::from_utf8(asked).unwrap();
+            let path = asked.split(['/', '\0']).skip(1).take(2);
+            let mut git = git_without_upkeep()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("config"))
+                .arg("upload-pack")
+                .arg(root.join(path.collect::<PathBuf>()))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .start()
+                .unwrap();
+            let mut answers = git.stdin.take().unwrap();
+            // Not `io::copy`, which gives nothing on Linux before the connection ends.
+            thread::spawn(move || {
+                let mut some = [0; 4096];
+                while let Ok(length @ 1..) = from.read(&mut some) {
+                    if answers.write_all(&some[..length]).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut text = git.stdout.take().unwrap();
+            let (begun, mut given) = (Instant::now(), 0);
+            let mut some = vec![0; 65536];
+            while let Ok(length @ 1..) = text.read(&mut some) {
+                given += length as u64;
+                let then = Duration::from_micros(given * 4);
+                thread::sleep(then.saturating_sub(begun.elapsed()));
+                if to.write_all(&some[..length]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(Shutdown::Both);
+            let _ = git.wait();
+        });
+        address
     }
 
     /// One that a slow line has, which tells how far it is.
     #[test]
     fn a_fetch_that_goes_on_is_waited_for() {
-        let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
-        let folder = setup.beside.path().display().to_string();
+        let mut setup = Setup::new(&[ORIGIN]);
         // Few objects, which git unpacks without a word if it is let.
         let mut random = 1_u64;
         let big = std::iter::repeat_with(|| {
@@ -830,25 +937,12 @@ mod tests {
         fs::write(tree.join("big"), big).unwrap();
         let github = setup.beside.path().join("lapce/lapce.git");
         let mut git_there = |words: &str| setup.repo.git_in(&github, words);
-        git_there(&format!("--work-tree={} add big", tree.display()));
+        git_there(&format!("--work-tree={} add big", in_git(&tree)));
         let tree = git_there("write-tree");
         let commit = git_there(&format!("commit-tree -p main -m x {tree}"));
         git_there(&format!("update-ref refs/pull/7/head {commit}"));
-        setup.program(
-            "ssh",
-            &format!(
-                "git-upload-pack {folder}/lapce/lapce.git | while\n\
-                 dd bs=65536 count=1 of={folder}/some 2>/dev/null\n\
-                 [ -s {folder}/some ]\n\
-                 do cat {folder}/some; sleep 0.25; done"
-            ),
-        );
-        setup
-            .repo
-            .git(&format!("config core.sshCommand {folder}/ssh"));
-        setup.repo.git("config ssh.variant simple");
         setup.stalls_after = Duration::from_secs(4);
-        let git = setup.git("http://127.0.0.1:1/");
+        let git = setup.git(&serve_slowly(setup.beside.path().to_path_buf()));
         let pr = pull_request(7, "patch-1");
         let begun = Instant::now();
         assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
@@ -863,7 +957,7 @@ mod tests {
         let hooks = setup.beside.path().join("hooks");
         fs::create_dir(&hooks).unwrap();
         setup.program("hooks/pre-auto-gc", words);
-        let hooks = format!("core.hooksPath={}", hooks.display());
+        let hooks = format!("core.hooksPath={}", in_git(&hooks));
         let git = setup.at_files();
         // As a person has it, who waits for it.
         let set = ["gc.auto=1", "gc.autoPackLimit=1", "gc.autoDetach=false"];
@@ -905,10 +999,27 @@ mod tests {
     }
 
     #[test]
+    fn no_branch_stays_that_cannot_follow_its_pull_request() {
+        let mut setup = Setup::new(&[ORIGIN]);
+        let git = setup.at_files();
+        let pr = pull_request(7, "patch-1");
+        // Another git writes the config.
+        let lock = setup.repo.root.join(".git/config.lock");
+        fs::write(&lock, "").unwrap();
+        let (words, host) = setup.fetch(&git, &pr).unwrap_err();
+        assert!(words.contains("config"), "{words}");
+        assert_eq!(host, None);
+        let is_there = "for-each-ref refs/heads/patch-1";
+        assert_eq!(setup.repo.git(is_there), "");
+        fs::remove_file(lock).unwrap();
+        assert_eq!(setup.fetch(&git, &pr).as_deref(), Ok("patch-1"));
+    }
+
+    #[test]
     fn no_branch_stays_where_git_makes_no_worktree() {
         let mut setup = Setup::new(&[("origin", "git@github.com:lapce/lapce.git")]);
         let github = setup.beside.path().join("lapce/lapce.git");
-        let ssh = format!("git-upload-pack '{}' #", github.display());
+        let ssh = format!("git-upload-pack '{}' #", in_git(&github));
         for (name, value) in [("ssh.variant", "simple"), ("core.sshCommand", &ssh)] {
             let opened = Repository::open(&setup.repo.root).unwrap();
             opened.config().unwrap().set_str(name, value).unwrap();

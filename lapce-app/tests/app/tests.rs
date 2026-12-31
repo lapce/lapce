@@ -1394,6 +1394,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("one_that_cannot_come_back_yet_does_once_there_is_room", crate::clean_up::one_that_cannot_come_back_yet_does_once_there_is_room),
     Test::headless_only("a_note_that_cannot_be_read_is_told_of_until_nobody_wants_it", crate::clean_up::a_note_that_cannot_be_read_is_told_of_until_nobody_wants_it),
     Test::headless_only("a_row_that_changes_loses_its_tick_and_says_why", crate::clean_up::a_row_that_changes_loses_its_tick_and_says_why),
+    Test::headless_only("a_snapshot_has_the_whole_of_a_change", crate::clean_up::a_snapshot_has_the_whole_of_a_change),
     Test::headless_only("a_shell_that_ends_with_its_tab_takes_no_tick", crate::clean_up::a_shell_that_ends_with_its_tab_takes_no_tick),
     Test::headless_only("text_that_lapce_alone_has_keeps_its_worktree", crate::clean_up::text_that_lapce_alone_has_keeps_its_worktree),
     Test::headless_only("a_folder_that_is_deleted_opens_in_no_window_tab", crate::clean_up::a_folder_that_is_deleted_opens_in_no_window_tab),

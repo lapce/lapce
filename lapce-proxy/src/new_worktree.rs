@@ -12,7 +12,9 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use git2::Repository;
-use lapce_core::{directory::Directory, process::Start};
+use lapce_core::directory::Directory;
+#[cfg(unix)]
+use lapce_core::process::Start;
 use lapce_rpc::{
     github::clean,
     source_control::{
@@ -20,6 +22,13 @@ use lapce_rpc::{
     },
 };
 
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+};
+
+#[cfg(windows)]
+use crate::job::Job;
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
     github,
@@ -204,14 +213,13 @@ pub(crate) fn run_git(
         .env("SSH_ASKPASS_REQUIRE", ask_by_program)
         .env("SSH_ASKPASS", "lapce-has-nobody-to-ask");
     of_no_repository(command);
-    outlive_lapce(command);
     // Not a pipe: writing into one that nobody reads any more would end git.
     let mut words = tempfile::tempfile()?;
     command
         .stdin(Stdio::null())
         .stdout(words.try_clone()?)
         .stderr(words.try_clone()?);
-    let mut git = match command.start() {
+    let mut git = match WithAll::start(command) {
         Ok(git) => git,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             bail!("Lapce needs the git command for this, and there is none.")
@@ -219,19 +227,19 @@ pub(crate) fn run_git(
         Err(err) => return Err(err.into()),
     };
     let status = match stalls_after {
-        None => git.wait()?,
+        None => git.program.wait()?,
         Some(limit) => {
             let mut written = 0;
             let mut since = Instant::now();
             loop {
-                if let Some(status) = git.try_wait()? {
+                if let Some(status) = git.program.try_wait()? {
                     break status;
                 }
                 let length = words.metadata()?.len();
                 if length != written {
                     (written, since) = (length, Instant::now());
                 } else if since.elapsed() >= limit {
-                    end_with_all(&mut git);
+                    git.end();
                     return Ok(None);
                 }
                 thread::sleep(Duration::from_millis(50));
@@ -241,30 +249,50 @@ pub(crate) fn run_git(
     Ok(Some((status, last_of(&mut words, stalls_after.is_some())?)))
 }
 
-/// Ends one of [`outlive_lapce`] and what it has started.
-fn end_with_all(git: &mut Child) {
-    #[cfg(unix)]
-    {
-        let group = -(git.id() as i32);
-        // SAFETY: it has no conditions. The group is still that of git, which is not waited for yet.
-        unsafe { libc::kill(group, libc::SIGTERM) };
-        // git takes away the files that it had begun.
-        thread::sleep(Duration::from_secs(1));
-        // SAFETY: as above.
-        unsafe { libc::kill(group, libc::SIGKILL) };
-    }
+/// A program that outlives Lapce, and that can be ended with all that it has started.
+struct WithAll {
+    program: Child,
     #[cfg(windows)]
-    {
-        let mut end = Command::new("taskkill");
-        end.args(["/T", "/F", "/PID", &git.id().to_string()]);
-        outlive_lapce(&mut end);
-        if let Err(err) = end.start_for_output() {
+    job: Job,
+}
+
+impl WithAll {
+    #[cfg(unix)]
+    fn start(command: &mut Command) -> io::Result<Self> {
+        outlive_lapce(command);
+        let program = command.start()?;
+        Ok(Self { program })
+    }
+
+    #[cfg(windows)]
+    fn start(command: &mut Command) -> io::Result<Self> {
+        let (program, job) = Job::start(command, OUTLIVES_LAPCE)?;
+        Ok(Self { program, job })
+    }
+
+    fn end(mut self) {
+        #[cfg(unix)]
+        {
+            let group = -(self.program.id() as i32);
+            // SAFETY: it has no conditions. The group is still that of the program, which is not
+            // waited for yet.
+            unsafe { libc::kill(group, libc::SIGTERM) };
+            // git takes away the files that it had begun.
+            thread::sleep(Duration::from_secs(1));
+            // SAFETY: as above.
+            unsafe { libc::kill(group, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        {
+            if let Err(err) = self.job.end() {
+                tracing::error!("{err:?}");
+            }
+            // It can be outside of the job.
+            let _ = self.program.kill();
+        }
+        if let Err(err) = self.program.wait() {
             tracing::error!("{err:?}");
         }
-        let _ = git.kill();
-    }
-    if let Err(err) = git.wait() {
-        tracing::error!("{err:?}");
     }
 }
 
@@ -581,12 +609,13 @@ pub(crate) fn outlive_lapce(command: &mut Command) {
 }
 
 #[cfg(windows)]
+const OUTLIVES_LAPCE: u32 = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+
+#[cfg(windows)]
 pub(crate) fn outlive_lapce(command: &mut Command) {
     use std::os::windows::process::CommandExt;
 
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    command.creation_flags(OUTLIVES_LAPCE);
 }
 
 #[cfg(test)]
