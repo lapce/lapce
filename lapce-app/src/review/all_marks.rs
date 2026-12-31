@@ -14,7 +14,10 @@ use super::{
     all_kept::{AllKept, WorkKept},
     comment::now,
     kept_folder::{Kept, Texts},
-    mark::{FileMarks, Given, Lines, MarkedTexts, Shown, ShownText, joined},
+    mark::{
+        FileMarks, Given, Lines, MarkedTexts, NEW, OLD, Shown, ShownLines,
+        ShownText, joined,
+    },
 };
 
 pub type AllMarks = AllKept<FileMarks>;
@@ -29,6 +32,21 @@ pub enum Act {
     TakeBack(Given),
     /// Lines that have lost their marks get them again.
     PutBack(Shown, [Lines; 2]),
+}
+
+impl Act {
+    /// The lines that it is about. There are none in a file that is marked as a whole.
+    pub fn lines(&self) -> ShownLines {
+        match self {
+            Self::TakeBack(given) => given.lines.clone(),
+            Self::Mark(shown, lines)
+            | Self::TakeOff(shown, lines)
+            | Self::PutBack(shown, lines) => [OLD, NEW].map(|side| {
+                let text = shown.texts[side].clone()?;
+                Some((text, lines[side].clone()))
+            }),
+        }
+    }
 }
 
 /// Something that a person did to the marks of a file. That is what is written, and not what came
@@ -389,7 +407,7 @@ mod tests {
     use super::*;
     use crate::review::{
         kept_folder::KeptFolder,
-        mark::{NEW, Reviewed, ids},
+        mark::{Reviewed, ids},
     };
 
     fn folder_in(folder: &Path) -> KeptFolder<FileMarks> {

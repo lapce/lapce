@@ -338,11 +338,12 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let is_open = lapce.with_app(|app| {
-        let tab = app.active_window_tab().unwrap();
-        tab.main_split.active_editor.get_untracked().is_some()
+    lapce.wait_until_app("it is open", |lapce| {
+        file_in_front(lapce).as_deref() == Some("kept.txt")
     });
-    assert!(!is_open, "no file is, till Enter");
+    lapce.settle();
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "ListBox \"Changed files\" focused"), "{o}");
     open_panel(&mut lapce);
     let is_there = |o: &str| rows(o).iter().any(|row| row.starts_with("*loose"));
     lapce.wait_for("the work of the new tab", is_there);
@@ -400,6 +401,15 @@ pub fn a_worktree_opens_in_a_tab_or_comes_to_the_front() {
     assert_eq!(reviewing(&lapce), on, "one that was there is as it was");
 }
 
+/// The name of the file that is open in the window tab in front.
+fn file_in_front(lapce: &Lapce) -> Option<String> {
+    lapce.with_app(|app| {
+        let tab = app.active_window_tab().unwrap();
+        let path = tab.main_split.active_path()?;
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    })
+}
+
 pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     let fixture = work_of_each_kind();
     let loose = beside(&fixture, "loose");
@@ -407,9 +417,11 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     for n in 0..60 {
         std::fs::write(loose.join(format!("new-{n:02}.txt")), "x\n").unwrap();
     }
-    // The third row, as over the files are other things in the new tab.
+    std::fs::write(loose.join("a-first.txt"), "x\n").unwrap();
+    // The fourth row, as over the files are other things in the new tab, and the first file opens by
+    // itself.
     let folder = fixture.workspace().to_path_buf();
-    for (name, ago) in [("later", -20), ("latest", -40)] {
+    for (name, ago) in [("later", -20), ("latest", -40), ("last", -60)] {
         branch(&folder, name, "main");
         commit(&folder, &format!("{name}.txt"), name, ago);
     }
@@ -417,9 +429,9 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     let is_loose = |row: &String| {
-        row.starts_with("loose: no branch, uncommitted changes, 61 added")
+        row.starts_with("loose: no branch, uncommitted changes, 62 added")
     };
-    let o = lapce.wait_for("all", |o| rows(o).get(2).is_some_and(is_loose));
+    let o = lapce.wait_for("all", |o| rows(o).get(3).is_some_and(is_loose));
     let row = nodes(&o).find(|node| node.starts_with("ListBoxOption \"loose\""));
     let (x, y, w, h) = bounds(row.unwrap()).unwrap();
     let click = |lapce: &mut Lapce| lapce.click_at(x + w / 2.0, y + h / 2.0);
@@ -436,17 +448,15 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     assert!(is_in_a_row(&o), "{y}: {o}");
     click(&mut lapce);
     lapce.settle();
-    let is_open = |lapce: &Lapce| {
-        lapce.with_app(|app| {
-            let tab = app.active_window_tab().unwrap();
-            tab.main_split.active_editor.get_untracked().is_some()
-        })
-    };
-    assert!(!is_open(&lapce));
-    // A click of its own there opens it.
+    lapce.wait_until_app("the first file", |lapce| {
+        file_in_front(lapce).as_deref() == Some("a-first.txt")
+    });
+    // A click of its own there opens the one that it is at.
     pass_time(&mut lapce, 1000);
     click(&mut lapce);
-    lapce.wait_until_app("the file", is_open);
+    lapce.wait_until_app("the file", |lapce| {
+        file_in_front(lapce).is_some_and(|name| name != "a-first.txt")
+    });
 
     // The tab is there now, with a file open and the keys on the list.
     let has_keys = "ListBox \"Changed files\" focused";

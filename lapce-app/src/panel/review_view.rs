@@ -38,7 +38,7 @@ use crate::{
     panel::review_folder::{DEEPER, FolderRow},
     review::{
         ReviewAnswer, ReviewData, Step, UNCOMMITTED, base_name,
-        comment_list::{CommentList, bar_of_keys},
+        comment_list::{CommentList, NoteInPanel, bar_of_keys},
         file_rows::FileRows,
         file_tree::{FileRow, RowKey},
         mark::Reviewed,
@@ -119,6 +119,7 @@ impl IntoView for ReviewPanel {
             .on_choose(move || {
                 command.send(LapceWorkbenchCommand::ReviewChooseBase)
             });
+        let note = NoteInPanel::new(&review, true, config).into_view();
         let comments = CommentList::new(review.clone(), common).panel_width(width);
         let in_place_of_list = {
             let review = review.clone();
@@ -293,7 +294,7 @@ impl IntoView for ReviewPanel {
                 .apply_if(in_place_of_list.with(Option::is_some), |s| s.hide())
         });
         Stack::new()
-            .children((head, comments, message, list))
+            .children((head, comments, note, message, list))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
                 let now = event.new_box.width();
                 if width.get_untracked() != now {

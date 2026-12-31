@@ -213,7 +213,7 @@ fn sequences_seen(lapce: &mut Lapce) -> Vec<(usize, &'static str, Seen)> {
     all
 }
 
-fn key_event(key: char) -> KeyEvent {
+pub fn key_event(key: char) -> KeyEvent {
     let is_capital = key.is_uppercase();
     KeyEvent {
         event: KeyboardEvent {

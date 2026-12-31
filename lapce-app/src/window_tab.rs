@@ -25,7 +25,9 @@ use floem::{
     },
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
-    views::editor::{core::buffer::rope_text::RopeText, text::SystemClipboard},
+    views::editor::{
+        core::buffer::rope_text::RopeText, id::EditorId, text::SystemClipboard,
+    },
     window::Window,
 };
 use im::HashMap;
@@ -33,7 +35,7 @@ use indexmap::IndexMap;
 use itertools::Itertools;
 use lapce_core::{
     command::{EditCommand, FocusCommand},
-    cursor::CursorAffinity,
+    cursor::{CursorAffinity, CursorMode},
     directory::Directory,
     mode::{Mode, Modes},
     process::Start as _,
@@ -815,6 +817,7 @@ impl WindowTabData {
         }
         window_tab_data.review.follow_asked(cx);
         window_tab_data.review.follow_front(cx);
+        window_tab_data.review.follow_first_open(cx);
 
         {
             let focus = window_tab_data.common.focus;
@@ -1023,7 +1026,12 @@ impl WindowTabData {
     ) {
         use LapceWorkbenchCommand::*;
         if cmd.on_text() == OnText::Edits && self.common.is_reviewing_untracked() {
-            self.refuse_edit();
+            // Of the others none is about the text.
+            let is_of_the_text = matches!(cmd, ChangeFileLineEnding | ReplaceNext);
+            let editor = self.main_split.active_editor.get_untracked();
+            let why = editor.filter(|_| is_of_the_text);
+            let why = why.and_then(|editor| editor.read_only());
+            self.refuse_edit(why.unwrap_or(ReadOnly::InReview));
             return;
         }
         match cmd {
@@ -1462,9 +1470,16 @@ impl WindowTabData {
             }
             ChangeFileLineEnding => {
                 let editor = self.main_split.active_editor.get_untracked();
-                if let Some(editor) = editor.filter(|on| on.doc().is_of_both())
-                    && let Some(why) = editor.read_only()
-                {
+                let why = editor.as_ref().and_then(|editor| {
+                    editor.doc().content.with_untracked(|content| match content {
+                        DocContent::History(_) => {
+                            Some(editor.read_only().unwrap_or(ReadOnly::Old))
+                        }
+                        DocContent::Both { .. } => editor.read_only(),
+                        _ => None,
+                    })
+                });
+                if let Some((editor, why)) = editor.zip(why) {
                     editor.show_note(Why::ReadOnly(why));
                     return;
                 }
@@ -2169,7 +2184,7 @@ impl WindowTabData {
             InternalCommand::RunCodeAction { plugin_id, action } => {
                 self.main_split.run_code_action(plugin_id, action);
             }
-            InternalCommand::RefuseEdit => self.refuse_edit(),
+            InternalCommand::RefuseEdit => self.refuse_edit(ReadOnly::InReview),
             InternalCommand::ChooseTerminal => {
                 self.palette.run(PaletteKind::SendTo);
             }
@@ -2988,7 +3003,7 @@ impl WindowTabData {
                 _ if !keypress.is_in_a_sequence() => told.set(None),
                 _ => {}
             }
-            self.leave_caret_note();
+            self.begin_act();
         }
         let focus = self.common.focus.get_untracked();
         let handle = match focus {
@@ -3321,7 +3336,7 @@ impl WindowTabData {
         self.source_control.branch.with(|branch| !branch.is_empty())
     }
 
-    /// Shows the Review panel, and leaves the focus where it is.
+    /// Shows the Review panel, and leaves the focus where it is unless that panel is covered by it.
     fn turn_review_on(&self) {
         if !Effect::untrack(|| self.can_review()) {
             let message = ShowMessageParams {
@@ -3334,10 +3349,12 @@ impl WindowTabData {
         self.begin_review();
     }
 
-    /// Has review on from the start, before git is looked at, and the keys in its list.
+    /// Has review on from the start, before git is looked at, with the keys in its list, at the first
+    /// file that is not reviewed.
     pub(crate) fn open_in_review(&self) {
         self.begin_review();
         self.common.focus.set(Focus::Panel(PanelKind::Review));
+        self.review.show_first_open();
     }
 
     fn begin_review(&self) {
@@ -3352,8 +3369,17 @@ impl WindowTabData {
             editor.cancel_completion();
             editor.cancel_inline_completion();
         }
-        self.common.reviewing.set(Some(Reviewing { panel_before }));
+        let had_keys = panel_before.is_some_and(|kind| self.is_panel_focused(kind));
+        self.common.reviewing.set(Some(Reviewing {
+            panel_before,
+            had_keys,
+        }));
         self.panel.show_panel(&review);
+        if let Focus::Panel(kind) = self.common.focus.get_untracked()
+            && !self.panel.is_panel_visible(&kind)
+        {
+            self.common.focus.set(Focus::Panel(review));
+        }
     }
 
     /// Goes to the folder of `work`, which has it for this window as it is. For a branch without one
@@ -3422,46 +3448,47 @@ impl WindowTabData {
     /// `restores_panel`: the panel that Review took the place of is back, if Review is still in
     /// front.
     pub fn turn_review_off(&self, restores_panel: bool) {
-        let Some(Reviewing { panel_before }) = self.common.reviewing.get_untracked()
-        else {
+        let Some(before) = self.common.reviewing.get_untracked() else {
             return;
         };
         self.common.reviewing.set(None);
         self.common.caret_note.set(None);
         if restores_panel {
-            self.restore_panel(panel_before);
+            self.restore_panel(before);
         }
         let list_is_in_front = self.panel.is_panel_visible(&PanelKind::Review);
         self.main_split.turn_back(list_is_in_front);
     }
 
-    fn restore_panel(&self, panel_before: Option<PanelKind>) {
+    fn restore_panel(&self, before: Reviewing) {
         let review = PanelKind::Review;
         if !self.panel.is_panel_visible(&review) {
             return;
         }
         let had_focus = self.is_panel_focused(review);
-        match panel_before {
+        match before.panel_before {
             Some(kind) => self.panel.show_panel(&kind),
             None => self.panel.hide_panel(&review),
         }
         if had_focus && !self.panel.is_panel_visible(&review) {
-            self.common.focus.set(Focus::Workbench);
+            let back = before.panel_before.filter(|_| before.had_keys);
+            let focus = back.map_or(Focus::Workbench, Focus::Panel);
+            self.common.focus.set(focus);
         }
     }
 
     /// Says that nothing is edited: under the caret, or in a message if no editor has the focus.
-    fn refuse_edit(&self) {
+    fn refuse_edit(&self, why: ReadOnly) {
         let editor = self.main_split.active_editor.get_untracked();
         let editor =
             editor.filter(|_| self.common.focus.get_untracked() == Focus::Workbench);
         if let Some(editor) = editor {
-            editor.show_note(Why::ReadOnly(ReadOnly::InReview));
+            editor.show_note(Why::ReadOnly(why));
             return;
         }
         let message = ShowMessageParams {
             typ: lsp_types::MessageType::INFO,
-            message: ReadOnly::InReview.words().to_string(),
+            message: why.words().to_string(),
         };
         let is_told = self.messages.with_untracked(|all| {
             all.iter().any(|of| of.message.message == message.message)
@@ -3530,12 +3557,55 @@ impl WindowTabData {
         editor.comment(|comments| comments.comment(&editor));
     }
 
+    /// The selection that a comment was opened on in review ends as that closes.
+    fn end_selections_of_comments(&self, cx: Scope) {
+        struct Opened {
+            comment: String,
+            editor: EditorId,
+            mode: Option<CursorMode>,
+        }
+        let commented = self.common.commented;
+        let editors = self.main_split.editors;
+        cx.create_effect(move |before: Option<Option<Opened>>| {
+            let now = commented.open();
+            let mode_in = |editor| {
+                let editor = editors.editor_untracked(editor)?;
+                let mode = editor.cursor().with_untracked(|c| c.mode.clone());
+                Some((editor, mode))
+            };
+            let before = before.flatten();
+            if let Some(before) = &before
+                && now.as_ref().is_none_or(|now| now.id() != before.comment)
+                && let Some((editor, mode)) = mode_in(before.editor)
+                && before.mode.as_ref() == Some(&mode)
+            {
+                Effect::untrack(|| editor.end_selection_to_read());
+            }
+            let now = now?;
+            Some(match before {
+                Some(before)
+                    if before.comment == now.id() && before.editor == now.editor =>
+                {
+                    before
+                }
+                _ => Opened {
+                    comment: now.id().to_string(),
+                    editor: now.editor,
+                    mode: mode_in(now.editor)
+                        .filter(|_| now.is_on_selection)
+                        .map(|(_, mode)| mode),
+                },
+            })
+        });
+    }
+
     /// The open comment closes as another editor comes to the front, unless that has taken the place
     /// of its own, and as it is shown in no text any more. With another file the deleted ones of the
     /// one before cannot be brought back.
     fn follow_comments(&self, cx: Scope) {
         let commented = self.common.commented;
         commented.follow_open(cx);
+        self.end_selections_of_comments(cx);
         let main_split = self.main_split.clone();
         cx.create_effect(move |before: Option<Option<PathBuf>>| {
             let editor = main_split.active_editor.get();
@@ -3582,12 +3652,29 @@ impl WindowTabData {
         });
     }
 
-    /// A key or a press of the pointer takes the note under the caret away, and that in the list.
+    /// Begins with a key or a press of the pointer, which takes a note away, and ends what was still
+    /// to come of the act before.
+    pub fn begin_act(&self) {
+        self.review.begin_act();
+        self.leave_caret_note();
+    }
+
+    /// As [`Self::begin_act`] for a key, before a list or a field takes it. A note under the caret
+    /// goes as Lapce hears the key, which can ask what it was.
+    pub fn begin_act_by_key<'a>(&self, event: impl Into<EventRef<'a>> + Copy) {
+        // Shift is held for the key that comes.
+        if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
+            self.review.begin_act();
+            self.review.leave_note_in_panel();
+        }
+    }
+
+    /// Takes the note under the caret away, and that in the panel.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);
         }
-        self.review.leave_note_in_list();
+        self.review.leave_note_in_panel();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.

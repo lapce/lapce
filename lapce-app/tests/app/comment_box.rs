@@ -24,11 +24,14 @@ use lapce_app::{
         commented::NoComment,
     },
     window::WindowData,
-    window_tab::Focus,
+    window_tab::{Focus, WindowTabData},
 };
 use lapce_core::{
-    buffer::rope_text::RopeText, command::EditCommand, cursor::CursorAffinity,
-    editor::EditType, selection::Selection,
+    buffer::rope_text::RopeText,
+    command::EditCommand,
+    cursor::{CursorAffinity, CursorMode},
+    editor::EditType,
+    selection::Selection,
 };
 use lapce_rpc::source_control::ReviewFile;
 
@@ -982,6 +985,147 @@ pub fn c_on_the_same_selection_opens_the_same_comment() {
     press(&mut lapce, "Escape");
     assert_eq!(texts(&lapce)[0].len(), 4);
     assert_eq!(texts(&lapce)[1], "three");
+}
+
+/// The caret stays at the end that it was at.
+fn a_selection_ends_with_its_comment(fixture: Fixture) {
+    let mut lapce = in_review(fixture);
+    let selected = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = active(tab);
+            let line_of = |offset| editor.editor.line_of_offset(offset) + 1;
+            editor.cursor().with_untracked(|cursor| match &cursor.mode {
+                CursorMode::Visual { start, end, .. } => {
+                    (line_of(*start), line_of(*end))
+                }
+                CursorMode::Normal { offset, .. } => {
+                    (line_of(*offset), line_of(*offset))
+                }
+                CursorMode::Insert(selection) => {
+                    let of = selection.regions()[0];
+                    (line_of(of.start), line_of(of.end))
+                }
+            })
+        })
+    };
+    for (written, end) in [("why", "Escape"), ("", "Escape")] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+        for key in ["v", "j", "j"] {
+            press(&mut lapce, key);
+        }
+        assert_eq!(selected(&lapce), (17, 19));
+        press(&mut lapce, "c");
+        assert_eq!(selected(&lapce), (17, 19), "it shows what it is about");
+        lapce.type_keys(written);
+        press(&mut lapce, end);
+        assert_eq!(selected(&lapce), (19, 19), "{written:?}");
+        press(&mut lapce, "k");
+        assert_eq!(selected(&lapce), (18, 18), "{written:?}");
+    }
+    assert_eq!(texts(&lapce), ["why"]);
+}
+
+/// The selected lines of the text in front, from 1, and the column that it ends at.
+fn selection(lapce: &Lapce) -> ((usize, usize), (usize, usize)) {
+    read_first_tab(lapce, |tab| {
+        let editor = active(tab);
+        editor
+            .cursor()
+            .with_untracked(|cursor| {
+                let CursorMode::Insert(selection) = &cursor.mode else {
+                    panic!("{:?}", cursor.mode);
+                };
+                let of = selection.regions()[0];
+                [of.start, of.end].map(|at| {
+                    let (line, col) = editor.editor.offset_to_line_col(at);
+                    (line + 1, col)
+                })
+            })
+            .into()
+    })
+}
+
+/// The lines are those of the caret and not of the end of the selection, which is at the start of a
+/// line that has nothing of it.
+pub fn a_selection_by_shift_ends_with_the_caret_where_it_was() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 21);
+    for _ in 0..2 {
+        lapce.press_key("ArrowDown", &["shift"]);
+    }
+    lapce.settle();
+    assert_eq!(selection(&lapce), ((21, 0), (23, 0)));
+    press(&mut lapce, "c");
+    press(&mut lapce, "Escape");
+    let end = "a.txt 22".len();
+    assert_eq!(selection(&lapce), ((22, end), (22, end)));
+}
+
+pub fn a_selection_that_is_made_beside_a_comment_stays() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+    for key in ["v", "j"] {
+        press(&mut lapce, key);
+    }
+    press(&mut lapce, "c");
+    lapce.type_keys("why");
+    let select = |tab: &WindowTabData| {
+        let editor = active(tab);
+        let [start, end] = [29, 30].map(|line| editor.editor.offset_of_line(line));
+        let mut cursor = editor.cursor().get_untracked();
+        cursor.mode = CursorMode::Insert(Selection::region(
+            start,
+            end,
+            CursorAffinity::Backward,
+        ));
+        editor.cursor().set(cursor);
+    };
+    read_first_tab(&lapce, select);
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["why"]);
+    assert_eq!(selection(&lapce), ((30, 0), (31, 0)));
+}
+
+/// The button of another line opens one that is not on the selection.
+pub fn a_selection_ends_with_no_other_comment_than_its_own() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    let select = |lapce: &mut Lapce| {
+        put(lapce, DiffView::SideBySide, Side::Right, 17);
+        lapce.press_key("ArrowDown", &["shift"]);
+        lapce.settle();
+    };
+    let press_at = |lapce: &mut Lapce, line| {
+        let (x, y) = point_of(lapce, line);
+        move_pointer(lapce, x, y);
+        lapce.settle();
+        lapce.click_node(BUTTON);
+        lapce.settle();
+    };
+    let selected = ((17, 0), (18, 0));
+    select(&mut lapce);
+    press_at(&mut lapce, 22);
+    lapce.type_keys("why");
+    press(&mut lapce, "Escape");
+    assert_eq!(texts(&lapce), ["why"]);
+    assert_eq!(selection(&lapce), selected);
+
+    press(&mut lapce, "c");
+    lapce.type_keys("on it");
+    assert_eq!(selection(&lapce), selected, "it stays till then");
+    // As a press on a comment does, with this one open.
+    read_first_tab(&lapce, |tab| active(tab).comment_on_line(23));
+    lapce.settle();
+    let end = "a.txt 17".len();
+    assert_eq!(selection(&lapce), ((17, end), (17, end)));
+}
+
+pub fn a_selection_ends_as_its_comment_is_written_or_left() {
+    a_selection_ends_with_its_comment(files(&["a.txt"], &[]));
+}
+
+pub fn a_selection_ends_as_its_comment_is_written_or_left_in_vims_style() {
+    let fixture = files(&["a.txt"], &[]).settings(MODAL);
+    a_selection_ends_with_its_comment(fixture);
 }
 
 /// Opens a file of Review's list.

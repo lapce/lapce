@@ -96,6 +96,8 @@ pub enum Why {
         is_on_a_change: bool,
     },
     NothingToUndo,
+    /// A mark in this file, which is not in the list any more.
+    UndoneIn(String),
 }
 
 /// A function by its name, if it has one.
@@ -155,6 +157,12 @@ impl Why {
                 None => "Nothing has changed in this function.",
             },
             Why::NothingToUndo => "Nothing to undo.",
+            Why::UndoneIn(name) => {
+                let name = some_of(std::slice::from_ref(name));
+                return Cow::Owned(format!(
+                    "Undone in {name}, which is not in the list now."
+                ));
+            }
             Why::NotSavedYet { sends: false } => {
                 "Not copied: the comments could not be saved, and have no numbers yet."
             }
@@ -162,7 +170,11 @@ impl Why {
                 "Not sent: the comments could not be saved, and have no numbers yet."
             }
             Why::NotSent(why) => {
-                return Cow::Owned(format!("Copied, not sent: {}.", why.words()));
+                return Cow::Owned(format!(
+                    "Copied, not sent: {}.{}",
+                    why.words(),
+                    why.way_out()
+                ));
             }
             Why::NoAnswer => {
                 "No answer from the terminal. Copied, but look there before you paste."
