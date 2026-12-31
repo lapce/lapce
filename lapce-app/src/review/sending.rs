@@ -235,6 +235,14 @@ impl Sending {
         })
     }
 
+    /// All window tabs, those of the window of `tab` first.
+    pub fn all_tabs(
+        &self,
+        tab: WindowTabId,
+    ) -> impl Iterator<Item = Rc<WindowTabData>> + use<> {
+        self.tabs(tab).into_iter().map(|(_, _, tab)| tab)
+    }
+
     /// Those of the window of `tab` first.
     fn tabs(&self, tab: WindowTabId) -> Vec<(WindowId, usize, Rc<WindowTabData>)> {
         let windows = self.windows.get_untracked();

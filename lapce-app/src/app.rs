@@ -32,8 +32,8 @@ use floem::{
     prelude::SignalTrack,
     reactive::ChannelSignal,
     reactive::{
-        Effect, Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
-        SignalWith,
+        Effect, Memo, RcRwSignal, ReadSignal, RwSignal, Scope, SignalGet,
+        SignalUpdate, SignalWith,
     },
     style::{
         AlignItems, CursorStyle, Display, FlexDirection, JustifyContent, Position,
@@ -102,6 +102,7 @@ use crate::{
     keymap::keymap_view,
     keypress::{KeyPressData, keymap::KeyMap},
     listener::Listener,
+    looking::InFront,
     main_split::{
         SplitContent, SplitData, SplitDirection, SplitMoveDirection, TabCloseKind,
         dispose_after_update,
@@ -120,7 +121,7 @@ use crate::{
     quit::Leaving,
     review::{
         all_comments::AllComments, all_marks::AllMarks, folds::AllFolds,
-        sending::Sending,
+        kept_work::AllKeptWork, sending::Sending,
     },
     settings::{settings_view, theme_color_settings_view},
     status::status,
@@ -246,6 +247,9 @@ pub struct AppData {
     pub sending: Sending,
     pub clean_ups: AllCleanUps,
     pub folds: AllFolds,
+    pub kept_work: AllKeptWork,
+    /// The work in front of a person, in whichever window.
+    pub work_in_front: RcRwSignal<Option<InFront>>,
 }
 
 impl AppData {
@@ -323,6 +327,8 @@ impl AppData {
             ),
             clean_ups: AllCleanUps::new(scope, windows),
             folds: AllFolds::new(db.comments_folder()),
+            kept_work: AllKeptWork::new(db.comments_folder()),
+            work_in_front: RcRwSignal::new(None),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
         {
@@ -520,6 +526,7 @@ impl AppData {
         self.comments.flush();
         self.marks.flush();
         self.folds.flush();
+        self.kept_work.flush();
         self.end_compositions();
         if let Err(err) = LapceDb::global().save_app_now(self) {
             tracing::error!("{:?}", err);
@@ -618,6 +625,7 @@ impl AppData {
                     self.comments.flush();
                     self.marks.flush();
                     self.folds.flush();
+                    self.kept_work.flush();
                     if let Err(err) = db.save_app_now(self) {
                         tracing::error!("{:?}", err);
                     }
@@ -823,6 +831,8 @@ impl AppData {
             self.sending.clone(),
             self.clean_ups.clone(),
             self.folds.clone(),
+            self.kept_work.clone(),
+            self.work_in_front.clone(),
         );
 
         {

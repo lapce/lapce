@@ -11,7 +11,10 @@ use std::{
 
 use floem::{
     Timer,
-    reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith},
+    reactive::{
+        Effect, RcRwSignal, RwSignal, Scope, SignalGet, SignalTrack, SignalUpdate,
+        SignalWith,
+    },
 };
 use floem_store::{Field, Store};
 use lapce_rpc::{
@@ -26,7 +29,14 @@ use lapce_rpc::{
     },
 };
 
-use crate::work_search::{Query, WorkSearch};
+use crate::{
+    box_in_the_list::TurnedBoxes,
+    looking::InFront,
+    review::kept_work::{
+        Content, Dot, KeptOfRepository, KeptWork, PullRequestThen, Seen,
+    },
+    work_search::{Query, WorkSearch},
+};
 
 /// How often its clock goes on.
 const TICK: Duration = Duration::from_secs(30);
@@ -98,6 +108,10 @@ pub struct WorkRow {
     pub makes_worktree: bool,
     /// Whether it is one of all that are open and nothing to who is signed in.
     pub is_others: bool,
+    /// Whether it has changed since one looked at it.
+    pub has_changed: bool,
+    /// Whether all of its lines are reviewed.
+    pub is_reviewed: bool,
 }
 
 /// The pull requests that are nothing to who is signed in.
@@ -147,6 +161,23 @@ impl WorkRow {
             && (is_merged || !has_changes && pr.not_pushed.unwrap_or(0) == 0)
     }
 
+    /// Has it say what is new since `kept`. That is not of what is merged.
+    fn has_signs(
+        &mut self,
+        kept: Option<&KeptWork>,
+        pull_request: &PullRequestThen,
+    ) {
+        let Some(git) = self.git.as_ref().filter(|_| !self.is_done()) else {
+            return;
+        };
+        let content = git.content.as_ref().map(Content::from);
+        let looked = kept.and_then(|kept| kept.looked.as_ref());
+        let reviewed = kept.and_then(|kept| kept.reviewed.as_ref());
+        let dot = KeptWork::dot(looked, content.as_ref(), pull_request);
+        self.has_changed = dot == Dot::Shown;
+        self.is_reviewed = KeptWork::is_reviewed(reviewed, content.as_ref());
+    }
+
     pub fn is_closed(&self) -> bool {
         let state = self.pull_request.as_ref().map(|pr| pr.of.state);
         state == Some(PullRequestState::Closed)
@@ -164,6 +195,8 @@ struct Listed {
 #[derive(Default)]
 struct Told {
     work: Vec<ListedWork>,
+    /// Whether what is told of from now on has come since.
+    is_all: bool,
     github: Vec<FromGithub>,
     /// Those of the branches that are here.
     of_branches: Vec<OfBranch>,
@@ -259,6 +292,30 @@ impl Told {
         made.chain(told).collect()
     }
 
+    /// The pull request that each branch has now.
+    fn pull_requests_then(&self) -> impl Fn(&WorkName) -> PullRequestThen + use<> {
+        let is_told = !self.github.is_empty()
+            && self.github.iter().all(|from| from.answered.is_some());
+        let one = |(branch, (id, _)): (&String, (PullRequestId, _))| {
+            let GithubRepository { host, owner, name } = id.repository;
+            let one = format!("{host}/{owner}/{name}#{}", id.number);
+            (branch.clone(), one)
+        };
+        let ones: HashMap<_, _> =
+            self.ids_of_branches().into_iter().map(one).collect();
+        move |name| {
+            let one = match name {
+                WorkName::Branch(name) => ones.get(name).cloned(),
+                WorkName::Commit(_) => None,
+            };
+            match one {
+                Some(one) => PullRequestThen::One(one),
+                None if is_told => PullRequestThen::None,
+                None => PullRequestThen::NotTold,
+            }
+        }
+    }
+
     fn pull_requests(&self) -> HashMap<String, PullRequest> {
         let of = |(branch, (id, _)): (&String, (PullRequestId, _))| {
             let mut github = self.github.iter();
@@ -343,6 +400,8 @@ impl Told {
                     makes_worktree: self.makes_worktree_of(&id),
                     id,
                     is_others: false,
+                    has_changed: false,
+                    is_reviewed: false,
                 }
             })
             .collect();
@@ -358,6 +417,8 @@ impl Told {
                     pull_request: Some(pr),
                     makes_worktree: self.makes_worktree.contains(&id),
                     is_others: false,
+                    has_changed: false,
+                    is_reviewed: false,
                     id,
                 }
             })
@@ -400,6 +461,8 @@ impl Told {
                         pull_request,
                         makes_worktree: self.makes_worktree.contains(&id),
                         is_others: true,
+                        has_changed: false,
+                        is_reviewed: false,
                         id,
                     }
                 })
@@ -537,6 +600,14 @@ pub struct AllWorkData {
     pub search: Field<WorkSearch>,
     /// What starts GitHub's own command on the machine of the repository.
     pub gh: RwSignal<String>,
+    /// What was looked at and reviewed of all of it.
+    pub(crate) kept: RwSignal<Option<KeptOfRepository>>,
+    /// The work in front of a person, in whichever window, which has no dot.
+    pub(crate) in_front: RcRwSignal<Option<InFront>>,
+    /// Why a key in the list did nothing, till the next one.
+    pub note: RwSignal<Option<&'static str>>,
+    /// What a person did to the boxes in the list, the last at the end.
+    pub(crate) turned: TurnedBoxes,
     told: Rc<RefCell<Told>>,
     tick: Rc<Cell<Option<Timer>>>,
     asks_again: Rc<Cell<Option<Timer>>>,
@@ -550,11 +621,25 @@ pub struct AllWorkData {
     look_out: Rc<Cell<Option<[Timer; 2]>>>,
     /// Shows what came, once for all that comes in the same turn of the window.
     shows_soon: Rc<Cell<Option<Timer>>>,
+    /// Whether some came that what is kept has not been told of.
+    has_news: Rc<Cell<bool>>,
     cx: Scope,
     proxy: ProxyRpcHandler,
 }
 
 impl AllWorkData {
+    /// With what is kept of the work.
+    pub fn kept(mut self, kept: RwSignal<Option<KeptOfRepository>>) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    /// With what all windows know to be in front of a person.
+    pub fn in_front(mut self, in_front: RcRwSignal<Option<InFront>>) -> Self {
+        self.in_front = in_front;
+        self
+    }
+
     pub fn new(cx: Scope, proxy: ProxyRpcHandler) -> Self {
         let (rows, search) = cx.enter(|| {
             let listed = Store::new(Listed::default());
@@ -571,6 +656,10 @@ impl AllWorkData {
             looked: cx.create_rw_signal(Looked::default()),
             search,
             gh: cx.create_rw_signal("gh".to_string()),
+            kept: cx.create_rw_signal(None),
+            in_front: RcRwSignal::new(None),
+            note: cx.create_rw_signal(None),
+            turned: TurnedBoxes::default(),
             told: Rc::default(),
             tick: Rc::default(),
             asks_again: Rc::default(),
@@ -579,6 +668,7 @@ impl AllWorkData {
             is_covered: cx.create_rw_signal(false),
             look_out: Rc::default(),
             shows_soon: Rc::default(),
+            has_news: Rc::default(),
             cx,
             proxy,
         }
@@ -668,6 +758,7 @@ impl AllWorkData {
         });
         let data = self.clone();
         cx.create_effect(move |_| {
+            data.is_in_sight.set(is_seen.get());
             if is_seen.get() {
                 data.proxy.ask_github();
                 if data.shows_others.get_untracked() && !data.others_are_new() {
@@ -683,6 +774,111 @@ impl AllWorkData {
                 timer.cancel();
             }
         });
+    }
+
+    /// Has the rows follow what is kept.
+    pub(crate) fn follow_kept(&self, cx: Scope) {
+        let kept = self.kept;
+        let is_read = cx.create_memo(move |_| {
+            kept.with(|kept| {
+                kept.as_ref()?.all().with(Option::is_some).then_some(())
+            })
+        });
+        let data = self.clone();
+        cx.create_effect(move |_| {
+            // Another repository has others.
+            if kept.with(Option::is_some) && is_read.get().is_some() {
+                data.are_there();
+                data.take_news(true);
+            }
+        });
+        let data = self.clone();
+        let in_front = cx.create_memo(move |_| data.name_in_front());
+        let data = self.clone();
+        cx.create_effect(move |_| {
+            in_front.track();
+            kept.with(|kept| {
+                if let Some(kept) = kept {
+                    kept.all().track();
+                }
+            });
+            data.show();
+        });
+    }
+
+    /// The work of this repository that a person has in front.
+    fn name_in_front(&self) -> Option<WorkName> {
+        let kept = self.kept.get()?;
+        self.in_front.with(|in_front| {
+            let it = in_front.as_ref().filter(|it| it.kept.is_same(&kept))?;
+            Some(it.name.clone())
+        })
+    }
+
+    /// Once some of them are told.
+    fn are_there(&self) {
+        let is_told = self
+            .repository
+            .with_untracked(|known| matches!(known, Some(Ok(_))));
+        if let Some(kept) = self.kept.get_untracked().filter(|_| is_told) {
+            let told = self.told.borrow();
+            let names: Vec<_> =
+                told.work.iter().map(|work| work.name.clone()).collect();
+            kept.are_there(names, told.is_all);
+        }
+    }
+
+    /// Takes over what needs no dot. `is_of_git` if the contents are news: those of before can be
+    /// older than what another list has told.
+    fn take_news(&self, is_of_git: bool) {
+        let Some(kept) = self.kept.get_untracked() else {
+            return;
+        };
+        let in_front = Effect::untrack(|| self.name_in_front());
+        let seen: Vec<_> = {
+            let told = self.told.borrow();
+            let then = told.pull_requests_then();
+            kept.with_all(|known| {
+                let seen = told.work.iter().filter_map(|work| {
+                    let content = work.content.as_ref().filter(|_| is_of_git);
+                    let seen = Seen {
+                        name: work.name.clone(),
+                        content: content.map(Content::from),
+                        pull_request: then(&work.name),
+                    };
+                    let looked =
+                        known.get(&work.name).and_then(|one| one.looked.as_ref());
+                    let dot = KeptWork::dot(
+                        looked,
+                        seen.content.as_ref(),
+                        &seen.pull_request,
+                    );
+                    let is_seen = dot == Dot::TakenOver
+                        || in_front.as_ref() == Some(&work.name);
+                    is_seen.then_some(seen)
+                });
+                seen.collect()
+            })
+        };
+        kept.look(seen);
+    }
+
+    pub(crate) fn leave_note(&self) {
+        if self.note.with_untracked(Option::is_some) {
+            self.note.set(None);
+        }
+    }
+
+    /// Somebody has looked at `name`, which had `content` then.
+    pub(crate) fn look(&self, name: &WorkName, content: Option<Content>) {
+        if let Some(kept) = self.kept.get_untracked() {
+            let pull_request = self.told.borrow().pull_requests_then()(name);
+            kept.look([Seen {
+                name: name.clone(),
+                content,
+                pull_request,
+            }]);
+        }
     }
 
     pub(crate) fn host_to_sign_in_at(&self) -> String {
@@ -897,6 +1093,7 @@ impl AllWorkData {
             told.forget_known();
         }
         self.show();
+        self.take_news(false);
         let without = |from: &FromGithub| FromGithub {
             pull_requests: Vec::new(),
             ..from.clone()
@@ -973,6 +1170,7 @@ impl AllWorkData {
         let is_new = self
             .repository
             .with_untracked(|known| *known != Some(repository.clone()));
+        self.told.borrow_mut().is_all = all.as_ref().is_ok_and(|all| all.is_all);
         // Without it there are no rows.
         if is_new {
             self.repository.set(Some(repository));
@@ -985,8 +1183,10 @@ impl AllWorkData {
         &self,
         changed: &[ListedWork],
         gone: &[WorkId],
+        is_all: bool,
         now: i64,
     ) {
+        self.told.borrow_mut().is_all = is_all;
         let gone: HashSet<_> = gone.iter().collect();
         self.now.set(now);
         self.put(changed, |id| !gone.contains(id));
@@ -1018,6 +1218,24 @@ impl AllWorkData {
         });
         let new = list.iter().filter(|work| new.contains_key(&work.id));
         self.told.borrow_mut().work.extend(new.cloned());
+        self.has_news.set(true);
+    }
+
+    fn put_signs(&self, rows: &mut [WorkRow]) {
+        let Some(kept) = self.kept.get_untracked() else {
+            return;
+        };
+        let in_front = Effect::untrack(|| self.name_in_front());
+        let then = self.told.borrow().pull_requests_then();
+        kept.with_all(|known| {
+            for row in rows {
+                let Some(name) = row.git.as_ref().map(|git| git.name.clone()) else {
+                    continue;
+                };
+                row.has_signs(known.get(&name).copied(), &then(&name));
+                row.has_changed &= in_front.as_ref() != Some(&name);
+            }
+        });
     }
 
     fn show(&self) {
@@ -1041,6 +1259,7 @@ impl AllWorkData {
                 }
                 false => Default::default(),
             };
+        self.put_signs(&mut rows);
         // Those of one time keep the places that they had.
         let places: HashMap<_, _> = self.rows.with_untracked(|rows| {
             rows.iter()
@@ -1063,6 +1282,10 @@ impl AllWorkData {
         if self.looked.with_untracked(|known| *known != looked) {
             self.looked.set(looked);
         }
+        if self.has_news.take() {
+            self.are_there();
+            self.take_news(true);
+        }
     }
 }
 
@@ -1070,6 +1293,7 @@ impl AllWorkData {
 mod tests {
     use std::{
         cell::{Cell, RefCell},
+        path::Path,
         rc::Rc,
     };
 
@@ -1086,7 +1310,7 @@ mod tests {
         proxy::{ProxyNotification, ProxyRequest, ProxyRpc, ProxyRpcHandler},
         source_control::{
             AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn,
-            WorkId, WorkName,
+            WorkContent, WorkId, WorkName,
         },
     };
 
@@ -1095,6 +1319,11 @@ mod tests {
     use super::{
         AllWorkData, Looked, More, PullRequestId, PullRequestOfRow, RowId, Sight,
         WorkRow,
+    };
+    use crate::{
+        id::WindowTabId,
+        looking::InFront,
+        review::kept_work::{AllKeptWork, KeptOfRepository},
     };
 
     fn pull_request(number: u64, author: &str) -> PullRequest {
@@ -1155,7 +1384,7 @@ mod tests {
         gone: &[WorkId],
         now: i64,
     ) {
-        data.receive_changes(changed, gone, now);
+        data.receive_changes(changed, gone, true, now);
         data.show_what_came();
     }
 
@@ -1591,6 +1820,8 @@ mod tests {
                 pull_request: Option::map(state, pull_request),
                 makes_worktree: false,
                 is_others: false,
+                has_changed: false,
+                is_reviewed: false,
             };
             row.is_done()
         };
@@ -1642,6 +1873,185 @@ mod tests {
             repository: "/repo/.git".into(),
             list,
         })
+    }
+
+    /// Work with these lines, which were written with `state`.
+    fn with_lines(n: i64, lines: &str, state: &str) -> ListedWork {
+        ListedWork {
+            has_commits: true,
+            content: Some(WorkContent {
+                lines: lines.to_string(),
+                state: state.to_string(),
+            }),
+            ..work(n)
+        }
+    }
+
+    /// The list of a window tab, with what is kept in `folder`.
+    fn with_kept(cx: Scope, folder: &Path) -> (AllWorkData, KeptOfRepository) {
+        let kept = AllKeptWork::new(folder.to_path_buf())
+            .open_repository("Local".to_string(), "/repo/.git".into());
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        data.kept.set(Some(kept.clone()));
+        data.follow_kept(cx);
+        (data, kept)
+    }
+
+    /// The rows with a dot, and those with a box behind "|".
+    fn signs(data: &AllWorkData) -> String {
+        let rows = data.rows.get_untracked();
+        let of = |is: fn(&WorkRow) -> bool| {
+            let with = rows.iter().filter(|row| is(row));
+            let names = with.map(|row| row.git.as_ref().unwrap().short.clone());
+            names.collect::<Vec<_>>().join(" ")
+        };
+        format!(
+            "{}|{}",
+            of(|row| row.has_changed),
+            of(|row| row.is_reviewed)
+        )
+    }
+
+    #[test]
+    fn the_rows_say_what_is_new_since_somebody_looked() {
+        let disk = tempfile::tempdir().unwrap();
+        let cx = Scope::new();
+        let (data, kept) = with_kept(cx, disk.path());
+        let name = |n: i64| work(n).name;
+        // The disk is read after the list has come, and the lines are told after both.
+        data.receive(&all(vec![work(1), work(2)]), 1);
+        assert_eq!(signs(&data), "|");
+        kept.all().patch(Some(Vec::new()));
+        let first = [with_lines(1, "l", "s"), with_lines(2, "m", "t")];
+        receives(&data, &first, &[], 1);
+        assert_eq!(signs(&data), "|", "the first lines");
+        receives(&data, &[with_lines(3, "n", "u")], &[], 1);
+        assert_eq!(signs(&data), "b3|", "it came later");
+        // An amend, and then a base that goes on.
+        receives(&data, &[with_lines(1, "l", "s2")], &[], 1);
+        receives(&data, &[with_lines(1, "l2", "s2")], &[], 1);
+        assert_eq!(signs(&data), "b3|");
+        receives(&data, &[with_lines(1, "l3", "s3")], &[], 1);
+        assert_eq!(signs(&data), "b1 b3|", "somebody wrote");
+
+        // The work in front has none, and what comes meanwhile is seen.
+        let tab = WindowTabId::next();
+        let in_front = |kept: &KeptOfRepository| {
+            let (kept, name) = (kept.clone(), name(1));
+            Some(InFront { tab, kept, name })
+        };
+        let of_another = AllKeptWork::new(disk.path().to_path_buf())
+            .open_repository("Local".to_string(), "/other/.git".into());
+        data.in_front.set(in_front(&of_another));
+        assert_eq!(signs(&data), "b1 b3|", "the same name elsewhere");
+        data.in_front.set(in_front(&kept));
+        assert_eq!(signs(&data), "b3|");
+        receives(&data, &[with_lines(1, "l4", "s4")], &[], 1);
+        data.in_front.set(None);
+        assert_eq!(signs(&data), "b3|");
+        data.look(
+            &name(3),
+            Some((&with_lines(3, "n", "u").content.unwrap()).into()),
+        );
+        assert_eq!(signs(&data), "|");
+
+        // A box goes with other lines, and is not of merged work, as a dot is not.
+        let lines = with_lines(2, "m", "t").content.unwrap();
+        kept.review(&name(2), Some((&lines).into()), None);
+        assert_eq!(signs(&data), "|b2");
+        let mut merged = with_lines(2, "m", "t9");
+        merged.is_merged = true;
+        receives(&data, &[merged.clone()], &[], 1);
+        assert_eq!(signs(&data), "|");
+        merged.content = with_lines(2, "o", "t10").content;
+        receives(&data, &[merged], &[], 1);
+        assert_eq!(signs(&data), "|");
+        receives(&data, &[with_lines(2, "m", "t9")], &[], 1);
+        assert_eq!(signs(&data), "|b2");
+        cx.dispose();
+    }
+
+    #[test]
+    fn work_has_a_dot_once_all_that_was_there_is_told() {
+        let disk = tempfile::tempdir().unwrap();
+        let cx = Scope::new();
+        let (data, kept) = with_kept(cx, disk.path());
+        kept.all().patch(Some(Vec::new()));
+        let mut first = all(vec![with_lines(1, "l", "s")]).unwrap();
+        first.is_all = false;
+        data.receive(&Ok(first), 1);
+        data.receive_changes(&[with_lines(2, "m", "t")], &[], false, 1);
+        data.show_what_came();
+        assert_eq!(signs(&data), "|");
+        data.receive_changes(&[], &[], true, 1);
+        data.show_what_came();
+        receives(&data, &[with_lines(3, "n", "u")], &[], 1);
+        assert_eq!(signs(&data), "b3|");
+        cx.dispose();
+    }
+
+    #[test]
+    fn a_pull_request_that_came_has_a_dot() {
+        let disk = tempfile::tempdir().unwrap();
+        let cx = Scope::new();
+        let (data, kept) = with_kept(cx, disk.path());
+        kept.all().patch(Some(Vec::new()));
+        let both = vec![with_lines(1, "l", "s"), with_lines(2, "m", "t")];
+        data.receive(&all(both), 1);
+        let tells = |numbers: &[u64], branches: &[OfBranch], is_answered: bool| {
+            let of = numbers.iter().map(|number| pull_request(*number, "ann"));
+            let mut told = told(of.collect());
+            told.answered = is_answered.then_some(1);
+            data.receive_from_github(&[told], branches, "gh");
+        };
+        let [one, two] = [of_branch(1, 1), of_branch(2, 2)];
+        // What GitHub tells first was there, also where it could not be asked at first.
+        tells(&[], &[], false);
+        tells(&[1], std::slice::from_ref(&one), true);
+        assert_eq!(signs(&data), "|");
+        let running = Checks {
+            running: 1,
+            ..Checks::default()
+        };
+        let mut checked = pull_request(1, "ann");
+        checked.checks = running;
+        checked.title = "Another".to_string();
+        let mut github = told(vec![checked]);
+        github.answered = Some(2);
+        data.receive_from_github(&[github], std::slice::from_ref(&one), "gh");
+        assert_eq!(signs(&data), "|", "a check and a title");
+        tells(&[1, 2], &[one, two], true);
+        assert_eq!(signs(&data), "b2|");
+        data.look(&work(2).name, None);
+        assert_eq!(signs(&data), "|");
+        tells(&[1], &[of_branch(1, 1)], true);
+        assert_eq!(signs(&data), "|", "one that went");
+        cx.dispose();
+    }
+
+    /// Each has told what it knows, and one of them long ago.
+    #[test]
+    fn two_lists_of_one_repository_do_not_answer_each_other() {
+        let disk = tempfile::tempdir().unwrap();
+        let cx = Scope::new();
+        let (data, kept) = with_kept(cx, disk.path());
+        kept.all().patch(Some(Vec::new()));
+        let hidden = AllWorkData::new(cx, ProxyRpcHandler::new());
+        hidden.kept.set(Some(kept.clone()));
+        hidden.follow_kept(cx);
+        for list in [&data, &hidden] {
+            list.receive(&all(vec![with_lines(1, "l", "s")]), 1);
+        }
+        let github = told(Vec::new());
+        receives(&data, &[with_lines(1, "l", "s2")], &[], 1);
+        hidden.receive_from_github(std::slice::from_ref(&github), &[], "gh");
+        receives(&data, &[with_lines(1, "l2", "s2")], &[], 1);
+        assert_eq!(signs(&data), "|", "the other list knows less");
+        hidden.receive_from_github(&[github], &[], "gh");
+        assert_eq!(signs(&data), "|");
+        receives(&data, &[with_lines(1, "l2", "s3")], &[], 1);
+        assert_eq!(signs(&data), "|", "still what one looked at");
+        cx.dispose();
     }
 
     #[test]
@@ -1741,7 +2151,7 @@ mod tests {
         });
         made.set(0);
         for n in 100..200 {
-            data.receive_changes(&[work(n)], &[work(n - 100).id], 2);
+            data.receive_changes(&[work(n)], &[work(n - 100).id], true, 2);
         }
         assert_eq!(made.get(), 0, "not for each");
         data.show_what_came();
@@ -1751,7 +2161,7 @@ mod tests {
         data.show_what_came();
         assert_eq!(made.get(), 1);
         // The list itself has all that came before it.
-        data.receive_changes(&[work(7)], &[], 3);
+        data.receive_changes(&[work(7)], &[], true, 3);
         data.receive(&all(vec![work(1), work(2)]), 4);
         made.set(0);
         data.show_what_came();

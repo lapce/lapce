@@ -63,6 +63,7 @@ mod typed_shortcut;
 mod unified;
 mod unsaved_diff;
 mod updating;
+mod work_signs;
 mod wrapped;
 
 use std::{

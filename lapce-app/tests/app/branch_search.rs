@@ -329,7 +329,7 @@ pub fn a_search_asks_for_the_missing_pages_once_it_is_typed() {
     lapce.type_text("5");
     lapce.settle();
     let o = lapce.snapshot();
-    assert!(head(&o, "Looking at 0 of 77..."), "{o}");
+    assert!(head(&o, "Looking at 0 of 77 by others..."), "{o}");
     pass_time(&mut lapce, 400);
     lapce.settle();
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -489,7 +489,8 @@ pub fn a_row_is_opened_while_more_are_looked_for() {
     let mut lapce = open_and_search(fixture);
     lapce.type_text("o");
     lapce.settle();
-    let o = lapce.wait_for("it asks", |o| head(o, "Looking at 0 of 77..."));
+    let o =
+        lapce.wait_for("it asks", |o| head(o, "Looking at 0 of 77 by others..."));
     assert_eq!(rows(&o)[0], LOOSE);
     lapce.press_key("ArrowDown", &[]);
     lapce.settle();

@@ -5,6 +5,7 @@ pub mod all_work;
 pub mod app;
 #[cfg(target_os = "macos")]
 mod app_menu;
+mod box_in_the_list;
 pub mod caret_note;
 pub mod clean_up;
 pub mod code_action;
@@ -35,6 +36,7 @@ pub mod keyed_stack;
 pub mod keymap;
 pub mod keypress;
 pub mod listener;
+mod looking;
 pub mod lsp;
 pub mod main_split;
 pub mod markdown;

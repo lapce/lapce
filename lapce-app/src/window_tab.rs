@@ -633,7 +633,9 @@ impl WindowTabData {
             .marking
             .files
             .set(Some(ReviewedFiles::new(cx, review.clone())));
-        let all_work = AllWorkData::new(cx, common.proxy.clone());
+        let all_work = AllWorkData::new(cx, common.proxy.clone())
+            .kept(review.kept_work())
+            .in_front(common.window_common.work_in_front.clone());
         let messages = cx.create_rw_signal(Vec::new());
         let clean_up = CleanUpData::new(
             cx,
@@ -900,6 +902,7 @@ impl WindowTabData {
                 clean_up.ask_for_lines();
             }
         }
+        window_tab_data.follow_looking(cx);
 
         window_tab_data.main_split.turn_what_is_in_sight();
 
@@ -2504,9 +2507,12 @@ impl WindowTabData {
                 self.clean_up.receive_line(line.clone());
             }
             CoreNotification::WorkChanged {
-                changed, gone, now, ..
+                changed,
+                gone,
+                is_all,
+                now,
             } => {
-                self.all_work.receive_changes(changed, gone, *now);
+                self.all_work.receive_changes(changed, gone, *is_all, *now);
             }
             CoreNotification::CompletionResponse {
                 request_id,
@@ -3718,6 +3724,7 @@ impl WindowTabData {
         if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
             self.review.begin_act();
             self.review.leave_note_in_panel();
+            self.all_work.leave_note();
         }
     }
 
@@ -3727,6 +3734,7 @@ impl WindowTabData {
             self.common.caret_note.set(None);
         }
         self.review.leave_note_in_panel();
+        self.all_work.leave_note();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.

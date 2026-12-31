@@ -17,6 +17,7 @@ pub mod file_rows;
 pub mod file_tree;
 pub mod folds;
 pub mod kept_folder;
+pub mod kept_work;
 pub mod listed;
 pub mod mark;
 pub mod mark_boxes;
@@ -59,10 +60,11 @@ use self::{
     file_rows::FileRows,
     file_tree::FileCounts,
     folds::WorkFolds,
+    kept_work::{Content, KeptOfRepository, KeptWork},
     listed::ListedComments,
     mark::Reviewed,
     mark_steps::MarkStep,
-    reviewed::ReviewedFiles,
+    reviewed::{ReviewedFiles, Whole},
     sending::ToSend,
     turn::{Compared, DiffOrigin},
 };
@@ -113,6 +115,8 @@ pub struct ReviewData {
     /// None till the work is told.
     marks: RwSignal<Option<WorkMarks>>,
     folds: RwSignal<Option<WorkFolds>>,
+    /// What was looked at and reviewed of all work of the repository.
+    kept_work: RwSignal<Option<KeptOfRepository>>,
     rows: FileRows,
     is_list_open: RwSignal<bool>,
     /// How many times something was copied in the last moment.
@@ -223,6 +227,7 @@ impl ReviewData {
             commented,
             listed,
             marks: cx.create_rw_signal(None),
+            kept_work: cx.create_rw_signal(None),
             folds,
             rows,
             is_list_open: cx
@@ -372,9 +377,24 @@ impl ReviewData {
         });
     }
 
+    /// What the piece of work has now, if this review tells that as it changes, tracked. One against
+    /// a base that somebody chose does not.
+    pub fn content(&self) -> Option<Content> {
+        let is_live =
+            self.base.get() == Some(ReviewBase::Automatic) && self.is_answered.get();
+        self.review.with(|review| {
+            let review = review.as_ref().filter(|_| is_live)?.as_ref().ok()?;
+            review.content.as_ref().map(Content::from)
+        })
+    }
+
     /// None till it is told, and Some(None) where there is no repository.
     pub fn work(&self) -> Option<Option<PieceOfWork>> {
         self.commented.work.get()
+    }
+
+    pub(crate) fn work_untracked(&self) -> Option<PieceOfWork> {
+        self.commented.work.get_untracked().flatten()
     }
 
     /// The bases that were chosen for a piece of work in the place of its own, tracked.
@@ -382,11 +402,7 @@ impl ReviewData {
         match self.choice() {
             ReviewBase::Automatic => Vec::new(),
             base => {
-                let of = |work: PieceOfWork| match work.name {
-                    WorkName::Branch(name) => WorkId::Branch(name),
-                    WorkName::Commit(_) => WorkId::Worktree(work.root),
-                };
-                let work = self.work().flatten().map(of);
+                let work = self.work().flatten().map(|work| work_id(&work));
                 work.map(|id| (id, base)).into_iter().collect()
             }
         }
@@ -400,6 +416,32 @@ impl ReviewData {
     /// The marks of the work that is reviewed.
     pub fn marks(&self) -> Option<WorkMarks> {
         self.marks.get()
+    }
+
+    pub fn kept_work(&self) -> RwSignal<Option<KeptOfRepository>> {
+        self.kept_work
+    }
+
+    /// A person has done this to marks of the files of `content`, which are reviewed so far now.
+    fn has_acted(&self, what: Whole, reviewed: Reviewed, content: &Content) {
+        let kept = self.kept_work.get_untracked();
+        let work = self.commented.work.get_untracked().flatten();
+        let (Some(kept), Some(work)) = (kept, work) else {
+            return;
+        };
+        let has_box = kept.with_all(|all| {
+            let kept = all.get(&work.name).and_then(|one| one.reviewed.as_ref());
+            KeptWork::is_reviewed(kept, Some(content))
+        });
+        match reviewed {
+            Reviewed::All if !has_box => {
+                kept.review(&work.name, Some(content.clone()), None);
+            }
+            Reviewed::None | Reviewed::Part if has_box && what == Whole::TakeOff => {
+                kept.review(&work.name, None, None);
+            }
+            _ => {}
+        }
     }
 
     fn marks_untracked(&self) -> Option<WorkMarks> {
@@ -466,6 +508,14 @@ impl ReviewData {
     fn is_in_workspace(&self, path: &Path) -> bool {
         let workspace = &self.main_split.common.workspace.path;
         workspace.as_ref().is_some_and(|of| path.starts_with(of))
+    }
+}
+
+/// By what the list of all work knows it.
+pub fn work_id(work: &PieceOfWork) -> WorkId {
+    match &work.name {
+        WorkName::Branch(name) => WorkId::Branch(name.clone()),
+        WorkName::Commit(_) => WorkId::Worktree(work.root.clone()),
     }
 }
 
