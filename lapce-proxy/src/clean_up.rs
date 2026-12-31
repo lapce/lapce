@@ -55,7 +55,8 @@ impl Machine {
     }
 }
 
-pub(crate) fn is_being_cleaned_up(folder: &Path) -> bool {
+/// Whether any Lapce on this machine deletes `folder` or one above it now.
+pub fn is_being_cleaned_up(folder: &Path) -> bool {
     Directory::data_local_directory()
         .is_some_and(|data| cleaner::is_being_cleaned_up(&data, folder))
 }
@@ -628,7 +629,7 @@ mod tests {
         let folder = setup.merged("in");
         let other = setup.merged("other");
         let away = setup.beside("away");
-        let none = never("folder not found");
+        let none = never("its folder is gone");
         fs::rename(&folder, &away).unwrap();
         assert_eq!(setup.told("in", None), none);
         setup.repo.git("clone -q . ../in");
@@ -1186,7 +1187,7 @@ mod tests {
         for pull_request in [None, Some((Merged, &tip[..]))] {
             assert_eq!(setup.ask("alias", pull_request), None);
             let told = setup.told("in", pull_request);
-            assert_eq!(told, never("alias is another name of it"));
+            assert_eq!(told, never("alias is another name for it"));
         }
     }
 
@@ -1440,7 +1441,8 @@ mod tests {
                     write(name, text);
                 }
                 let mut told = told.clone();
-                told.1.push("changed in the last day".to_string());
+                let at = usize::from(told.0 == Tick::Never);
+                told.1.insert(at, "changed recently".to_string());
                 assert_eq!(setup.told("in", None), told);
             }
         }
@@ -1475,7 +1477,7 @@ mod tests {
         fs::create_dir(folder.join("target")).unwrap();
         tag(&folder.join("target"));
         let hours = |hours: u64| Duration::from_secs(hours * 60 * 60);
-        let new = not_at_first("changed in the last day");
+        let new = not_at_first("changed recently");
         let written = SystemTime::now();
         setup.now = written + hours(23);
         assert_eq!(setup.told("in", None), new);
@@ -1554,10 +1556,10 @@ mod tests {
         assert_eq!(setup.told("in", None), words);
         setup.machine.disks.clear();
         fs::rename(&folder, setup.beside("away")).unwrap();
-        assert_eq!(setup.told("in", None), never("folder not found"));
+        assert_eq!(setup.told("in", None), never("its folder is gone"));
         // git has none there.
         fs::create_dir(&folder).unwrap();
-        assert_eq!(setup.told("in", None), never("folder not found"));
+        assert_eq!(setup.told("in", None), never("its folder is gone"));
     }
 
     #[test]
