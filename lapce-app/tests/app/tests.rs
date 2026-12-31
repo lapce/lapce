@@ -1444,6 +1444,8 @@ pub const ALL: &[Test] = &[
     #[cfg(unix)]
     Test::headless_only("a_shell_gets_none_of_the_comments", crate::send_comments::a_shell_gets_none_of_the_comments),
     #[cfg(unix)]
+    Test::headless_only("the_way_back_ends_a_maximized_terminal", crate::send_comments::the_way_back_ends_a_maximized_terminal),
+    #[cfg(unix)]
     Test::headless_only("a_terminal_that_gets_none_is_dim_and_last_and_passed_over", crate::send_comments::a_terminal_that_gets_none_is_dim_and_last_and_passed_over),
     #[cfg(unix)]
     Test::headless_only("the_button_and_its_menu_tell_where_the_comments_go", crate::send_comments::the_button_and_its_menu_tell_where_the_comments_go),
@@ -1697,6 +1699,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("r_marks_a_file_without_changed_lines_as_a_whole", crate::review_marks::r_marks_a_file_without_changed_lines_as_a_whole),
     Test::headless_only("what_cannot_be_opened_is_named_at_the_end", crate::review_marks::what_cannot_be_opened_is_named_at_the_end),
     Test::headless_only("shift_r_marks_the_changes_of_a_function", crate::review_marks::shift_r_marks_the_changes_of_a_function),
+    Test::headless_only("shift_r_stays_in_a_file_until_it_is_done", crate::review_marks::shift_r_stays_in_a_file_until_it_is_done),
     Test::headless_only("shift_r_leaves_what_was_removed_above_the_function", crate::review_marks::shift_r_leaves_what_was_removed_above_the_function),
     Test::headless_only("what_changed_before_it_was_marked_with_others_is_left", crate::review_marks::what_changed_before_it_was_marked_with_others_is_left),
     Test::headless_only("a_file_that_nobody_has_marked_has_no_box_with_review_off", crate::review_marks::a_file_that_nobody_has_marked_has_no_box_with_review_off),
@@ -1712,8 +1715,11 @@ pub const ALL: &[Test] = &[
     Test::headless_only("u_goes_on_from_a_mark_that_is_there_no_more", crate::review_marks::u_goes_on_from_a_mark_that_is_there_no_more),
     Test::headless_only("r_from_the_panel_opens_a_file_and_goes_into_it", crate::review_marks::r_from_the_panel_opens_a_file_and_goes_into_it),
     Test::headless_only("r_does_nothing_from_the_panel_with_review_off", crate::review_marks::r_does_nothing_from_the_panel_with_review_off),
-    Test::headless_only("r_goes_on_from_where_the_caret_is_and_round", crate::review_marks::r_goes_on_from_where_the_caret_is_and_round),
+    Test::headless_only("r_stays_in_a_file_until_it_is_done", crate::review_marks::r_stays_in_a_file_until_it_is_done),
     Test::headless_only("r_goes_back_to_a_change_before_the_caret", crate::review_marks::r_goes_back_to_a_change_before_the_caret),
+    Test::headless_only("the_next_open_change_is_in_another_file_after_the_last_one", crate::review_marks::the_next_open_change_is_in_another_file_after_the_last_one),
+    Test::headless_only("two_keys_go_to_the_review_and_to_the_branches", crate::review_keys::two_keys_go_to_the_review_and_to_the_branches),
+    Test::headless_only("two_keys_go_to_the_review_and_to_the_branches_from_vims_modes", crate::review_keys::two_keys_go_to_the_review_and_to_the_branches_from_vims_modes),
     Test::headless_only("r_does_not_go_on_from_a_file_that_was_left", crate::review_marks::r_does_not_go_on_from_a_file_that_was_left),
     Test::headless_only("what_a_view_goes_past_was_not_in_sight", crate::review_marks::what_a_view_goes_past_was_not_in_sight),
     Test::headless_only("what_moves_on_the_way_to_the_caret_was_not_in_sight", crate::review_marks::what_moves_on_the_way_to_the_caret_was_not_in_sight),

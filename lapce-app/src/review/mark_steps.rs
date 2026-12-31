@@ -38,6 +38,14 @@ pub enum MarkStep {
     Next,
 }
 
+/// Where a person goes after the last change of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    /// To those of the file that are left before it, and to another file once there is none.
+    StaysInTheFile,
+    ToAnotherFile,
+}
+
 /// The changes that a person is at.
 #[derive(Clone)]
 struct Here {
@@ -285,11 +293,12 @@ impl ReviewData {
             return self.mark_file();
         }
         let Some(here) = here else {
-            return self.go_to_next_open_change();
+            return self.go_to_an_open_file(Vec::new());
         };
         let reviewed = Effect::untrack(|| here.marks.reviewed());
         let Some(n) = open_one(&reviewed, here.at.clone()) else {
-            return self.go_on(&here.diff, &here.marks, here.at.end);
+            let then = Then::StaysInTheFile;
+            return self.go_on(&here.diff, &here.marks, here.at.end, then);
         };
         let changes = Effect::untrack(|| here.marks.changes());
         let change = &changes.all()[n];
@@ -369,7 +378,7 @@ impl ReviewData {
         here.marks.act(lines, Whole::Mark, move |way_back| {
             remember(way_back);
             if review.is_active(&diff, Some(marks.name())) {
-                review.go_on(&diff, &marks, next);
+                review.go_on(&diff, &marks, next, Then::StaysInTheFile);
             }
         });
     }
@@ -381,7 +390,10 @@ impl ReviewData {
         }
         self.passed.take();
         match self.main_split.marks_here() {
-            Some(here) => self.go_on(&here.diff, &here.marks, here.at.end),
+            Some(here) => {
+                let then = Then::ToAnotherFile;
+                self.go_on(&here.diff, &here.marks, here.at.end, then);
+            }
             None => self.go_to_an_open_file(Vec::new()),
         }
     }
@@ -402,16 +414,31 @@ impl ReviewData {
         name.is_some_and(|name| self.passed.borrow().contains(&name))
     }
 
-    /// Goes to the first change from `from` on that is not reviewed, or to another file with one.
-    fn go_on(&self, diff: &DiffEditorData, marks: &DiffMarks, from: usize) {
+    /// Goes to the first change from `from` on that is not reviewed, and without one on by `then`.
+    fn go_on(
+        &self,
+        diff: &DiffEditorData,
+        marks: &DiffMarks,
+        from: usize,
+        then: Then,
+    ) {
         let reviewed = Effect::untrack(|| marks.reviewed());
+        let show = |n: usize| {
+            let changes = Effect::untrack(|| marks.changes());
+            diff.show_change(&changes.all()[n]);
+        };
         let from = from.min(reviewed.len());
-        match open_one(&reviewed, from..reviewed.len()) {
-            Some(n) => {
-                let changes = Effect::untrack(|| marks.changes());
-                diff.show_change(&changes.all()[n]);
+        if let Some(n) = open_one(&reviewed, from..reviewed.len()) {
+            return show(n);
+        }
+        match open_one(&reviewed, 0..from) {
+            Some(n) if then == Then::StaysInTheFile => {
+                show(n);
+                let is_left = |of: &&Reviewed| **of != Reviewed::All;
+                let left = reviewed.iter().filter(is_left).count();
+                self.tell(Why::LeftInFile(left));
             }
-            None => self.go_to_an_open_file(Vec::new()),
+            _ => self.go_to_an_open_file(Vec::new()),
         }
     }
 

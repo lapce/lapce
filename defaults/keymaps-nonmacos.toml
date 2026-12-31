@@ -275,6 +275,14 @@ command = "toggle_plugin_focus"
 key = "ctrl+shift+m"
 command = "toggle_problem_focus"
 
+[[keymaps]]
+key = "ctrl+shift+r"
+command = "toggle_review_focus"
+
+[[keymaps]]
+key = "ctrl+shift+b"
+command = "toggle_branches_focus"
+
 # ------------------------------------ Navigation -------------------------------------
 
 [[keymaps]]

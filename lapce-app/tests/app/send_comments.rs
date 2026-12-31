@@ -305,7 +305,6 @@ pub fn comments_go_to_an_agent_and_ctrl_backtick_leads_back() {
     let out = start_agent(&mut lapce, 0, id, "got");
     set_clipboard(&lapce, "as it was");
     put(&mut lapce, DiffView::SideBySide, Side::Right, 20);
-    let was_shown = has_terminal_panel(&lapce, 0);
     assert!(has_node(&lapce.snapshot(), "Button \"Send\""));
 
     shift_p(&mut lapce);
@@ -334,7 +333,13 @@ pub fn comments_go_to_an_agent_and_ctrl_backtick_leads_back() {
     back(&mut lapce);
     assert_eq!(focus(&lapce, 0), Focus::Workbench);
     assert_eq!(caret(&lapce), (Side::Right, 20));
-    assert!(!has_terminal_panel(&lapce, 0), "it was shown: {was_shown}");
+    assert!(has_terminal_panel(&lapce, 0), "it stays open");
+    // One that a person has gone to hides.
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), IN_TERMINAL);
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert!(!has_terminal_panel(&lapce, 0));
 
     // It is not asked again, and the new one goes alone.
     write(&mut lapce, Side::Right, 22, "And this?");
@@ -359,6 +364,28 @@ pub fn comments_go_to_an_agent_and_ctrl_backtick_leads_back() {
     lapce.type_keys("x");
     let file = out.clone();
     lapce.wait_until("the letter", move || got(&file) == format!("{before}x"));
+}
+
+/// It is as high as the window for the agent's answer to be read, and in the way of the text then.
+pub fn the_way_back_ends_a_maximized_terminal() {
+    let mut lapce = with_a_comment();
+    let id = terminals(&lapce, 0)[0];
+    let out = start_agent(&mut lapce, 0, id, "got");
+    shift_p(&mut lapce);
+    choices(&mut lapce);
+    press(&mut lapce, "Enter");
+    one_paste(&mut lapce, &out, "");
+    lapce.wait_until_app("the terminal has the keys", |lapce| {
+        focus(lapce, 0) == IN_TERMINAL
+    });
+    let is_text_there = |lapce: &mut Lapce| lapce.snapshot().contains("a.txt 18");
+    assert!(is_text_there(&mut lapce));
+    send(&mut lapce, 0, LapceWorkbenchCommand::ToggleMaximizedPanel);
+    assert!(!is_text_there(&mut lapce));
+    back(&mut lapce);
+    assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert!(is_text_there(&mut lapce), "{}", lapce.snapshot());
+    assert!(has_terminal_panel(&lapce, 0), "it stays open");
 }
 
 /// What was the agent's terminal a moment ago is a shell's.
@@ -666,6 +693,7 @@ pub fn a_terminal_that_was_left_leads_back_no_more() {
     // From the panel it leads to the panel.
     back(&mut lapce);
     assert_eq!(focus(&lapce, 0), Focus::Panel(PanelKind::Review));
+    assert!(has_terminal_panel(&lapce, 0), "it stays open");
     let before = got(&out);
     shift_p(&mut lapce);
     let (file, len) = (out.clone(), before.len());
@@ -681,6 +709,7 @@ pub fn a_terminal_that_was_left_leads_back_no_more() {
     lapce.settle();
     back(&mut lapce);
     assert_eq!(focus(&lapce, 0), Focus::Workbench);
+    assert!(!has_terminal_panel(&lapce, 0));
 }
 
 /// The other window has the same work, and knows where it went.

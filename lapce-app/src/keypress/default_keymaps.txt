@@ -212,6 +212,8 @@ macos	Meta+Shift+e	toggle_file_explorer_focus	None	0
 macos	Meta+Shift+f	toggle_search_focus	None	0
 macos	Meta+Shift+x	toggle_plugin_focus	None	0
 macos	Meta+Shift+m	toggle_problem_focus	None	0
+macos	Meta+Shift+r	toggle_review_focus	None	0
+macos	Meta+Shift+b	toggle_branches_focus	None	0
 macos	Meta+ArrowUp	document_start	None	0
 macos	Meta+ArrowDown	document_end	None	0
 macos	Ctrl+f	right	None	2
@@ -276,6 +278,8 @@ nonmacos	Ctrl+Shift+e	toggle_file_explorer_focus	None	0
 nonmacos	Ctrl+Shift+f	toggle_search_focus	None	0
 nonmacos	Ctrl+Shift+x	toggle_plugin_focus	None	0
 nonmacos	Ctrl+Shift+m	toggle_problem_focus	None	0
+nonmacos	Ctrl+Shift+r	toggle_review_focus	None	0
+nonmacos	Ctrl+Shift+b	toggle_branches_focus	None	0
 nonmacos	Ctrl+Home	document_start	None	0
 nonmacos	Ctrl+End	document_end	None	0
 nonmacos	Ctrl+b	left	None	1
