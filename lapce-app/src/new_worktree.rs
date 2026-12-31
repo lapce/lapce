@@ -149,6 +149,7 @@ impl WindowTabData {
         }
         self.all_work.set_makes_worktree(&wanted.row, true);
         let of = wanted.of.clone();
+        let branch = new.branch.clone();
         let acts = self.common.window_common.typing.acts();
         let tab = self.clone();
         let send = self.scope.create_sender(
@@ -160,7 +161,10 @@ impl WindowTabData {
                     Err(err) => Err(err.into()),
                 };
                 let MadeWorktree { folder, words } = match made {
-                    Ok(made) => made,
+                    Ok(made) => {
+                        tab.all_work.has_made_worktree(&wanted.row, &branch);
+                        made
+                    }
                     Err(err) => return tab.tell_of_worktree(&wanted, err),
                 };
                 let message = words.map(|message| {

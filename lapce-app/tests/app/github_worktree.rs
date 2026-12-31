@@ -1,6 +1,12 @@
 //! A worktree for a pull request whose branch is not here, by git over an ssh that this has.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     branches_panel::{
@@ -11,10 +17,12 @@ use crate::{
     new_worktree::settle_but_for_git,
     review_on::send,
     review_panel::{rows, start},
-    tests::{git_in, move_pointer, read_first_tab, with_first_tab},
+    tests::{Screenshot, git_in, move_pointer, read_first_tab, with_first_tab},
 };
 use floem::reactive::{SignalGet, SignalWith};
-use lapce_app::{all_work::WorkRow, command::LapceWorkbenchCommand};
+use lapce_app::{
+    all_work::WorkRow, command::LapceWorkbenchCommand, config::color::LapceColor,
+};
 use serde_json::json;
 
 fn path(path: &Path) -> String {
@@ -56,6 +64,23 @@ fn set_ssh(fixture: &Fixture, command: &str) {
 fn with_folder_for_worktrees(fixture: Fixture) -> Fixture {
     let folder = path(&beside(&fixture, "made"));
     fixture.settings(&format!("[core]\nworktrees-folder = \"{folder}\"\n"))
+}
+
+/// Enter gives the first answer of a question, which looks unlike Cancel then.
+fn shows_the_answer_of_enter(lapce: &mut Lapce, answer: &str) {
+    let color = read_first_tab(lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let color = config.color(LapceColor::LAPCE_BUTTON_PRIMARY_BACKGROUND);
+        let color = color.to_rgba8();
+        [color.r, color.g, color.b]
+    });
+    let ground = |lapce: &mut Lapce, name: &str| {
+        let label = format!("Label value=\"{name}\"");
+        let (x, y, _, h) = lapce.node_bounds(&label);
+        Screenshot::take(lapce).at(x + 5.0, y + h / 2.0)
+    };
+    assert_eq!(ground(lapce, answer), Some(color));
+    assert_ne!(ground(lapce, "Cancel"), Some(color));
 }
 
 /// The keys at the row that begins with `name`.
@@ -103,10 +128,29 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
         let rows = tab.all_work.rows.get_untracked();
         rows.into_iter().find(is_it).unwrap()
     });
+    // Each time that the rows change, whether the branch stood there without its pull request.
+    let stood_alone = Arc::new(AtomicBool::new(false));
+    let told = stood_alone.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        let rows = tab.all_work.rows;
+        tab.scope.create_effect(move |_| {
+            rows.with(|rows| {
+                let is_alone = |row: &WorkRow| {
+                    row.git.as_ref().is_some_and(|git| git.short == "theirs")
+                        && row.pull_request.is_none()
+                };
+                if rows.iter().any(is_alone) {
+                    told.store(true, Ordering::Relaxed);
+                }
+            });
+        });
+    });
+
     go_to(&mut lapce, "Pull request 22,");
     lapce.press_key("Enter", &[]);
     let asked = "Label value=\"Make a worktree for #22 by ann?\"";
     let o = lapce.wait_for("the question", |o| has_node(o, asked));
+    shows_the_answer_of_enter(&mut lapce, "Make a Worktree");
     let words = "Its branch is fetched from GitHub and gets a folder of its own, ";
     assert!(
         o.contains(words) && o.contains("theirs, which opens in a"),
@@ -164,6 +208,7 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
         })
     };
     lapce.wait_until_app("one row for both", is_here);
+    assert!(!stood_alone.load(Ordering::Relaxed));
 
     // One's own, from the tab that is there now.
     open_panel(&mut lapce);

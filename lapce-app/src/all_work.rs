@@ -713,6 +713,26 @@ impl AllWorkData {
         self.show();
     }
 
+    /// Takes a branch that was made for a pull request as its, till GitHub's side is told anew.
+    pub(crate) fn has_made_worktree(&self, id: &RowId, branch: &str) {
+        let RowId::PullRequest(PullRequestId { repository, number }) = id else {
+            return;
+        };
+        let made = OfBranch {
+            branch: branch.to_string(),
+            is_checked_out: true,
+            repository: repository.clone(),
+            number: *number,
+            not_pushed: Some(0),
+        };
+        {
+            let of_branches = &mut self.told.borrow_mut().of_branches;
+            of_branches.retain(|of| of.branch != branch);
+            of_branches.push(made);
+        }
+        self.show();
+    }
+
     pub(crate) fn receive(&self, all: &Result<AllWork, ReviewError>, now: i64) {
         let (list, repository) = match all {
             Ok(all) => (&all.list[..], Ok(all.repository.clone())),
@@ -1236,6 +1256,30 @@ mod tests {
         assert_eq!(now(), (work(2), true));
         data.set_makes_worktree(&id, false);
         assert_eq!(now(), (work(2), false));
+        cx.dispose();
+    }
+
+    /// git tells of the branch before anybody has looked which pull request is its.
+    #[test]
+    fn the_row_of_a_new_worktree_has_the_pull_request_it_was_made_for() {
+        let cx = Scope::new();
+        let data = AllWorkData::new(cx, ProxyRpcHandler::new());
+        let mut asked = pull_request(3, "ann");
+        asked.asks_review = true;
+        data.receive_from_github(&[told(vec![asked])], &[], "gh");
+        data.receive(&all(vec![work(1)]), 1);
+        assert_eq!(shown(&data), ["b1", "#3"]);
+        let repository = told(Vec::new()).repository;
+        let id = RowId::PullRequest(PullRequestId {
+            repository,
+            number: 3,
+        });
+        data.has_made_worktree(&id, "refs/heads/b2");
+        data.receive_changes(&[work(2)], &[], 2);
+        assert_eq!(shown(&data), ["b1", "b2 #3"]);
+        // For a branch that was here there is nothing to tell.
+        data.has_made_worktree(&RowId::Work(work(1).id), "refs/heads/b1");
+        assert_eq!(shown(&data), ["b1", "b2 #3"]);
         cx.dispose();
     }
 

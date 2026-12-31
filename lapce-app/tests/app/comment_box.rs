@@ -27,8 +27,11 @@ use lapce_app::{
     window_tab::Focus,
 };
 use lapce_core::{
-    buffer::rope_text::RopeText, command::EditCommand, cursor::CursorAffinity,
-    editor::EditType, selection::Selection,
+    buffer::rope_text::RopeText,
+    command::EditCommand,
+    cursor::{CursorAffinity, CursorMode},
+    editor::EditType,
+    selection::Selection,
 };
 use lapce_rpc::source_control::ReviewFile;
 
@@ -982,6 +985,53 @@ pub fn c_on_the_same_selection_opens_the_same_comment() {
     press(&mut lapce, "Escape");
     assert_eq!(texts(&lapce)[0].len(), 4);
     assert_eq!(texts(&lapce)[1], "three");
+}
+
+/// The caret stays at the end that it was at. A selection that is made meanwhile stays.
+fn a_selection_ends_with_its_comment(fixture: Fixture) {
+    let mut lapce = in_review(fixture);
+    let selected = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let editor = active(tab);
+            let line_of = |offset| editor.editor.line_of_offset(offset) + 1;
+            editor.cursor().with_untracked(|cursor| match &cursor.mode {
+                CursorMode::Visual { start, end, .. } => {
+                    (line_of(*start), line_of(*end))
+                }
+                CursorMode::Normal { offset, .. } => {
+                    (line_of(*offset), line_of(*offset))
+                }
+                CursorMode::Insert(selection) => {
+                    let of = selection.regions()[0];
+                    (line_of(of.start), line_of(of.end))
+                }
+            })
+        })
+    };
+    for (written, end) in [("why", "Escape"), ("", "Escape")] {
+        put(&mut lapce, DiffView::SideBySide, Side::Right, 17);
+        for key in ["v", "j", "j"] {
+            press(&mut lapce, key);
+        }
+        assert_eq!(selected(&lapce), (17, 19));
+        press(&mut lapce, "c");
+        assert_eq!(selected(&lapce), (17, 19), "it shows what it is about");
+        lapce.type_keys(written);
+        press(&mut lapce, end);
+        assert_eq!(selected(&lapce), (19, 19), "{written:?}");
+        press(&mut lapce, "k");
+        assert_eq!(selected(&lapce), (18, 18), "{written:?}");
+    }
+    assert_eq!(texts(&lapce), ["why"]);
+}
+
+pub fn a_selection_ends_as_its_comment_is_written_or_left() {
+    a_selection_ends_with_its_comment(files(&["a.txt"], &[]));
+}
+
+pub fn a_selection_ends_as_its_comment_is_written_or_left_in_vims_style() {
+    let fixture = files(&["a.txt"], &[]).settings(MODAL);
+    a_selection_ends_with_its_comment(fixture);
 }
 
 /// Opens a file of Review's list.

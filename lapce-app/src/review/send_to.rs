@@ -44,6 +44,14 @@ impl NotSent {
             NotSent::NotKnown => "what runs in the terminal is not known".into(),
         }
     }
+
+    /// What a person can do then, with the comments on the clipboard.
+    pub const fn way_out(&self) -> &'static str {
+        match self {
+            NotSent::RunsLines(_) => "Start an agent in that terminal.",
+            _ => "Paste them to your agent.",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

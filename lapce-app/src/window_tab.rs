@@ -25,7 +25,9 @@ use floem::{
     },
     text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout},
     ui_events::keyboard::Modifiers,
-    views::editor::{core::buffer::rope_text::RopeText, text::SystemClipboard},
+    views::editor::{
+        core::buffer::rope_text::RopeText, id::EditorId, text::SystemClipboard,
+    },
     window::Window,
 };
 use im::HashMap;
@@ -33,7 +35,7 @@ use indexmap::IndexMap;
 use itertools::Itertools;
 use lapce_core::{
     command::{EditCommand, FocusCommand},
-    cursor::CursorAffinity,
+    cursor::{CursorAffinity, CursorMode},
     directory::Directory,
     mode::{Mode, Modes},
     process::Start as _,
@@ -3469,12 +3471,53 @@ impl WindowTabData {
         editor.comment(|comments| comments.comment(&editor));
     }
 
+    /// The selection that a comment was opened on in review ends as that closes.
+    fn end_selections_of_comments(&self, cx: Scope) {
+        struct Opened {
+            comment: String,
+            editor: EditorId,
+            mode: Option<CursorMode>,
+        }
+        let commented = self.common.commented;
+        let editors = self.main_split.editors;
+        cx.create_effect(move |before: Option<Option<Opened>>| {
+            let now = commented.open();
+            let mode_in = |editor| {
+                let editor = editors.editor_untracked(editor)?;
+                let mode = editor.cursor().with_untracked(|c| c.mode.clone());
+                Some((editor, mode))
+            };
+            let before = before.flatten();
+            if let Some(before) = &before
+                && now.as_ref().is_none_or(|now| now.id() != before.comment)
+                && let Some((editor, mode)) = mode_in(before.editor)
+                && before.mode.as_ref() == Some(&mode)
+            {
+                Effect::untrack(|| editor.end_selection_to_read());
+            }
+            let now = now?;
+            Some(match before {
+                Some(before)
+                    if before.comment == now.id() && before.editor == now.editor =>
+                {
+                    before
+                }
+                _ => Opened {
+                    comment: now.id().to_string(),
+                    editor: now.editor,
+                    mode: mode_in(now.editor).map(|(_, mode)| mode),
+                },
+            })
+        });
+    }
+
     /// The open comment closes as another editor comes to the front, unless that has taken the place
     /// of its own, and as it is shown in no text any more. With another file the deleted ones of the
     /// one before cannot be brought back.
     fn follow_comments(&self, cx: Scope) {
         let commented = self.common.commented;
         commented.follow_open(cx);
+        self.end_selections_of_comments(cx);
         let main_split = self.main_split.clone();
         cx.create_effect(move |before: Option<Option<PathBuf>>| {
             let editor = main_split.active_editor.get();

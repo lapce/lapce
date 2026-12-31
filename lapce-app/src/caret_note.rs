@@ -162,7 +162,11 @@ impl Why {
                 "Not sent: the comments could not be saved, and have no numbers yet."
             }
             Why::NotSent(why) => {
-                return Cow::Owned(format!("Copied, not sent: {}.", why.words()));
+                return Cow::Owned(format!(
+                    "Copied, not sent: {}. {}",
+                    why.words(),
+                    why.way_out()
+                ));
             }
             Why::NoAnswer => {
                 "No answer from the terminal. Copied, but look there before you paste."
