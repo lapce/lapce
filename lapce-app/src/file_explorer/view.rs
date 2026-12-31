@@ -491,7 +491,7 @@ fn file_explorer_view(
                             if let Some(name) = &row_name {
                                 node.set_label(name.clone());
                             }
-                            node.set_level(level + 1);
+                            node.set_level(level);
                             if is_dir {
                                 node.set_expanded(open);
                             }
