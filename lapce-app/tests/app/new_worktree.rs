@@ -49,8 +49,13 @@ fn made(lapce: &Lapce) -> PathBuf {
 
 /// Has git wait at the first file that it writes till [`let_git_go_on`].
 fn hold_git(fixture: &Fixture) {
+    hold_git_till(fixture, &beside(fixture, "go-on"));
+}
+
+/// Has git wait at the first file that it writes till `word` is there.
+pub fn hold_git_till(fixture: &Fixture, word: &Path) {
     let folder = fixture.workspace();
-    let word = beside(fixture, "go-on").display().to_string();
+    let word = word.display().to_string();
     let word = word.replace('\\', "/");
     let filter = format!("while [ ! -e '{word}' ]; do sleep 0.02; done; cat");
     git_in(folder, &["config", "filter.slow.smudge", &filter]);

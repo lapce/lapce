@@ -609,7 +609,10 @@ pub fn a_save_in_review_leaves_the_line_endings_unlike() {
 /// On in a folder that is no repository.
 fn set_reviewing(lapce: &mut Lapce) {
     with_first_tab(lapce, |tab| {
-        let reviewing = lapce_app::review::Reviewing { panel_before: None };
+        let reviewing = lapce_app::review::Reviewing {
+            panel_before: None,
+            had_keys: false,
+        };
         tab.common.reviewing.set(Some(reviewing));
     });
 }
@@ -634,7 +637,10 @@ pub fn a_format_asked_for_before_review_changes_nothing() {
             &active(tab),
             &CommandKind::Focus(FocusCommand::FormatDocument),
         );
-        let reviewing = lapce_app::review::Reviewing { panel_before: None };
+        let reviewing = lapce_app::review::Reviewing {
+            panel_before: None,
+            had_keys: false,
+        };
         tab.common.reviewing.set(Some(reviewing));
     });
     lapce.settle();
@@ -1342,6 +1348,106 @@ pub fn the_focus_goes_to_the_editors_when_its_panel_closes() {
         (in_front(&lapce), lapce_focus(&lapce)),
         (None, Focus::Workbench)
     );
+}
+
+/// From a panel that Review takes the place of. No other focus moves.
+pub fn review_has_the_keys_of_the_panel_that_it_covers() {
+    let mut lapce = start(crate::review_files::files(&["a.txt", "b.txt"], &[]));
+    open_confirmed(&mut lapce, "a.txt");
+    let show = |lapce: &mut Lapce, kind| {
+        with_first_tab(lapce, move |tab| tab.show_panel(kind));
+        lapce.settle();
+    };
+    let review = Focus::Panel(PanelKind::Review);
+    let turn_on = [press_the_key, press_the_button];
+    for kind in [PanelKind::FileExplorer, PanelKind::Branches] {
+        for turn_on in turn_on {
+            show(&mut lapce, kind);
+            turn_on(&mut lapce);
+            assert!(is_on(&lapce), "from {kind:?}");
+            assert_eq!(lapce_focus(&lapce), review, "from {kind:?}");
+            crate::review_files::wait_for_the_answer(&mut lapce);
+            lapce.press_key("End", &[]);
+            crate::review_files::wait_for_kind(&mut lapce, "b.txt", true);
+            lapce.press_key("Home", &[]);
+            crate::review_files::wait_for_kind(&mut lapce, "a.txt", true);
+            press_the_button(&mut lapce);
+            let after = (in_front(&lapce), lapce_focus(&lapce));
+            assert_eq!(after, (Some(kind), Focus::Panel(kind)), "given back");
+        }
+    }
+    // One who has gone to Review from the text goes back there.
+    show(&mut lapce, PanelKind::FileExplorer);
+    lapce.focus_editor();
+    press_the_button(&mut lapce);
+    show(&mut lapce, PanelKind::Review);
+    press_the_button(&mut lapce);
+    let explorer = Some(PanelKind::FileExplorer);
+    let after = (in_front(&lapce), lapce_focus(&lapce));
+    assert_eq!(after, (explorer, Focus::Workbench));
+
+    show(&mut lapce, PanelKind::Terminal);
+    press_the_button(&mut lapce);
+    let terminal = Focus::Panel(PanelKind::Terminal);
+    assert_eq!((is_on(&lapce), lapce_focus(&lapce)), (true, terminal));
+    press_the_button(&mut lapce);
+    lapce.focus_editor();
+    press_the_key(&mut lapce);
+    let editor = Focus::Workbench;
+    assert_eq!((is_on(&lapce), lapce_focus(&lapce)), (true, editor));
+}
+
+/// Its line ending is not one to change.
+pub fn the_status_bar_tells_the_place_in_the_old_text() {
+    let mut lapce = start(repository());
+    open_changes(&mut lapce, "a.rs");
+    both_sides_come(&mut lapce);
+    for is_in_review in [false, true] {
+        if is_in_review {
+            turn_on(&mut lapce);
+        }
+        press_in_side(&mut lapce, true);
+        press_in_side(&mut lapce, false);
+        lapce.press_key("ArrowDown", &[]);
+        lapce.settle();
+        let outline = lapce.snapshot();
+        for words in ["Ln 2, Col ", "LF\"", "Rust\""] {
+            let label = format!("Label value=\"{words}");
+            assert!(has_node(&outline, &label), "{words}: {outline}");
+        }
+        send(&mut lapce, LapceWorkbenchCommand::ChangeFileLineEnding);
+        lapce.settle();
+        assert_eq!(note(&lapce), Some(ReadOnly::Old));
+        assert_eq!(lapce_focus(&lapce), Focus::Workbench);
+    }
+    // A press of the place goes to a line of the old text.
+    lapce.click_node("Label value=\"Ln 2, Col ");
+    lapce.settle();
+    lapce.type_keys("1");
+    lapce.settle();
+    let previewed = read_first_tab(&lapce, |tab| {
+        let left = tab.main_split.active_diff().unwrap().left;
+        let preview = &tab.palette.preview_editor;
+        let offset = preview.cursor().with_untracked(|cursor| cursor.offset());
+        std::rc::Rc::ptr_eq(&preview.doc(), &left.doc())
+            .then(|| preview.editor.line_of_offset(offset))
+    });
+    assert_eq!(previewed, Some(0), "the old text at its first line");
+    lapce.press_key("Enter", &[]);
+    lapce.settle();
+    let outline = lapce.snapshot();
+    assert!(has_node(&outline, "Label value=\"Ln 1, Col "), "{outline}");
+    let is_old = read_first_tab(&lapce, |tab| {
+        let left = tab.main_split.active_diff().unwrap().left.id();
+        active(tab).id() == left
+    });
+    assert!(is_old);
+
+    // It has nothing to do with the text, and works once review is off.
+    send(&mut lapce, LapceWorkbenchCommand::NewFile);
+    lapce.settle();
+    assert_eq!(note(&lapce), Some(ReadOnly::InReview));
+    assert!(has_node(&lapce.snapshot(), "Button \"Turn Off\""));
 }
 
 /// Its difference looks as that of a deleted file does.

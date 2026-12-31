@@ -440,6 +440,7 @@ pub fn editor_view(
     });
 
     let doc = e_data.doc_signal();
+    let lit = e_data.clone();
     let focus_targets = e_data.common.focus_targets;
     let target = FocusTarget::Editor(e_data.id());
     focus_targets.register(target.clone(), id);
@@ -453,7 +454,13 @@ pub fn editor_view(
     }
     .on_cleanup(move || focus_targets.unregister(&target, id))
     .class(EditorViewClass)
-    .style(move |s| editor_style(config, doc, s).focusable())
+    .style(move |s| {
+        editor_style(config, doc, s)
+            .apply_if(!lit.lights_current_line(), |s| {
+                s.set(CurrentLineColor, None)
+            })
+            .focusable()
+    })
 }
 
 /// How much of its colour a changed line has.

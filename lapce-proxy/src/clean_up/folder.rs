@@ -59,10 +59,13 @@ fn is_file_with(path: &Path, begin: &[u8]) -> bool {
         && read == begin
 }
 
-/// Whether the disk has two files for two cases of a name. `core.ignorecase` can say otherwise, as
-/// in a clone that was copied from another disk.
-fn tells_cases(folder: &Path) -> bool {
-    fs::symlink_metadata(folder.join(".GIT")).is_err()
+/// For what asks git for new files. `core.ignorecase` can be wrong, as in a clone that was copied
+/// from another disk: then a new file is hidden by a known one of its name in another case.
+pub(super) fn by_its_cases(folder: &Path) -> &'static [&'static str] {
+    match fs::symlink_metadata(folder.join(".GIT")) {
+        Ok(_) => &[],
+        Err(_) => &["-c", "core.ignorecase=false"],
+    }
 }
 
 /// Where git looks: at this folder, with its own files of the worktree in `own`.
@@ -72,23 +75,37 @@ pub(super) struct At<'a> {
     pub(super) folder: &'a Path,
 }
 
+impl At<'_> {
+    pub(super) fn tell(self, command: &mut Command) {
+        command
+            .current_dir(self.folder)
+            // Else `core.worktree` can lead it to another folder.
+            .env("GIT_DIR", self.own)
+            .env("GIT_WORK_TREE", ".");
+    }
+}
+
 /// A git that does not write down what it has found out of the files. It can still run a filter that
 /// the person has set, as any `git status` does, and that can write.
 fn command(at: At, args: &[&str]) -> Command {
+    let mut command = git_program();
+    at.tell(&mut command);
+    command.env("GIT_OPTIONAL_LOCKS", "0").args(args);
+    command
+}
+
+/// git by the settings of Lapce, and of no repository yet.
+pub(super) fn git_program() -> Command {
     let mut command = Command::new("git");
     of_no_repository(&mut command);
     #[cfg(test)]
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "none");
-    command
-        .current_dir(at.folder)
-        // Else `core.worktree` can lead it to another folder.
-        .env("GIT_DIR", at.own)
-        .env("GIT_WORK_TREE", ".")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(LOOKS)
-        .args(args);
+    command.args(LOOKS);
+    // A worktree has a longer path where it waits, and git would not see what is deep in it.
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
     command
 }
 
@@ -151,6 +168,8 @@ pub(super) struct Files {
     pub(super) not_committed: usize,
     /// What git leaves out, but for build folders: files, and folders as a whole.
     pub(super) left_out: Vec<PathBuf>,
+    /// New or left out, by Finder.
+    pub(super) finders: Vec<PathBuf>,
 }
 
 pub(super) fn files(at: At) -> Result<Files> {
@@ -163,12 +182,7 @@ pub(super) fn files(at: At) -> Result<Files> {
         "--ignore-submodules=none",
         "--no-renames",
     ];
-    let args = match tells_cases(folder) {
-        // Else a new file is hidden by a known one of its name in another case.
-        true => [&["-c", "core.ignorecase=false"], &status[..]].concat(),
-        false => status.to_vec(),
-    };
-    let output = git(at, &args)?;
+    let output = git(at, &[by_its_cases(folder), &status].concat())?;
     let mut files = Files::default();
     for part in parts(&output) {
         let is_left_out = part.starts_with(b"! ");
@@ -180,15 +194,21 @@ pub(super) fn files(at: At) -> Result<Files> {
         let path = path_of(path.strip_suffix(b"/").unwrap_or(path));
         let place = folder.join(&path);
         if is_finders(&place) {
-            continue;
-        }
-        if !is_left_out {
+            files.finders.push(path);
+        } else if !is_left_out {
             files.not_committed += 1;
         } else if !is_build_folder(&place) {
             files.left_out.push(path);
         }
     }
     Ok(files)
+}
+
+/// Whether files that git has in the index are not in the folder. Those that a sparse checkout
+/// leaves out do not count.
+pub(super) fn has_missing_files(at: At) -> Result<bool> {
+    let output = git(at, &["diff-files", "--name-only", "--diff-filter=D", "-z"])?;
+    Ok(!output.is_empty())
 }
 
 #[derive(Default)]
@@ -416,6 +436,44 @@ pub(super) fn disks() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Where the disk is mounted that has `folder`, by the real path. None if that cannot be told.
+#[cfg(unix)]
+pub(super) fn disk_of(folder: &Path) -> Option<PathBuf> {
+    let folder = folder.canonicalize().ok()?;
+    let mut ancestors = folder.ancestors();
+    ancestors.find(|at| is_mounted(at)).map(Path::to_path_buf)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn is_mounted(at: &Path) -> bool {
+    disks().iter().any(|disk| disk == at)
+}
+
+/// Not by the number of the disk alone, which can be another one after a restart.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn is_mounted(at: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let disk = |at: &Path| Some(at.metadata().ok()?.dev());
+    match at.parent() {
+        Some(above) => disk(at).is_some_and(|of| Some(of) != disk(above)),
+        None => true,
+    }
+}
+
+/// A disk can be mounted in a folder too, which is a kind of link.
+#[cfg(windows)]
+pub(super) fn disk_of(folder: &Path) -> Option<PathBuf> {
+    let has_link = folder.ancestors().any(Path::is_symlink);
+    let drive = folder.ancestors().last()?;
+    (!has_link && drive.has_root()).then(|| drive.to_path_buf())
+}
+
+#[cfg(windows)]
+pub(super) fn is_mounted(at: &Path) -> bool {
+    at.is_dir()
+}
+
 /// A space is "\040" there.
 #[cfg(target_os = "linux")]
 fn without_octals(text: &[u8]) -> Vec<u8> {
@@ -432,10 +490,33 @@ fn without_octals(text: &[u8]) -> Vec<u8> {
     plain
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use super::without_octals;
+    use super::{disk_of, is_mounted};
 
+    #[test]
+    fn a_folder_has_a_disk_that_is_mounted() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = disk_of(folder.path()).unwrap();
+        assert!(is_mounted(&disk), "{}", disk.display());
+        let folder = folder.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        assert!(folder.starts_with(&disk) && !is_mounted(&folder));
+        assert!(!is_mounted(&folder.join("none")));
+        assert_eq!(disk_of(&folder.join("none")).is_some(), cfg!(windows));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_in_another_is_the_one_that_counts() {
+        let disk = disk_of("/proc/self".as_ref());
+        assert_eq!(disk.as_deref(), Some("/proc".as_ref()));
+        assert_eq!(disk_of("/".as_ref()).as_deref(), Some("/".as_ref()));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_place_of_a_disk_can_have_a_space() {
         let plain =

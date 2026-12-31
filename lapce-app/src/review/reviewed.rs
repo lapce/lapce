@@ -455,6 +455,24 @@ impl ReviewedFiles {
         })
     }
 
+    /// The first file of the list that can be opened and is not reviewed as a whole, tracked. The
+    /// outer None is till that is known.
+    pub fn first_open(&self) -> Option<Option<PathBuf>> {
+        let (list, marked) = self.marked.get()?;
+        self.states.with(|states| {
+            for file in list.files.iter().filter(|file| !file.is_repository) {
+                let reviewed = match marked.contains_key(&file.name) {
+                    true => states.get(&file.name).copied().flatten()?,
+                    false => Reviewed::None,
+                };
+                if reviewed != Reviewed::All {
+                    return Some(Some(file.path.clone()));
+                }
+            }
+            Some(None)
+        })
+    }
+
     /// The names of all files of the list, untracked.
     pub fn names(&self) -> Vec<String> {
         self.list.with_untracked(|list| {
@@ -626,8 +644,13 @@ impl ReviewedFiles {
     }
 
     /// Takes back one act: what it has marked where that still is, and the marks that it has taken
-    /// off where their lines still are. `done` hears whether that was anywhere.
-    pub fn take_back(&self, way_back: WayBack, done: impl FnOnce(bool) + 'static) {
+    /// off where their lines still are. `done` hears the names that the files have now, or None if that
+    /// was nowhere.
+    pub fn take_back(
+        &self,
+        way_back: WayBack,
+        done: impl FnOnce(Option<Vec<String>>) + 'static,
+    ) {
         let Some(marks) = self.review.marks_untracked() else {
             return;
         };
@@ -648,7 +671,9 @@ impl ReviewedFiles {
             let was = names.get(&now).cloned();
             MarkChange::new(now, was, act)
         });
-        marks.take_back(changes.collect(), done);
+        let changes: Vec<_> = changes.collect();
+        let names = changes.iter().map(|change| change.file.clone()).collect();
+        marks.take_back(changes, move |was_there| done(was_there.then_some(names)));
     }
 }
 

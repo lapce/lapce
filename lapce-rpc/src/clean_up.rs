@@ -14,6 +14,12 @@ pub struct WhatCanGo {
     pub work: Vec<DoneWork>,
     /// The bases that a person chose.
     pub bases: Vec<(WorkId, ReviewBase)>,
+    pub app: AppHas,
+}
+
+/// What only the app knows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppHas {
     /// The folders of all window tabs on the machine of the repository.
     pub open: Vec<PathBuf>,
     /// What a review shows.
@@ -67,6 +73,79 @@ pub enum Tick {
     Ticked,
     NotAtFirst,
     Never,
+}
+
+/// Work that a person has chosen, as it was shown.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToGo {
+    pub can_go: CanGo,
+    pub walked: Option<Walked>,
+}
+
+/// One time that a person has deleted what is done.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CleanedUp {
+    pub number: u64,
+    /// How often it was other than before: news can come after what is newer.
+    pub changes: u64,
+    pub pieces: Vec<Piece>,
+    /// What there is to say where nothing is known of its pieces.
+    pub unread: Option<Unread>,
+}
+
+/// What was written down of a Clean Up, if it cannot be read, and where all is that it told of.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Unread {
+    pub why: String,
+    pub record: PathBuf,
+    /// The name in git that leads to the commits.
+    pub commits: String,
+    /// Those that are still there of the folders that things were moved to.
+    pub folders: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Piece {
+    pub id: WorkId,
+    pub worktree: Option<PathBuf>,
+    /// How many bytes the worktree took.
+    pub size: u64,
+    pub how: How,
+    /// Where all that git had left out is, until the line is closed: then it goes to the trash.
+    pub left_out: Option<PathBuf>,
+    /// By what names git leaves out what is in there.
+    pub left_out_names: Vec<String>,
+    /// What could not be deleted of the worktree. It has nothing that is not in a commit, or that is
+    /// no build file.
+    pub left_over: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum How {
+    Waits,
+    IsGoing,
+    Gone,
+    Stays(Why),
+    /// It was made again.
+    CameBack,
+    /// It could not be, or not all of it, by the words. It can be tried again.
+    CannotComeBack(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Why {
+    ChangedSince,
+    /// Lapce ended before its turn, or in it.
+    Ended,
+    /// Something failed, by its words.
+    Failed(String),
+}
+
+impl CleanedUp {
+    pub fn is_going_on(&self) -> bool {
+        let is = |piece: &Piece| matches!(piece.how, How::Waits | How::IsGoing);
+        self.pieces.iter().any(is)
+    }
 }
 
 impl CanGo {
@@ -153,6 +232,8 @@ pub enum Reason {
     HasDisk,
     /// The folder of the worktree is not there.
     NoFolder,
+    /// A link stands at the place of the worktree, and leads to it.
+    IsLink,
     /// A program that runs in the folder.
     Runs(String),
     /// Files that git says are not changed, as the filter of this name takes the difference out.
@@ -212,6 +293,7 @@ impl Reason {
             Self::HasDisk => "has a mounted disk in it".to_string(),
             Self::NoAccess(_) => "can't read all of it".to_string(),
             Self::Locked(_) => "has a locked file in it".to_string(),
+            Self::IsLink => "its folder is a link".to_string(),
             Self::NoFolder => "folder not found".to_string(),
             Self::Runs(program) => format!("{program} runs in it"),
             Self::Filtered { .. } => "a filter hides changes".to_string(),

@@ -12,9 +12,11 @@ use floem::{
     Clipboard, Timer,
     reactive::{Effect, SignalGet, SignalUpdate, SignalWith},
 };
+use lapce_rpc::source_control::ReviewFile;
 
 use super::{
     ReviewData,
+    acts::OneAct,
     copied_text::text_to_copy,
     listed::{ListedComment, ListedComments},
     sent_text::text_to_send,
@@ -94,7 +96,7 @@ impl ReviewData {
     /// while.
     fn once_listed(
         &self,
-        is_known: fn(&ListedComments) -> bool,
+        is_known: impl Fn(&ListedComments) -> bool + 'static,
         then: impl FnOnce(&ListedComments, bool) + 'static,
     ) {
         if let Some(listed) = self.listed.get_untracked()
@@ -147,7 +149,7 @@ impl ReviewData {
         self.once_listed(ListedComments::is_settled, move |listed, is_settled| {
             match review.chosen(listed, is_settled, takes_all, sends) {
                 Ok(chosen) => then(chosen),
-                Err(why) if sends => review.tell_of_sending(why),
+                Err(why) if sends => review.tell_here(why),
                 Err(why) => review.tell(why),
             }
         });
@@ -246,11 +248,11 @@ impl ReviewData {
         }
     }
 
-    /// Says it there, or else in the list of comments.
-    pub(super) fn tell_of_sending(&self, why: Why) {
+    /// Says it there, or else in the panel.
+    pub(super) fn tell_here(&self, why: Why) {
         match self.editor_with_keys() {
             Some(editor) => editor.show_note(why),
-            None => self.note_in_list.set(Some(why)),
+            None => self.note_in_panel.set(Some(why)),
         }
     }
 
@@ -348,7 +350,23 @@ impl ReviewData {
         }
     }
 
-    fn path_of(&self, file: &str) -> Option<PathBuf> {
+    /// Goes to a comment that `act` brought back, once it is known where it is.
+    pub(super) fn go_to_brought_back(&self, id: String, act: OneAct) {
+        let review = self.clone();
+        let of = id.clone();
+        self.once_listed(
+            move |listed| listed.is_placed(&of),
+            move |listed, is_known| {
+                let is_there = |of: &ListedComment| is_known || of.in_list.is_some();
+                let comment = listed.one(&id).filter(is_there);
+                if let Some(comment) = comment.filter(|_| act.is_last()) {
+                    review.go_to_comment(&comment);
+                }
+            },
+        );
+    }
+
+    pub(super) fn path_of(&self, file: &str) -> Option<PathBuf> {
         let work = self.commented.work;
         work.with_untracked(|work| Some(work.as_ref()?.as_ref()?.root.join(file)))
     }
@@ -365,15 +383,19 @@ impl ReviewData {
         })
     }
 
+    pub(super) fn file_in_review(&self, path: &Path) -> Option<ReviewFile> {
+        self.review.with_untracked(|review| {
+            let files = &review.as_ref()?.as_ref().ok()?.files;
+            Some(files[super::find(files, path).ok()?].clone())
+        })
+    }
+
     /// Opens a file by its name from the root of the repository, as its difference if it has one.
     pub(super) fn go_to_line(&self, file: &str, is_old: bool, line: usize) {
         let Some(path) = self.path_of(file) else {
             return;
         };
-        let listed = self.review.with_untracked(|review| {
-            let files = &review.as_ref()?.as_ref().ok()?.files;
-            Some(files[super::find(files, &path).ok()?].clone())
-        });
+        let listed = self.file_in_review(&path);
         let focus = self.main_split.common.focus;
         if let Some(file) = listed {
             if let Some(diff) = self.open(&file) {

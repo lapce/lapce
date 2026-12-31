@@ -27,6 +27,7 @@ pub struct WentTo {
 /// Why a terminal gets no comments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotSent {
+    Shell(String),
     RunsLines(String),
     LeadsElsewhere(String),
     NoPastes(String),
@@ -36,12 +37,24 @@ pub enum NotSent {
 impl NotSent {
     pub fn words(&self) -> String {
         match self {
-            NotSent::RunsLines(name) => format!("{name} would run the lines"),
+            NotSent::Shell(name) | NotSent::RunsLines(name) => {
+                format!("{name} would run the lines")
+            }
             NotSent::LeadsElsewhere(name) => {
                 format!("what runs inside {name} cannot be seen")
             }
             NotSent::NoPastes(name) => format!("{name} takes no paste as one piece"),
             NotSent::NotKnown => "what runs in the terminal is not known".into(),
+        }
+    }
+
+    /// What a person can do then, with the comments on the clipboard, if there is something.
+    pub const fn way_out(&self) -> &'static str {
+        match self {
+            NotSent::Shell(_) => " Start an agent in that terminal.",
+            // An agent started there would be lines for that prompt.
+            NotSent::RunsLines(_) => "",
+            _ => " Paste them to your agent.",
         }
     }
 }
@@ -63,6 +76,7 @@ impl Terminal {
         };
         let name = program.name.clone();
         match program.kind {
+            ProgramKind::Shell => Err(NotSent::Shell(name)),
             ProgramKind::RunsLines => Err(NotSent::RunsLines(name)),
             ProgramKind::LeadsElsewhere => Err(NotSent::LeadsElsewhere(name)),
             ProgramKind::TakesText if !self.takes_pastes => {
@@ -190,7 +204,7 @@ mod tests {
     }
 
     fn shell(title: &str) -> Terminal {
-        let shell = program("zsh", ProgramKind::RunsLines, "/work");
+        let shell = program("zsh", ProgramKind::Shell, "/work");
         terminal(title, InFront::Program(shell))
     }
 
@@ -252,7 +266,7 @@ mod tests {
         let mut now = shell("one");
         now.term_id = one.term_id;
         let to = goes(vec![now], Some(&last), false);
-        assert_eq!(to, Goes::Nowhere(NotSent::RunsLines("zsh".into())));
+        assert_eq!(to, Goes::Nowhere(NotSent::Shell("zsh".into())));
     }
 
     #[test]
@@ -324,13 +338,27 @@ mod tests {
     }
 
     #[test]
+    fn it_says_what_to_do_where_that_would_work() {
+        let way_out = |kind| {
+            let here = terminal("", InFront::Program(program("it", kind, "/work")));
+            here.taker().unwrap_err().way_out()
+        };
+        let agent = " Start an agent in that terminal.";
+        assert_eq!(way_out(ProgramKind::Shell), agent);
+        // It would be a line for psql.
+        assert_eq!(way_out(ProgramKind::RunsLines), "");
+        let paste = " Paste them to your agent.";
+        assert_eq!(way_out(ProgramKind::LeadsElsewhere), paste);
+    }
+
+    #[test]
     fn it_says_why_the_last_one_gets_none() {
         let mut here = shell("here");
         here.is_in_this_tab = true;
         let mut there = agent("there", "/work");
         let last = went_to(&there);
         there.in_front = InFront::NotKnown;
-        let zsh = NotSent::RunsLines("zsh".into());
+        let zsh = NotSent::Shell("zsh".into());
         let all = vec![here.clone(), there.clone()];
         let to = goes(all.clone(), Some(&last), false);
         assert_eq!(to, Goes::Nowhere(NotSent::NotKnown));

@@ -150,14 +150,18 @@ pub fn alert_box(
                                     .margin_top(10.0)
                             }),
                             keyed_stack(
-                                move || buttons.get(),
+                                move || {
+                                    buttons.get().into_iter().enumerate()
+                                },
                                 move |_button| {
                                     button_id.fetch_add(
                                         1,
                                         std::sync::atomic::Ordering::Relaxed,
                                     )
                                 },
-                                move |button| {
+                                move |(at, button)| {
+                                    let is_enters =
+                                        move || at == 0 && enter_answers.get();
                                     Label::new(move || button.text.clone())
                                         .on_event_stop(
                                             listener::Click,
@@ -189,6 +193,20 @@ pub fn alert_box(
                                         s.background(config.color(
                                     LapceColor::PANEL_HOVERED_ACTIVE_BACKGROUND,
                                 ))
+                                    })
+                                    .apply_if(is_enters(), |s| {
+                                        let ground = config.color(
+                                            LapceColor::LAPCE_BUTTON_PRIMARY_BACKGROUND,
+                                        );
+                                        s.color(config.color(
+                                            LapceColor::LAPCE_BUTTON_PRIMARY_FOREGROUND,
+                                        ))
+                                        .border_color(ground)
+                                        .background(ground)
+                                        .hover(|s| s.background(ground))
+                                        .active(|s| {
+                                            s.background(ground.multiply_alpha(0.8))
+                                        })
                                     })
                                         })
                                 },

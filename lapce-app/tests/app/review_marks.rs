@@ -10,6 +10,7 @@ use floem::{
 };
 use lapce_app::{
     command::{InternalCommand, LapceWorkbenchCommand},
+    config::color::LapceColor,
     editor::{
         diff_rows::Side::{self, Left, Right},
         unified::DiffView,
@@ -27,14 +28,15 @@ use lapce_app::{
 use crate::{
     changes::make_tree,
     comment_box::{kept, point_of, press, put, texts, wait_for_the_work},
-    driver::{Fixture, Lapce, find_node},
+    comment_list::{caret, press_together},
+    driver::{Fixture, Lapce, bounds, find_node, has_node},
     review_files::{
         files, go_to, kinds, line_height, open_changes, path_of, text, turn_off,
         wait_for_kind, wait_for_the_answer,
     },
     review_on::{active, has_words, send, start, turn_on},
     tests::{
-        close_focused_editor, git_in, lapce_focus, read_first_tab,
+        Screenshot, close_focused_editor, git_in, lapce_focus, read_first_tab,
         resized_window_layout, with_first_tab,
     },
     unified::{
@@ -477,6 +479,166 @@ pub fn u_takes_back_what_was_done_last_through_all_files() {
     assert_eq!(note(&lapce).as_deref(), Some("Nothing to undo."));
 }
 
+/// Beside the other side of a difference, whose caret stays where it is. So is its number.
+pub fn the_current_line_is_lit_on_the_side_with_the_keys() {
+    let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::SideBySide);
+    let color = read_first_tab(&lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let color = config.color(LapceColor::EDITOR_CURRENT_LINE).to_rgba8();
+        [color.r, color.g, color.b]
+    });
+    // Of each editor in view: whether the row of its caret is lit, and whether its number is.
+    let are_lit = |lapce: &mut Lapce| {
+        let places = read_first_tab(lapce, |tab| {
+            Effect::untrack(|| {
+                let diff = active_diff(tab);
+                let shown = diff.editors().map(|editor| {
+                    let view = editor.viewport().get();
+                    if view.height() == 0.0 || !diff.shows(editor.id()) {
+                        return None;
+                    }
+                    let height = line_height(editor);
+                    let offset = editor.cursor().with(|cursor| cursor.offset());
+                    let line = editor.editor.line_of_offset(offset);
+                    let row = editor.drawn_row(RVLine::new(line, 0)).unwrap() as f64;
+                    let origin = editor.window_origin().get();
+                    let y = origin.y + row * height - view.y0;
+                    Some((origin.x, origin.x + view.width() * 0.8, y, height))
+                });
+                shown.flatten().collect::<Vec<_>>()
+            })
+        });
+        let shown = Screenshot::take(lapce);
+        let brightest = |x: f64, y: f64, height: f64| {
+            let xs = 4..50;
+            let sum = |of: [u8; 3]| of.iter().map(|of| *of as u32).sum::<u32>();
+            let at = |across: i32, down: i32| {
+                shown.at(x - across as f64, y + down as f64).map_or(0, sum)
+            };
+            let all = xs.flat_map(|x| (0..height as i32).map(move |y| (x, y)));
+            all.map(|(x, y)| at(x, y)).max().unwrap()
+        };
+        let is_lit = |(x, far, y, height): (f64, f64, f64, f64)| {
+            let is_number =
+                brightest(x, y, height) > brightest(x, y + height, height) + 60;
+            let is_row = shown.at(far, y + height / 2.0) == Some(color);
+            (is_row, is_number)
+        };
+        places.into_iter().map(is_lit).collect::<Vec<_>>()
+    };
+    let [lit, not] = [(true, true), (false, false)];
+    for (side, wanted) in [
+        (Right, [not, lit]),
+        (Left, [lit, not]),
+        (Right, [not, lit]),
+        (Left, [lit, not]),
+    ] {
+        put(&mut lapce, DiffView::SideBySide, side, 15);
+        assert_eq!(are_lit(&mut lapce), wanted, "{side:?}");
+    }
+    // The keys were on the left one last.
+    for view in [DiffView::Unified, DiffView::FullFile] {
+        show_as(&mut lapce, view);
+        assert_eq!(are_lit(&mut lapce), [lit], "{view:?}");
+    }
+}
+
+/// It is of a file that is not in front, and that has got a line at its top since.
+pub fn u_goes_to_the_change_whose_mark_it_takes_back() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    let views = [DiffView::SideBySide, DiffView::Unified, DiffView::FullFile];
+    for (above, view) in views.into_iter().enumerate() {
+        show_as(&mut lapce, view);
+        put(&mut lapce, view, Right, 20 + above);
+        press(&mut lapce, "r");
+        let mut wanted = vec![Open; above.min(1)];
+        wanted.extend([All, Open]);
+        is_reviewed(&mut lapce, &wanted);
+        let now = "above\n".repeat(above + 1) + &text("a.txt", true);
+        write(&mut lapce, "a.txt", now);
+        open(&mut lapce, "b.txt");
+        press(&mut lapce, "u");
+        wait_for_kind(&mut lapce, "a.txt", true);
+        // The caret goes to one of the two lines of the change.
+        let place = |lapce: &Lapce| (seat(lapce).side, seat(lapce).line);
+        let lines = [(Left, 20), (Right, 21 + above)];
+        lapce.wait_until_app("the change", |lapce| lines.contains(&place(lapce)));
+        let at = place(&lapce);
+        is_reviewed(&mut lapce, &[Open; 3]);
+        press(&mut lapce, "j");
+        assert_ne!(place(&lapce), at, "{view:?}: the keys are the text's");
+    }
+}
+
+/// It comes before the marks of that file are known.
+pub fn a_key_behind_the_file_that_u_opens_leaves_the_caret() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    for has_a_key in [false, true] {
+        put(&mut lapce, DiffView::Unified, Right, 150);
+        press(&mut lapce, "r");
+        is_reviewed(&mut lapce, &[Open, All]);
+        put(&mut lapce, DiffView::Unified, Right, 20);
+        open(&mut lapce, "b.txt");
+        with_first_tab(&mut lapce, move |tab| {
+            let of = tab.clone();
+            tab.scope.create_effect(move |was_a: Option<bool>| {
+                let path = of.review.active_file().get();
+                let is_a = path.is_some_and(|path| path.ends_with("a.txt"));
+                if has_a_key && is_a && was_a == Some(false) {
+                    of.begin_act();
+                }
+                is_a
+            });
+        });
+        press(&mut lapce, "u");
+        wait_for_kind(&mut lapce, "a.txt", true);
+        is_reviewed(&mut lapce, &[Open, Open]);
+        lapce.settle();
+        assert_eq!(caret(&lapce).1 >= 150, !has_a_key, "{:?}", caret(&lapce));
+    }
+}
+
+/// By the marks that it takes back, and by those that it puts back. A key right behind it stays.
+pub fn u_goes_to_added_lines_that_have_moved() {
+    let alike = numbered("alike", 60);
+    let new = format!("first\n{alike}added\n{alike}");
+    let fixture = Fixture::new()
+        .file("a.txt", &format!("{alike}{alike}"))
+        .file("b.txt", "old\n")
+        .git("main", &[("a.txt", &new), ("b.txt", "new\n")]);
+    let mut lapce = reading_a(fixture, DiffView::SideBySide);
+    let is_at = |lapce: &Lapce, line: usize| {
+        name(lapce) == "a.txt" && caret(lapce) == (Right, line)
+    };
+    put(&mut lapce, DiffView::SideBySide, Right, 62);
+    lapce.click_node("CheckBox \"Change, line 62, not reviewed\"");
+    is_reviewed(&mut lapce, &[Open, All]);
+    write(&mut lapce, "a.txt", format!("zero\n{new}"));
+    put(&mut lapce, DiffView::SideBySide, Right, 30);
+    open(&mut lapce, "b.txt");
+    press(&mut lapce, "u");
+    lapce.wait_until_app("where the mark was", |lapce| is_at(lapce, 63));
+    is_reviewed(&mut lapce, &[Open, Open]);
+
+    lapce.click_node("CheckBox \"Change, line 63, not reviewed\"");
+    is_reviewed(&mut lapce, &[Open, All]);
+    lapce.click_node("CheckBox \"Change, line 63, reviewed\"");
+    is_reviewed(&mut lapce, &[Open, Open]);
+    write(&mut lapce, "a.txt", format!("zero\nzero\n{new}"));
+    put(&mut lapce, DiffView::SideBySide, Right, 30);
+    open(&mut lapce, "b.txt");
+    press(&mut lapce, "u");
+    lapce.wait_until_app("where the mark is", |lapce| is_at(lapce, 64));
+    is_reviewed(&mut lapce, &[Open, All]);
+
+    open(&mut lapce, "b.txt");
+    press_together(&lapce, ['u', 'j']);
+    lapce.settle();
+    assert_eq!(name(&lapce), "b.txt");
+    open(&mut lapce, "a.txt");
+    is_reviewed(&mut lapce, &[Open, Open]);
+}
+
 /// In the three views, by the box at the change and that of the file.
 pub fn a_box_marks_its_change_and_that_of_the_file_all() {
     let mut lapce = reading_a(files(&["a.txt"], &[]), DiffView::SideBySide);
@@ -494,6 +656,8 @@ pub fn a_box_marks_its_change_and_that_of_the_file_all() {
         is_reviewed(&mut lapce, &[All, All]);
         press(&mut lapce, "u");
         is_reviewed(&mut lapce, &[All, Open]);
+        assert_eq!(seat(&lapce).line, 150, "{view:?}: at what is open again");
+        put(&mut lapce, view, Right, 20);
         lapce.click_node("CheckBox \"Change, line 20, reviewed\"");
         is_reviewed(&mut lapce, &[Open, Open]);
         lapce.click_node("CheckBox \"File, not reviewed\"");
@@ -1243,6 +1407,57 @@ pub fn u_goes_on_from_a_mark_that_is_there_no_more() {
     press(&mut lapce, "u");
     let words = "Nothing to undo.";
     lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
+}
+
+/// Its text is as it was in the base, so it is no file of the list.
+pub fn u_tells_of_a_mark_in_a_file_that_has_left_the_list() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    press(&mut lapce, "r");
+    is_reviewed(&mut lapce, &[All, Open]);
+    open(&mut lapce, "b.txt");
+    let path = path_of(&lapce, "a.txt");
+    std::fs::write(path, text("a.txt", false)).unwrap();
+    lapce.wait_for("it has left", |o| !o.contains("ListBoxOption \"a.txt\""));
+    press(&mut lapce, "u");
+    let words = "Undone in a.txt, which is not in the list now.";
+    lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
+    assert_eq!(name(&lapce), "b.txt");
+}
+
+/// With and without comments, whose list is over that of the files.
+pub fn u_in_the_list_tells_of_a_file_that_has_left_it() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    let words = "Undone in a.txt, which is not in the list now.";
+    let list = "ListBox \"Changed files\"";
+    let path = path_of(&lapce, "a.txt");
+    let changed = std::fs::read_to_string(&path).unwrap();
+    for has_comments in [false, true] {
+        open(&mut lapce, "a.txt");
+        press(&mut lapce, "r");
+        is_reviewed(&mut lapce, &[All, Open]);
+        open(&mut lapce, "b.txt");
+        if has_comments {
+            crate::comment_list::write(&mut lapce, Side::Right, 20, "on b");
+        }
+        std::fs::write(&path, text("a.txt", false)).unwrap();
+        lapce.wait_for("it has left", |o| !o.contains("ListBoxOption \"a.txt\""));
+        read_first_tab(&lapce, |tab| {
+            tab.common.focus.set(Focus::Panel(PanelKind::Review));
+        });
+        lapce.wait_for("the list has the keys", |o| {
+            has_node(o, &format!("{list} focused"))
+        });
+        press(&mut lapce, "u");
+        let o = lapce.wait_for(words, |o| has_words(o, words));
+        let of = |node: &str| bounds(find_node(&o, node).unwrap()).unwrap();
+        let (_, top, _, height) = of(&format!("Label value=\"{words}\""));
+        let under = of(list).1;
+        assert!((under - top - height).abs() < 1.0, "{o}");
+        press(&mut lapce, "ArrowDown");
+        lapce.wait_for("a key takes it away", |o| !has_words(o, words));
+        std::fs::write(&path, &changed).unwrap();
+        lapce.wait_for("it is back", |o| o.contains("ListBoxOption \"a.txt\""));
+    }
 }
 
 pub fn r_from_the_panel_opens_a_file_and_goes_into_it() {

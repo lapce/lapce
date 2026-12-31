@@ -177,10 +177,26 @@ pub struct Judged {
     pub reviewed: Reviewed,
 }
 
+/// Lines of each side, with the text that they are of.
+pub type ShownLines = [Option<(ShownText, Lines)>; 2];
+
+/// Where `lines` are in the texts of now. Those that are gone are left out.
+pub fn lines_now(lines: &ShownLines, now: [&Rope; 2]) -> [Lines; 2] {
+    [OLD, NEW].map(|side| {
+        let Some((of, lines)) = &lines[side] else {
+            return Lines::default();
+        };
+        match &of.text {
+            Some(was) => lines_of([&places_now([was, now[side]], lines)]),
+            None => Lines::default(),
+        }
+    })
+}
+
 /// What one act has marked in a file that had no mark before, or has taken the marks off.
 #[derive(Clone, Debug, Default)]
 pub struct Given {
-    pub(super) lines: [Option<(ShownText, Lines)>; 2],
+    pub(super) lines: ShownLines,
     whole: Option<TextIds>,
 }
 

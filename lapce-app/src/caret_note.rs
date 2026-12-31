@@ -98,6 +98,8 @@ pub enum Why {
     NothingToUndo,
     /// So many changes of the file are not reviewed, and stand before the one that was gone on from.
     LeftInFile(usize),
+    /// A mark in this file, which is not in the list any more.
+    UndoneIn(String),
 }
 
 /// A function by its name, if it has one.
@@ -163,6 +165,12 @@ impl Why {
                     "{count} changes in this file not reviewed."
                 ));
             }
+            Why::UndoneIn(name) => {
+                let name = some_of(std::slice::from_ref(name));
+                return Cow::Owned(format!(
+                    "Undone in {name}, which is not in the list now."
+                ));
+            }
             Why::NotSavedYet { sends: false } => {
                 "Not copied: the comments could not be saved, and have no numbers yet."
             }
@@ -170,7 +178,11 @@ impl Why {
                 "Not sent: the comments could not be saved, and have no numbers yet."
             }
             Why::NotSent(why) => {
-                return Cow::Owned(format!("Copied, not sent: {}.", why.words()));
+                return Cow::Owned(format!(
+                    "Copied, not sent: {}.{}",
+                    why.words(),
+                    why.way_out()
+                ));
             }
             Why::NoAnswer => {
                 "No answer from the terminal. Copied, but look there before you paste."

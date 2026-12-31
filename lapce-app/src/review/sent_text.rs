@@ -73,7 +73,35 @@ fn in_a_line(comment: &str) -> String {
     };
     let lines = comment.trim().split(is_break);
     let lines = lines.filter(|line| line.chars().any(is_seen));
-    lines.collect::<Vec<_>>().join(" / ")
+    let mut text = lines.collect::<Vec<_>>().join(" / ");
+    let last = text.char_indices().rfind(|(_, letter)| is_seen(*letter));
+    if let Some((at, last)) = last {
+        // What is not seen goes from the text, and would leave a space there.
+        text.truncate(at + last.len_utf8());
+        if !ends_a_sentence(last) {
+            text.push('.');
+        }
+    }
+    text
+}
+
+fn ends_a_sentence(letter: char) -> bool {
+    matches!(
+        letter,
+        '.' | '!'
+            | '?'
+            | ':'
+            | ';'
+            | '…'
+            | '。'
+            | '！'
+            | '？'
+            | '：'
+            | '；'
+            | '؟'
+            | '۔'
+            | '।'
+    )
 }
 
 fn is_seen(letter: char) -> bool {
@@ -203,23 +231,49 @@ mod tests {
     #[test]
     fn a_comment_of_several_lines_is_in_one() {
         for (typed, sent) in [
-            ("one\ntwo", "one / two"),
+            ("one\ntwo", "one / two."),
             (
                 "\n one \n\n  \n\ttwo  three\r\nfour\n",
-                "one  /  two  three / four",
+                "one  /  two  three / four.",
             ),
-            ("one\u{2028}two\u{2029}", "one / two"),
+            ("one\u{2028}two\u{2029}", "one / two."),
             (
                 "1\r\n2\r3\u{85}4\u{b}5\u{c}6\u{2029}7",
-                "1 / 2 / 3 / 4 / 5 / 6 / 7",
+                "1 / 2 / 3 / 4 / 5 / 6 / 7.",
             ),
-            ("one\u{202e}\u{200f}\n\u{2066}\ntwo\u{7}", "one / two"),
-            ("👩‍💻 e\u{301}", "👩‍💻 e\u{301}"),
+            ("one\u{202e}\u{200f}\n\u{2066}\ntwo\u{7}", "one / two."),
+            ("👩‍💻 e\u{301}", "👩‍💻 e\u{301}."),
         ] {
             assert_eq!(between(typed, &[]), sent, "{typed:?}");
         }
         let long = "word ".repeat(2000);
-        assert_eq!(between(&long, &[]), long.trim(), "it is never cut");
+        assert_eq!(
+            between(&long, &[]),
+            format!("{}.", long.trim()),
+            "it is never cut"
+        );
+    }
+
+    /// The number of the next comment would read as a part of it.
+    #[test]
+    fn a_comment_ends_as_a_sentence_does() {
+        for (typed, sent) in [
+            ("Rename it", "Rename it."),
+            ("Rename it. ", "Rename it."),
+            ("Why?", "Why?"),
+            ("No!", "No!"),
+            ("Like this:", "Like this:"),
+            ("And so on…", "And so on…"),
+            ("为什么？", "为什么？"),
+            ("改名。", "改名。"),
+            ("Rename it \u{200e}", "Rename it."),
+            ("Rename it. \u{200e}", "Rename it."),
+            ("See `a.rs`", "See `a.rs`."),
+            ("Rename it (see 1.)", "Rename it (see 1.)."),
+            ("He said \"why?\"", "He said \"why?\"."),
+        ] {
+            assert_eq!(between(typed, &[]), sent, "{typed:?}");
+        }
     }
 
     #[test]

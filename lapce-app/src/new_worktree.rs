@@ -147,13 +147,17 @@ impl WindowTabData {
         if self.all_work.makes_worktree_of(&wanted.row) {
             return;
         }
-        self.all_work.set_makes_worktree(&wanted.row, true);
+        self.all_work.begin_worktree(&wanted.row, &new.branch);
         let of = wanted.of.clone();
         let acts = self.common.window_common.typing.acts();
         let tab = self.clone();
         let send = self.scope.create_sender(
             move |result: Result<ProxyResponse, RpcError>| {
-                tab.all_work.set_makes_worktree(&wanted.row, false);
+                let is_made = matches!(
+                    &result,
+                    Ok(ProxyResponse::MakeWorktree { made: Ok(_) })
+                );
+                tab.all_work.end_worktree(&wanted.row, is_made);
                 let made = match result {
                     Ok(ProxyResponse::MakeWorktree { made }) => made,
                     Ok(_) => return,
