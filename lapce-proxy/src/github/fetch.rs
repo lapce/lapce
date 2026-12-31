@@ -822,7 +822,13 @@ mod tests {
         assert_eq!(words, "GitHub has not answered for two minutes.");
         assert!(begun.elapsed() < Duration::from_secs(30));
         let group = setup.read("group");
-        let left = left_of(group.trim());
+        let mut left = left_of(group.trim());
+        // Windows gives no word on when one that was ended is gone.
+        let ended = Instant::now();
+        while !left.is_empty() && ended.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(100));
+            left = left_of(group.trim());
+        }
         assert!(left.is_empty(), "{left:?}");
         if cfg!(unix) {
             assert_eq!(setup.read("told"), "\n", "it can take its files away");
@@ -846,18 +852,45 @@ mod tests {
         left.lines().filter(runs).map(str::to_string).collect()
     }
 
-    /// Which of these processes run still.
+    /// Which of these processes run still, each with what started it.
     #[cfg(windows)]
     fn left_of(processes: &str) -> Vec<String> {
-        assert_eq!(processes.lines().count(), 2, "{processes}");
-        let all = Command::new("tasklist").start_for_output().unwrap();
-        let all = String::from_utf8_lossy(&all.stdout).into_owned();
-        let is_of =
-            |line: &str, id: &str| line.split_whitespace().any(|it| it == id);
-        let own = std::process::id().to_string();
-        assert!(all.lines().any(|line| is_of(line, &own)), "of all: {all}");
-        let runs = |line: &&str| processes.lines().any(|id| is_of(line, id.trim()));
-        all.lines().filter(runs).map(str::to_string).collect()
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+            System::Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW,
+                Process32NextW, TH32CS_SNAPPROCESS,
+            },
+        };
+
+        let mut all = Vec::new();
+        // SAFETY: the handle is checked, and closed once; `entry` says its size.
+        unsafe {
+            let shot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            assert_ne!(shot, INVALID_HANDLE_VALUE);
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(shot, &mut entry) != 0;
+            while more {
+                let name = entry.szExeFile.split(|letter| *letter == 0).next();
+                let name = String::from_utf16_lossy(name.unwrap());
+                all.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+                more = Process32NextW(shot, &mut entry) != 0;
+            }
+            CloseHandle(shot);
+        }
+        let own = std::process::id();
+        assert!(all.iter().any(|(id, ..)| *id == own), "of all: {all:?}");
+        let ids = processes.lines().map(|id| id.trim().parse().unwrap());
+        let ids: Vec<u32> = ids.collect();
+        assert_eq!(ids.len(), 2, "{processes}");
+        let told = |(id, parent, name): &(u32, u32, String)| {
+            let above = all.iter().find(|(id, ..)| id == parent);
+            let above = above.map_or("gone", |(.., name)| name);
+            format!("{name} {id}, started by {parent}, which is {above}")
+        };
+        let left = all.iter().filter(|(id, ..)| ids.contains(id));
+        left.map(told).collect()
     }
 
     /// Gives the repositories under `root` as `git daemon` does, 250 KB in a second.
