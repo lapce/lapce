@@ -443,6 +443,12 @@ impl KeyPressFocus for WindowTabData {
 }
 
 impl WindowTabData {
+    /// Ends its proxy, with the plugins, the terminals and the file watchers. It gets no answer more.
+    pub fn end(&self) {
+        self.clean_up.end();
+        self.proxy.shutdown();
+    }
+
     pub fn new(
         cx: Scope,
         workspace: Arc<LapceWorkspace>,

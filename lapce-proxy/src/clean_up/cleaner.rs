@@ -418,7 +418,11 @@ impl<'a> Cleaner<'a> {
             let names = &mut noted.piece.left_out_names;
             names.sort();
             names.dedup();
-            names.retain(|name| is_there(&tree.left_out.join(name)));
+            // Nobody finds a file by its name where that is no text.
+            names.retain(|name| {
+                name.contains(char::REPLACEMENT_CHARACTER)
+                    || is_there(&tree.left_out.join(name))
+            });
         }
         // What is left out of a worktree that waits as well is not for the trash.
         let left_out = (!is_aside && has_left_out).then_some(tree.left_out);
@@ -1084,7 +1088,15 @@ impl Cleaner<'_> {
     /// Makes all again that is gone.
     pub(super) fn undo(&self, number: u64) -> Result<CleanedUp> {
         let mut note = self.note(number)?;
+        let is_back =
+            |of: &Noted| matches!(of.piece.how, How::CameBack | How::Stays(_));
         if note.is_closed {
+            // Whoever asked for it got no answer.
+            let is_undone = note.pieces.iter().all(is_back)
+                && note.pieces.iter().any(|of| of.piece.how == How::CameBack);
+            if is_undone {
+                return Ok(note.line());
+            }
             bail!("There is nothing to undo any more");
         }
         self.settle(&mut note);
@@ -1101,10 +1113,7 @@ impl Cleaner<'_> {
             self.has_ended(&mut note, n, how);
         }
         // The commits that only git's logs had led to are kept still, as those are gone.
-        note.is_closed = note
-            .pieces
-            .iter()
-            .all(|noted| matches!(noted.piece.how, How::CameBack | How::Stays(_)));
+        note.is_closed = note.pieces.iter().all(is_back);
         if note.is_closed {
             self.notes.write(&note)?;
         }
@@ -2064,7 +2073,9 @@ mod tests {
         assert!(status.starts_with("## in") && status.lines().count() == 1);
         assert_eq!(test.rig.moved(), None);
         assert_eq!(test.start(), []);
-        assert!(test.cleaner().undo(line.number).is_err());
+        // Who has not heard of it asks again.
+        assert_eq!(test.undo(&line), line);
+        test.cleaner().close(line.number).unwrap();
         // It can go again.
         let line = test.delete(&["in"]);
         assert_eq!(hows(&line), [&How::Gone]);
@@ -2727,7 +2738,8 @@ mod tests {
         test.git("branch -D bare");
         let undone = test.undo(&line);
         assert_eq!(hows(&undone), [&How::CameBack, &How::CameBack]);
-        assert!(test.cleaner().undo(tip).is_err(), "all of it is back");
+        let again = test.cleaner().undo(tip).unwrap();
+        assert_eq!(hows(&again), [&How::CameBack, &How::CameBack]);
     }
 
     #[test]
@@ -3708,6 +3720,26 @@ mod tests {
                 assert_eq!(status, "", "{name}");
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_no_text_is_told_of_too() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut test = two();
+        let name = std::ffi::OsStr::from_bytes(b"k\xffy.env");
+        let folder = test.setup.beside("in");
+        fs::write(folder.join(name), "KEY=1\n").unwrap();
+        fs::write(folder.join(".gitignore"), "target\n.env\nkept\n*.env\n").unwrap();
+        test.setup.repo.git_in(&folder, "commit -q -a -m ignored");
+        test.setup.merge("in");
+        let line = test.delete(&["in"]);
+        assert_eq!(hows(&line), [&How::Gone]);
+        let names = &line.pieces[0].left_out_names;
+        assert!(names.contains(&"k\u{fffd}y.env".to_string()), "{names:?}");
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        assert!(folder.join(name).exists());
     }
 
     /// The worktree is not kept from its place by one file.

@@ -135,7 +135,7 @@ impl WindowData {
     /// Ends the proxies of the window's tabs, with their plugins, terminals and file watchers.
     pub fn shutdown_proxies(&self) {
         for (_, tab) in self.window_tabs.get_untracked() {
-            tab.proxy.shutdown();
+            tab.end();
         }
     }
 
@@ -344,7 +344,7 @@ impl WindowData {
                             active,
                             (self.scope.create_rw_signal(0), window_tab),
                         );
-                        old_window_tab.proxy.shutdown();
+                        old_window_tab.end();
                     }
                 })
             }
@@ -407,7 +407,7 @@ impl WindowData {
 
                     if index < window_tabs.len() {
                         let (_, old_window_tab) = window_tabs.remove(index);
-                        old_window_tab.proxy.shutdown();
+                        old_window_tab.end();
                         LapceDb::global().end_tab(&old_window_tab);
                     }
                 });

@@ -91,6 +91,8 @@ struct Size {
 pub struct AllCleanUps {
     /// The oldest first.
     pub lines: Store<Vec<Line>>,
+    /// What a window tab had asked for as it ended, for another one to ask.
+    left: RwSignal<Vec<(LineId, Asked)>>,
     sizes: RwSignal<HashMap<LapceWorkspaceType, HashMap<PathBuf, Size>>>,
     /// Those that could not be read, and were told of.
     unread: Rc<RefCell<HashSet<LineId>>>,
@@ -104,6 +106,7 @@ impl AllCleanUps {
     ) -> Self {
         Self {
             lines: cx.enter(|| Store::new(Vec::new())),
+            left: cx.create_rw_signal(Vec::new()),
             sizes: cx.create_rw_signal(HashMap::new()),
             unread: Rc::default(),
             windows,
@@ -470,6 +473,12 @@ pub struct CleanUpData {
     /// Why nothing was deleted.
     pub failed: RwSignal<Option<String>>,
     pub all: AllCleanUps,
+    /// Every row that was in the list since it was opened, as it was last there. One can be out of it
+    /// for a while, as when its worktree opens in a window tab.
+    known: Rc<RefCell<Vec<GoRow>>>,
+    /// What this window tab has asked for and has no answer to.
+    asks: Rc<RefCell<Vec<(LineId, Asked)>>>,
+    has_ended: Rc<Cell<bool>>,
     asking: Rc<Cell<Asking>>,
     to_walk: Rc<RefCell<Vec<PathBuf>>>,
     silence: Rc<Cell<Option<Timer>>>,
@@ -500,6 +509,9 @@ impl CleanUpData {
             is_asked: cx.create_rw_signal(false),
             failed: cx.create_rw_signal(None),
             all,
+            known: Rc::default(),
+            asks: Rc::default(),
+            has_ended: Rc::default(),
             asking: Rc::default(),
             to_walk: Rc::default(),
             silence: Rc::default(),
@@ -545,6 +557,7 @@ impl CleanUpData {
             return;
         }
         self.rows.clear();
+        self.known.borrow_mut().clear();
         self.told.set(None);
         self.failed.set(None);
         self.to_walk.borrow_mut().clear();
@@ -688,6 +701,49 @@ impl CleanUpData {
             let goes_on = data.goes_on();
             data.listen_for(goes_on);
         });
+        let data = self.clone();
+        cx.create_effect(move |_| data.take_over());
+    }
+
+    /// Has another window tab ask for what this one, which ends, gets no answer to.
+    pub fn end(&self) {
+        self.has_ended.set(true);
+        let asks = self.asks.take();
+        if asks.is_empty() {
+            return;
+        }
+        let all = self.all.clone();
+        // The tabs of the window can be borrowed just now.
+        Timer::after(Duration::ZERO, move || {
+            for (id, _) in &asks {
+                let line = all.lines.by_key(id.clone());
+                if line.try_with_untracked(|line| line.is_some()) {
+                    line.asked().set(None);
+                }
+            }
+            all.left.update(|left| left.extend(asks));
+        });
+    }
+
+    fn take_over(&self) {
+        let repository = self.repository();
+        let is_its = |(id, _): &(LineId, Asked)| {
+            id.machine == self.machine && Some(&id.repository) == repository.as_ref()
+        };
+        let asks: Vec<_> = self
+            .all
+            .left
+            .with(|left| left.iter().filter(|of| is_its(of)).cloned().collect());
+        if asks.is_empty() || self.has_ended.get() {
+            return;
+        }
+        self.all.left.update(|left| left.retain(|of| !is_its(of)));
+        for (id, asked) in asks {
+            match asked {
+                Asked::Undo => self.undo(&id),
+                Asked::Close => self.close(&id),
+            }
+        }
     }
 
     /// Whether anything is deleted in the repository now, tracked with each step.
@@ -718,12 +774,27 @@ impl CleanUpData {
 
     /// Asks what came of each one that is not closed, which has one go on that was left halfway.
     pub fn ask_for_lines(&self) {
+        self.ask_for_lines_after(None);
+    }
+
+    /// `undo` is one that could not be undone, with why.
+    fn ask_for_lines_after(&self, undo: Option<(LineId, String)>) {
+        // Those that an answer has to have if they are open still.
+        let before = Effect::untrack(|| self.lines());
         let data = self.clone();
         let send =
             self.cx
                 .create_sender(move |answer: Result<ProxyResponse, RpcError>| {
                     match answer {
                         Ok(ProxyResponse::CleanUps { open }) => {
+                            let is_open = |id: &LineId| {
+                                open.iter().any(|line| {
+                                    line.number == id.number && line.unread.is_none()
+                                })
+                            };
+                            for id in before.iter().filter(|id| !is_open(id)) {
+                                data.is_closed_elsewhere(id, undo.as_ref());
+                            }
                             for line in open {
                                 data.receive_line(line);
                             }
@@ -734,6 +805,23 @@ impl CleanUpData {
                     data.listen_for(Effect::untrack(|| data.goes_on()));
                 });
         self.proxy.clean_ups(send);
+    }
+
+    /// By another Lapce, or as its time was over.
+    fn is_closed_elsewhere(&self, id: &LineId, undo: Option<&(LineId, String)>) {
+        let line = self.all.lines.by_key(id.clone());
+        // One that is asked for goes by its own answer.
+        if line.asked().try_get_untracked() != Some(None) {
+            return;
+        }
+        self.all.lines.remove_by_key(id);
+        if let Some((_, why)) = undo.filter(|(undo, _)| undo == id) {
+            self.say(
+                "Clean Up can't be undone".to_string(),
+                self.shown(why),
+                None,
+            );
+        }
     }
 
     /// Whether there is a merged branch in the clone beside that of the window, tracked.
@@ -802,11 +890,19 @@ impl CleanUpData {
         if !self.is_open.get_untracked() {
             return;
         }
-        let known = self.rows.get_untracked();
+        let shown = self.rows.get_untracked();
+        let mut known = self.known.borrow_mut();
+        for row in &shown {
+            match known.iter_mut().find(|known| known.id == row.id) {
+                Some(known) => *known = row.clone(),
+                None => known.push(row.clone()),
+            }
+        }
         let mut to_walk = Vec::new();
         let rows = can_go.into_iter().map(|can_go| {
+            let before = shown.iter().find(|row| row.id == can_go.id);
+            let is_as_known = before.is_some_and(|row| row.can_go == can_go);
             let known = known.iter().find(|row| row.id == can_go.id);
-            let is_as_known = known.is_some_and(|row| row.can_go == can_go);
             if !is_as_known {
                 to_walk.extend(can_go.worktree.clone());
             }
@@ -828,6 +924,7 @@ impl CleanUpData {
         let place = |row: &GoRow| known.iter().position(|known| known.id == row.id);
         let mut rows = rows;
         rows.sort_by_key(|row| place(row).unwrap_or(usize::MAX));
+        drop(known);
         self.rows.patch(rows);
         self.told.set(Some(Ok(())));
         if to_walk.is_empty() {
@@ -957,12 +1054,14 @@ impl CleanUpData {
         }
         line.asked().set(Some(asked));
         line.failed().set(None);
+        self.asks.borrow_mut().push((id.clone(), asked));
         let number = id.number;
         let (lines, id) = (self.all.lines, id.clone());
         let data = self.clone();
         let send =
             self.cx
                 .create_sender(move |answer: Result<ProxyResponse, RpcError>| {
+                    data.asks.borrow_mut().retain(|(of, _)| *of != id);
                     let line = lines.by_key(id.clone());
                     if line.try_with_untracked(|line| line.is_none()) {
                         return;
@@ -977,7 +1076,12 @@ impl CleanUpData {
                             Asked::Undo => data.all.put(id.clone(), of),
                         },
                         Ok(_) => {}
-                        Err(err) => line.failed().set(Some(err.message)),
+                        Err(err) => {
+                            line.failed().set(Some(err.message.clone()));
+                            let undo = (asked == Asked::Undo)
+                                .then(|| (id.clone(), err.message));
+                            data.ask_for_lines_after(undo);
+                        }
                     }
                 });
         ask(&self.proxy, number, Box::new(send));

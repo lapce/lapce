@@ -326,9 +326,14 @@ impl IntoView for CleanUpList {
         let words = move || {
             Some(told.with(|told| head.with(|head| head.words(told.as_ref()))))
         };
+        let is_asked = data.is_asked;
         let close = {
             let (data, focus) = (data.clone(), tab.common.focus);
             move || {
+                // It would not stop what is asked for.
+                if is_asked.get_untracked() {
+                    return;
+                }
                 data.cancel();
                 focus.set(Focus::Panel(PanelKind::Branches));
             }
@@ -364,6 +369,7 @@ impl IntoView for CleanUpList {
                         delete,
                         HeadButton::new(|| "Cancel".to_string(), config)
                             .key("Esc")
+                            .enabled(move || !is_asked.get())
                             .on_press(close),
                     ))
                     .style(|s| {

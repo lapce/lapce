@@ -24,7 +24,7 @@ use crate::{
     driver::{Fixture, Lapce, find_node, has_node, subtree},
     github::{ANSWERS, answer, pull_request, push},
     review_panel::{rows, start},
-    tests::{git_in, read_first_tab, restart},
+    tests::{git_in, pass_time, read_first_tab, restart},
 };
 
 const UNDO: &str = "Button \"Undo. Brings the branches and worktrees back, \
@@ -219,7 +219,22 @@ fn two() -> (Merged, PathBuf) {
 }
 
 const BARE: &str = "Pull request 4101, Without a folder: bare.";
-const IN: &str = "Pull request 4102, With a folder: in. .env is not in git and would go to the trash. 3 MB.";
+
+/// What each row with a worktree has too where Lapce cannot see in which folder a program runs. None
+/// of these is ticked at first.
+const NOT_SEEN: &str = if SEES_PROGRAMS {
+    ""
+} else {
+    "Lapce can't see whether a program runs in its folder. "
+};
+const SEES_PROGRAMS: bool = !cfg!(windows);
+
+fn in_with_env() -> String {
+    format!(
+        "Pull request 4102, With a folder: in. {NOT_SEEN}\
+         .env is not in git and would go to the trash. 3 MB."
+    )
+}
 
 fn with_box(is: &str, row: &str) -> String {
     format!("{is} {row}")
@@ -243,7 +258,7 @@ pub fn clean_up_deletes_by_keys_and_undo_brings_back() {
     let before = state(&repo);
     let mut lapce = start(merged.fixture);
     open_clean_up(&mut lapce, "2 merged");
-    let [on, off] = [with_box("[x]", BARE), with_box("[ ]", IN)];
+    let [on, off] = [with_box("[x]", BARE), with_box("[ ]", &in_with_env())];
     wait_for_boxes(&mut lapce, "what goes", &[&off, &on]);
     let o = lapce.snapshot();
     assert!(has_node(&o, "Label value=\"1 branch.\""), "{o}");
@@ -253,7 +268,7 @@ pub fn clean_up_deletes_by_keys_and_undo_brings_back() {
     lapce.settle();
     assert_eq!(state(&repo), before);
     lapce.press_key("Space", &[]);
-    let ticked = with_box("[x]", IN);
+    let ticked = with_box("[x]", &in_with_env());
     wait_for_boxes(&mut lapce, "both", &[&ticked, &on]);
     lapce.press_key("j", &[]);
     lapce.press_key("Space", &[]);
@@ -306,9 +321,9 @@ pub fn clean_up_deletes_by_keys_and_undo_brings_back() {
 fn delete_both(lapce: &mut Lapce) {
     open_clean_up(lapce, "2 merged");
     let on = with_box("[x]", BARE);
-    wait_for_boxes(lapce, "what goes", &[&with_box("[ ]", IN), &on]);
+    wait_for_boxes(lapce, "what goes", &[&with_box("[ ]", &in_with_env()), &on]);
     lapce.press_key("Space", &[]);
-    wait_for_boxes(lapce, "both", &[&with_box("[x]", IN), &on]);
+    wait_for_boxes(lapce, "both", &[&with_box("[x]", &in_with_env()), &on]);
     lapce.press_key("Tab", &[]);
     lapce.press_key("Enter", &[]);
     lapce.wait_for("the end", |o| has_node(o, UNDO));
@@ -462,7 +477,11 @@ pub fn a_row_that_changes_loses_its_tick_and_says_why() {
     let mut lapce = start(merged.fixture);
     open_clean_up(&mut lapce, "1 merged");
     let row = "Pull request 4101, With a folder: in.";
-    let ticked = format!("[x] {row} 3 MB.");
+    let ticked = format!("[x] {row} {NOT_SEEN}3 MB.");
+    if !SEES_PROGRAMS {
+        wait_for_boxes(&mut lapce, "what can go", &[&ticked.replace("[x]", "[ ]")]);
+        lapce.press_key("Space", &[]);
+    }
     wait_for_boxes(&mut lapce, "what goes", &[&ticked]);
     std::fs::write(place.join("kept.txt"), "another\n").unwrap();
     let is_so = |o: &str| {
@@ -481,8 +500,66 @@ pub fn a_row_that_changes_loses_its_tick_and_says_why() {
     std::fs::write(place.join("kept.txt"), "kept\n").unwrap();
     age(&place);
     lapce.wait_for("a box without a tick", |o| {
-        boxes(o) == [format!("[ ] {row} 3 MB.")]
+        boxes(o) == [format!("[ ] {row} {NOT_SEEN}3 MB.")]
     });
+}
+
+/// Opens `place` in a window tab of its own, or closes that one again.
+fn turn_tab_of(lapce: &mut Lapce, place: Option<&Path>) {
+    let path = place.map(Path::to_path_buf);
+    lapce.with_app(move |app| {
+        let windows = app.windows.get_untracked();
+        let window = windows.values().next().unwrap();
+        window.run_window_command(match path {
+            Some(path) => WindowCommand::NewWorkspaceTab {
+                workspace: LapceWorkspace {
+                    path: Some(path),
+                    ..Default::default()
+                },
+                end: true,
+            },
+            None => WindowCommand::CloseWorkspaceTab { index: Some(1) },
+        });
+    });
+    lapce.settle();
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            window.active.set(0);
+        }
+    });
+}
+
+/// One whose worktree a person opens to look at is out of the list for a while.
+pub fn a_tick_that_was_taken_does_not_come_back() {
+    let mut merged = Merged::new();
+    merged.branch("bare", "Without a folder", 3);
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "2 merged");
+    let row = format!("Pull request 4102, With a folder: in. {NOT_SEEN}3 MB.");
+    let bare = with_box("[x]", BARE);
+    if SEES_PROGRAMS {
+        wait_for_boxes(&mut lapce, "a tick", &[&with_box("[x]", &row), &bare]);
+        lapce.press_key("Space", &[]);
+    }
+    let [taken, given] = ["[ ]", "[x]"].map(|is| with_box(is, &row));
+    wait_for_boxes(&mut lapce, "none", &[&taken, &bare]);
+    for is_ticked in [false, true] {
+        if is_ticked {
+            lapce.press_key("Space", &[]);
+            wait_for_boxes(&mut lapce, "one that is given", &[&given, &bare]);
+        }
+        turn_tab_of(&mut lapce, Some(&place));
+        wait_for_boxes(&mut lapce, "a window tab has it", &[&bare]);
+        turn_tab_of(&mut lapce, None);
+        let row = if is_ticked { &given } else { &taken };
+        wait_for_boxes(&mut lapce, "as it was", &[row, &bare]);
+        lapce.click_node("ListBoxOption \"Pull request 4102, With a folder\"");
+        let row = if is_ticked { &taken } else { &given };
+        wait_for_boxes(&mut lapce, "a click", &[row, &bare]);
+        lapce.press_key("Space", &[]);
+    }
 }
 
 pub fn text_that_lapce_alone_has_keeps_its_worktree() {
@@ -503,8 +580,9 @@ pub fn text_that_lapce_alone_has_keeps_its_worktree() {
     lapce.settle();
     open_clean_up(&mut lapce, "1 merged");
     let row = "Pull request 4101, With a folder: in.";
-    let not_saved =
-        format!("[ ] {row} Lapce has text that is not saved in 1 file. 3 MB.");
+    let not_saved = format!(
+        "[ ] {row} Lapce has text that is not saved in 1 file. {NOT_SEEN}3 MB."
+    );
     wait_for_boxes(&mut lapce, "a text in a tab", &[&not_saved]);
 
     // In a window tab of its own it is no merged work that could go, and what that leaves is kept.
@@ -540,7 +618,7 @@ pub fn text_that_lapce_alone_has_keeps_its_worktree() {
     });
     let both = format!(
         "[ ] {row} Lapce has text that is not saved in 1 file. \
-         A commit message is begun in it. 3 MB."
+         A commit message is begun in it. {NOT_SEEN}3 MB."
     );
     wait_for_boxes(&mut lapce, "a message that is kept", &[&both]);
 }
@@ -639,6 +717,103 @@ pub fn each_window_tab_of_the_repository_shows_the_same_line() {
     lapce.wait_for("undone there too", |o| o.contains("are back."));
 }
 
+/// Has the notes of the one Clean Up to itself, as a Lapce does that works on them.
+fn lock_notes(lapce: &Lapce) -> std::fs::File {
+    let lock = note_of(lapce).with_file_name("lock");
+    let mut options = std::fs::File::options();
+    options.write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let lock = options.open(lock).unwrap();
+    #[cfg(unix)]
+    lock.lock().unwrap();
+    lock
+}
+
+/// The window tab that asked for it gets no answer more.
+pub fn an_undo_goes_on_in_another_window_tab_as_its_own_closes() {
+    let (merged, place) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    let repo = lapce.fixture.workspace().to_path_buf();
+    let other = beside(&lapce.fixture, "other");
+    let to = other.to_str().unwrap();
+    git_in(&repo, &["worktree", "add", "-q", "--detach", to, "main"]);
+    turn_tab_of(&mut lapce, Some(&other));
+    // Its list is seen, by which it knows its repository.
+    let go_to = |lapce: &Lapce, tab: usize| {
+        lapce.with_app(move |app| {
+            for window in app.windows.get_untracked().values() {
+                window.active.set(tab);
+            }
+        });
+    };
+    go_to(&lapce, 1);
+    open_panel(&mut lapce);
+    lapce.wait_for("the line there", |o| has_node(o, UNDO));
+    go_to(&lapce, 0);
+    let lock = lock_notes(&lapce);
+    read_first_tab(&lapce, |tab| {
+        let id = tab.clean_up.lines().remove(0);
+        tab.clean_up.undo(&id);
+    });
+    let asks = |lapce: &Lapce| {
+        lapce.with_app(|app| {
+            let tab = app.window_tabs().pop().unwrap();
+            let id = tab.clean_up.lines().remove(0);
+            tab.clean_up.all.lines.by_key(id).asked().get_untracked()
+        })
+    };
+    assert!(asks(&lapce).is_some());
+    lapce.with_app(|app| {
+        for window in app.windows.get_untracked().values() {
+            let index = Some(0);
+            window.run_window_command(WindowCommand::CloseWorkspaceTab { index });
+        }
+    });
+    drop(lock);
+    pass_time(&mut lapce, 1);
+    lapce.wait_for("undone", |o| {
+        has_node(o, "Label value=\"2 branches and 1 worktree are back.\"")
+    });
+    assert!(place.join(".env").exists());
+    lapce.click_node("Button \"Close\"");
+    lapce.wait_for("no line", |o| !o.contains("are back"));
+}
+
+/// Another Lapce can close it, or let go of it after its time.
+pub fn a_line_that_nobody_knows_any_more_goes() {
+    let (merged, _) = two();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    std::fs::remove_file(note_of(&lapce)).unwrap();
+    lapce.click_node(UNDO);
+    let title = "Label value=\"Clean Up can't be undone\"";
+    lapce.wait_for("why", |o| has_node(o, title));
+    assert!(!lapce.snapshot().contains("Deleted 2 branches"));
+
+    // One that another one was at.
+    let of = CleanedUp {
+        number: 1,
+        changes: 1,
+        unread: None,
+        pieces: vec![Piece {
+            id: WorkId::Branch("refs/heads/in".to_string()),
+            worktree: None,
+            size: 0,
+            how: How::IsGoing,
+            left_out: None,
+            left_out_names: Vec::new(),
+            left_over: None,
+        }],
+    };
+    read_first_tab(&lapce, move |tab| tab.clean_up.receive_line(of));
+    let going = "Label value=\"Deleting 1 of 1...\"";
+    lapce.wait_for("a line", |o| has_node(o, going));
+    pass_time(&mut lapce, 10_000);
+    lapce.wait_for("no line", |o| !has_node(o, going));
+}
+
 pub fn escape_and_cancel_leave_all_as_it_is() {
     let (merged, _) = two();
     let repo = merged.repo();
@@ -666,6 +841,18 @@ pub fn escape_and_cancel_leave_all_as_it_is() {
     lapce.press_key("Escape", &[]);
     lapce.wait_for("the list again", |o| is_out(o) && has_keys(o));
     open(&mut lapce);
+    // It is too late for them once Delete is pressed.
+    let press = |lapce: &Lapce, is_asked: bool| {
+        read_first_tab(lapce, move |tab| tab.clean_up.is_asked.set(is_asked));
+    };
+    press(&lapce, true);
+    lapce.wait_for("a dim button", |o| {
+        find_node(o, "Button \"Cancel\"").is_some_and(|of| of.contains(" disabled"))
+    });
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    assert_eq!(boxes(&lapce.snapshot()).len(), 2);
+    press(&lapce, false);
     lapce.click_node("Button \"Cancel\"");
     lapce.wait_for("the list at last", |o| is_out(o) && has_keys(o));
     assert_eq!(state(&repo), before);
@@ -675,7 +862,11 @@ pub fn much_room_is_said_while_the_row_is_closed() {
     let mut merged = Merged::new();
     merged.branch("a", "One", 2);
     merged.branch("b", "Two", 3);
-    let folders = [merged.worktree("a"), merged.worktree("b")];
+    // As git writes it, which goes by no link.
+    let folders = [merged.worktree("a"), merged.worktree("b")].map(|place| {
+        let folder = git_in(&place, &["rev-parse", "--show-toplevel"]);
+        PathBuf::from(folder.trim_end())
+    });
     let mut lapce = start(merged.fixture);
     open_panel(&mut lapce);
     lapce.wait_for("the row", |o| has_node(o, "ListBoxOption \"2 merged\""));

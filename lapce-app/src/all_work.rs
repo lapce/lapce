@@ -886,7 +886,6 @@ mod tests {
         }
     }
 
-    /// Each as "b1 #2", or "#2" for a pull request alone.
     /// With what the window does at the end of its turn.
     fn receives(
         data: &AllWorkData,
@@ -898,6 +897,7 @@ mod tests {
         data.show_what_came();
     }
 
+    /// Each as "b1 #2", or "#2" for a pull request alone.
     fn shown(data: &AllWorkData) -> Vec<String> {
         let row = |row: WorkRow| {
             let git = row.git.map(|git| git.short);
