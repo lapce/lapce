@@ -488,7 +488,25 @@ impl Lapce {
     }
 
     /// The window's outline, as floem_mcp's snapshot tool writes it.
+    ///
+    /// floem can answer after a signal is another and before its labels are, so the outline is
+    /// asked for until it stays the same over an update.
     pub fn snapshot(&mut self) -> String {
+        const TRIES: usize = 5;
+        let mut last = self.outline();
+        for _ in 0..TRIES {
+            // It fails where more is pending, and the update has run then too.
+            let _ = self.mcp.call("settle", json!({ "timeout_ms": 0 }));
+            let next = self.outline();
+            if next == last {
+                break;
+            }
+            last = next;
+        }
+        last
+    }
+
+    fn outline(&mut self) -> String {
         self.mcp.call("snapshot", json!({})).expect("a snapshot")
     }
 

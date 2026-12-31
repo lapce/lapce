@@ -673,6 +673,43 @@ pub fn a_row_that_changes_loses_its_tick_and_says_why() {
     });
 }
 
+/// Also where a change comes just as the test asks what the window shows.
+pub fn a_snapshot_has_the_whole_of_a_change() {
+    if !SEES_PROGRAMS {
+        return;
+    }
+    let mut merged = Merged::new();
+    merged.branch("bare", "Without a folder", 3);
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "1 merged");
+    wait_for_boxes(&mut lapce, "what goes", &[&with_box("[x]", BARE)]);
+    for n in 0..100 {
+        let toggle = read_first_tab(&lapce, |tab| {
+            let data = tab.clean_up.clone();
+            let id = data.rows.keys().remove(0);
+            tab.common.scope.create_sender(move |()| {
+                // The question comes meanwhile.
+                std::thread::sleep(Duration::from_millis(5));
+                data.toggle(&id);
+            })
+        });
+        let toggles = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_micros(n * 137 % 8_000));
+            toggle(());
+        });
+        let o = lapce.snapshot();
+        let is_ticked = boxes(&o) == [with_box("[x]", BARE)];
+        let head = if is_ticked {
+            "1 branch."
+        } else {
+            "Nothing is ticked."
+        };
+        assert!(has_node(&o, &format!("Label value=\"{head}\"")), "{n}: {o}");
+        toggles.join().unwrap();
+        lapce.settle();
+    }
+}
+
 /// It runs still as the window tab is closed, and has ended a moment later.
 pub fn a_shell_that_ends_with_its_tab_takes_no_tick() {
     if !SEES_PROGRAMS {
