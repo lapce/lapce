@@ -3,7 +3,7 @@
 use std::{
     cell::OnceCell,
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet},
+    collections::{BinaryHeap, HashMap, HashSet, hash_map},
     path::{Path, PathBuf},
     rc::Rc,
     thread,
@@ -13,14 +13,12 @@ use std::{
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
-use git2::{
-    Commit, DiffFindOptions, DiffOptions, ErrorCode, Oid, Patch, Repository, Sort,
-};
+use git2::{Commit, ErrorCode, Oid, Patch, Repository, Sort};
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
-        AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, StandsOn,
-        WorkId, WorkName,
+        AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, ReviewFile,
+        StandsOn, WorkContent, WorkFiles, WorkId, WorkName,
     },
 };
 use parking_lot::Mutex;
@@ -31,8 +29,8 @@ use crate::{
     new_worktree::{Known, is_being_made},
     piece_of_work::{Entry, log_of, name_of},
     review::{
-        COUNTED_AT_MOST, LARGEST_COUNTED, Seen, all_default_branches, changed_files,
-        is_no_repository, name_of_default, seconds_since_1970,
+        Changed, Now, Seen, all_default_branches, changed_files, changed_work,
+        is_no_repository, name_of_default, seconds_since_1970, work_files,
     },
 };
 
@@ -57,15 +55,22 @@ const FAILS_FOR: Duration = Duration::from_secs(3);
 /// How many of the default branch's last commits are looked through for what another changes.
 const LOOKED_THROUGH: usize = 1_000;
 
-/// New and deleted files are compared for renames up to this many of each.
-const COMPARED_FOR_RENAMES: usize = 200;
-
 enum News {
     /// The app asks with the bases that a person chose, or asks no more.
     Want(Option<Vec<(WorkId, ReviewBase)>>),
     /// The app wants looks seldom, or as often as before.
     Seldom(bool),
     Git,
+    /// The app asks for one piece of work, whether it asks for the list or not.
+    Files(WorkAsked),
+}
+
+/// One piece of work that is asked for as it is now.
+pub(crate) struct WorkAsked {
+    pub(crate) id: WorkId,
+    /// Whether with its files, or by what it is known alone.
+    pub(crate) has_files: bool,
+    pub(crate) answer: Box<dyn FnOnce(Result<Option<WorkFiles>>) + Send>,
 }
 
 /// Tells the app of all work while it asks for it, on a thread of its own that ends with this.
@@ -89,18 +94,36 @@ impl TellsAllWork {
         workspace: &Path,
         core_rpc: &CoreRpcHandler,
     ) {
-        let mut thread = self.thread.lock();
-        if bases.is_none() && thread.is_none() {
+        if bases.is_none() && self.thread.lock().is_none() {
             return;
         }
+        self.send_to_thread(News::Want(bases), workspace, core_rpc);
+    }
+
+    pub(crate) fn files_of(
+        &self,
+        asked: WorkAsked,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+    ) {
+        self.send_to_thread(News::Files(asked), workspace, core_rpc);
+    }
+
+    fn send_to_thread(
+        &self,
+        news: News,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+    ) {
+        let mut thread = self.thread.lock();
         let sender = thread.get_or_insert_with(|| {
-            let (sender, news) = unbounded();
+            let (sender, receiver) = unbounded();
             let looker = Looker::new(workspace);
             let (at_github, core_rpc) = (self.at_github.clone(), core_rpc.clone());
-            thread::spawn(move || run(looker, news, &at_github, &core_rpc));
+            thread::spawn(move || run(looker, receiver, &at_github, &core_rpc));
             sender
         });
-        if let Err(err) = sender.send(News::Want(bases)) {
+        if let Err(err) = sender.send(news) {
             tracing::error!("{err:?}");
         }
     }
@@ -156,6 +179,7 @@ fn run(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         };
+        let mut asked = Vec::new();
         let mut answers = false;
         let mut is_news = false;
         for news in first.into_iter().chain(news.try_iter()) {
@@ -171,11 +195,16 @@ fn run(
                     rest = if is_seldom { SELDOM } else { PAUSE };
                     next_look = next_look.min(Instant::now() + rest);
                 }
+                News::Files(of) => asked.push(of),
                 News::Git => {
                     is_news = true;
                     looker.has_news = true;
                 }
             }
+        }
+        for of in asked {
+            looker.at_github = at_github.now();
+            looker.answer(of);
         }
         if !is_asked {
             continue;
@@ -260,7 +289,10 @@ pub(crate) struct Looker {
     /// The branch that is compared with it now.
     compared: Option<Compared>,
     /// By the two commits.
-    counts: HashMap<(Option<Oid>, Oid), Option<ChangedLines>>,
+    counts: HashMap<(Option<Oid>, Oid), Counted>,
+    /// Whether each branch and worktree was looked at once, and whether the app knows that.
+    is_all: bool,
+    told_is_all: bool,
     /// Which the app has. None till it was answered.
     told: Option<HashMap<WorkId, ListedWork>>,
     /// Which the app has instead of them.
@@ -326,6 +358,8 @@ struct Row {
     base: ReviewBase,
     base_short: String,
     commit: Option<Oid>,
+    /// The one that it has by itself, where a person chose another base.
+    own_commit: Option<Option<Oid>>,
     /// Whether that is the base of its pull request, so that git's logs are not asked for another.
     is_by_github: bool,
 }
@@ -362,20 +396,46 @@ enum Merged {
     ByContentOf(Oid),
 }
 
+/// Where one piece of work is, and what it is compared with.
+struct PlaceOfWork {
+    row: usize,
+    folder: PathBuf,
+    commit: Option<Oid>,
+    head: Option<Oid>,
+    now: Now,
+}
+
+impl PlaceOfWork {
+    fn files(&self) -> Result<Option<WorkFiles>> {
+        let files = WorkspaceRepository::of(&self.folder)?;
+        work_files(&files, self.commit, self.head, self.now)
+    }
+}
+
+/// What was found of a commit against another.
+#[derive(Default)]
+struct Counted {
+    /// None if there are none to count.
+    lines: Option<ChangedLines>,
+    content: Option<WorkContent>,
+}
+
 /// What was found of a worktree.
 #[derive(Default)]
 struct Looked {
-    /// The head and the commit that its files were compared with.
-    with: Option<(Option<Oid>, Option<Oid>)>,
+    /// The head and the commit that its files were compared with, and the one of its content.
+    with: Option<(Option<Oid>, Option<Oid>, Option<Oid>)>,
     has_changes: bool,
     /// When the newest of the changed files was written.
     newest: Option<i64>,
     lines: Option<ChangedLines>,
+    content: Option<WorkContent>,
     /// Which of the looks it was.
     look: u64,
     has_failed: bool,
     of_head: Seen,
     of_base: Seen,
+    of_own_base: Seen,
 }
 
 #[derive(Default)]
@@ -757,6 +817,8 @@ impl Looker {
             changed_by: None,
             compared: None,
             counts: HashMap::new(),
+            is_all: false,
+            told_is_all: false,
             told: None,
             told_error: None,
             failing_since: None,
@@ -840,10 +902,12 @@ impl Looker {
         list.sort_by_key(|work| Reverse(work.changed));
         let told = list.iter().map(|work| (work.id.clone(), work.clone()));
         self.told = Some(told.collect());
+        self.told_is_all = self.is_all;
         CoreNotification::AllWork {
             all: Ok(AllWork {
                 repository: self.repository.clone(),
                 list,
+                is_all: self.is_all,
             }),
             now: seconds_since_1970(),
         }
@@ -869,6 +933,9 @@ impl Looker {
             return;
         }
         self.told_error = Some(error.clone());
+        if error == ReviewError::NoRepository {
+            self.is_all = false;
+        }
         // All is told once there is a repository again.
         self.told = None;
         self.refs = None;
@@ -910,10 +977,13 @@ impl Looker {
                 changed.push(work);
             }
         }
-        if !changed.is_empty() || !gone.is_empty() {
+        let is_news = self.told_is_all != self.is_all;
+        if !changed.is_empty() || !gone.is_empty() || is_news {
+            self.told_is_all = self.is_all;
             core_rpc.notification(CoreNotification::WorkChanged {
                 changed,
                 gone,
+                is_all: self.is_all,
                 now: seconds_since_1970(),
             });
         }
@@ -927,18 +997,22 @@ impl Looker {
                 return None;
             }
             let stands_on = self.stands_on_of(row);
-            let commit = self.commit_of(row).flatten();
             let has_changes = looked.is_some_and(|looked| looked.has_changes);
-            let lines = match looked {
+            let (lines, content) = match looked {
                 // Its files can have been compared with those of another branch.
-                Some(looked) => {
-                    let with = self.commit_of(row).map(|commit| (row.head, commit));
-                    looked.lines.filter(|_| looked.with == with)
+                Some(looked) if looked.with == self.commits_of(row) => {
+                    (looked.lines, looked.content.clone())
                 }
-                None => {
-                    let head = row.head.filter(|_| folder.is_none());
-                    head.and_then(|head| *self.counts.get(&(commit, head))?)
+                None if folder.is_none() => {
+                    let counted = |commit| self.counts.get(&(commit?, row.head?));
+                    let lines = counted(self.commit_of(row));
+                    let content = counted(self.own_commit_of(row));
+                    (
+                        lines.and_then(|of| of.lines),
+                        content.and_then(|of| of.content.clone()),
+                    )
                 }
+                _ => (None, None),
             };
             // Those of before stay till there are others.
             let lines = lines
@@ -960,6 +1034,7 @@ impl Looker {
                 is_merged: self.is_in_default(row) && !has_changes,
                 has_changes,
                 lines,
+                content,
             })
         };
         self.rows.iter().filter_map(listed).collect()
@@ -1105,6 +1180,19 @@ impl Looker {
             }
             _ => Some(row.commit),
         }
+    }
+
+    /// The same against the base that `row` has by itself.
+    fn own_commit_of(&self, row: &Row) -> Option<Option<Oid>> {
+        row.own_commit.or_else(|| self.commit_of(row))
+    }
+
+    /// What the files of its worktree are compared with.
+    fn commits_of(
+        &self,
+        row: &Row,
+    ) -> Option<(Option<Oid>, Option<Oid>, Option<Oid>)> {
+        Some((row.head, self.commit_of(row)?, self.own_commit_of(row)?))
     }
 
     /// Finds the rows, if a branch or a worktree is another than it was.
@@ -1307,6 +1395,7 @@ impl Looker {
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
                 commit: None,
+                own_commit: None,
                 is_by_github: base.is_some_and(|base| is_default(&lacking, base)),
             });
             partings.push(of_head);
@@ -1353,6 +1442,7 @@ impl Looker {
                 base: ReviewBase::Automatic,
                 base_short: String::new(),
                 commit: None,
+                own_commit: None,
                 is_by_github: false,
             });
             partings.push(
@@ -1415,6 +1505,7 @@ impl Looker {
                     let Some((full, tip)) = commit_named(repo, name) else {
                         continue;
                     };
+                    row.own_commit = Some(row.commit);
                     row.commit = match row.head {
                         Some(head) => {
                             Some(fork_point(repo, head, &full, tip)?.unwrap_or(tip))
@@ -1706,6 +1797,7 @@ impl Looker {
             return Done::All;
         };
         let done = self.find_next(&files, is_to_stop);
+        self.is_all |= done == Done::All && self.refs.is_some();
         self.files = (done != Done::All).then_some(files);
         done
     }
@@ -1719,13 +1811,13 @@ impl Looker {
             let Some(folder) = &row.worktree else {
                 return false;
             };
-            let Some(commit) = self.commit_of(row) else {
+            let commits = self.commits_of(row);
+            if commits.is_none() {
                 return false;
-            };
+            }
             let looked = self.worktrees.get(folder);
             self.has_news && row.is_this_windows
-                || looked
-                    .is_none_or(|looked| looked.with != Some((row.head, commit)))
+                || looked.is_none_or(|looked| looked.with != commits)
         });
         if self.find_begun(&files.repo) {
             return Done::Some;
@@ -1739,20 +1831,20 @@ impl Looker {
             let head = row
                 .head
                 .filter(|_| row.worktree.is_none() && row.has_commits)?;
-            let commits = (self.commit_of(row)?, head);
-            (!self.counts.contains_key(&commits)).then_some(commits)
+            let all = [self.commit_of(row)?, self.own_commit_of(row)?];
+            let mut all = all.into_iter().map(|commit| (commit, head));
+            all.find(|commits| !self.counts.contains_key(commits))
         };
         if let Some((commit, head)) = self.rows.iter().find_map(to_count) {
             #[cfg(test)]
             {
                 self.counted += 1;
             }
-            let lines = count_lines(&files.repo, commit, head);
-            let lines = lines.unwrap_or_else(|err| {
+            let counted = count(files, commit, head).unwrap_or_else(|err| {
                 tracing::debug!("{head}: {err}");
-                None
+                Counted::default()
             });
-            self.counts.insert((commit, head), lines);
+            self.counts.insert((commit, head), counted);
             return Done::Some;
         }
         let is_new = |row: &&Row| match (row.merged, row.head) {
@@ -1807,7 +1899,11 @@ impl Looker {
         let used: HashSet<_> = self
             .rows
             .iter()
-            .filter_map(|row| Some((self.commit_of(row)?, row.head?)))
+            .flat_map(|row| {
+                let all = [self.commit_of(row), self.own_commit_of(row)];
+                all.map(|commit| Some((commit?, row.head?)))
+            })
+            .flatten()
             .collect();
         self.counts.retain(|commits, _| used.contains(commits));
         self.begun.retain(|head, _| heads.contains(head));
@@ -1841,9 +1937,10 @@ impl Looker {
         }
         self.looks += 1;
         let commit = self.commit_of(row).flatten();
+        let own_commit = self.own_commit_of(row).flatten();
         let mut looked = self.worktrees.remove(&folder).unwrap_or_default();
         // The same is not tried again at once if it fails.
-        looked.with = Some((row.head, commit));
+        looked.with = Some((row.head, commit, own_commit));
         looked.look = self.looks;
         let real = |path: &PathBuf| path.canonicalize().ok();
         let trees = self.refs.iter().flat_map(|refs| &refs.worktrees);
@@ -1852,12 +1949,82 @@ impl Looker {
             true => &self.workspace,
             false => &folder,
         };
-        let found = looked.look(own, row.head, commit, &others);
+        let found = looked.look(own, row.head, [commit, own_commit], &others);
         looked.has_failed = found.is_err();
         if let Err(err) = found {
             tracing::debug!("{}: {err}", folder.display());
+            looked.content = None;
         }
         self.worktrees.insert(folder, looked);
+    }
+
+    /// Its files are read beside the list, as they can be many.
+    fn answer(&mut self, asked: WorkAsked) {
+        let WorkAsked {
+            id,
+            has_files,
+            answer,
+        } = asked;
+        match self.place_of(&id) {
+            Ok(Some(place)) if has_files => {
+                thread::spawn(move || answer(place.files()));
+            }
+            Ok(Some(place)) => answer(self.content_at(&place)),
+            Ok(None) => answer(Ok(None)),
+            Err(err) => answer(Err(err)),
+        }
+    }
+
+    /// Where a piece of work is now. None for one that is not here, and that is merged without a
+    /// worktree.
+    fn place_of(&mut self, id: &WorkId) -> Result<Option<PlaceOfWork>> {
+        self.look_at_branches()?;
+        let Some(n) = self.rows.iter().position(|row| row.id == *id) else {
+            return Ok(None);
+        };
+        let row = &self.rows[n];
+        let is_entry = row.has_commits && !self.is_in_default(row);
+        let now = match (&row.worktree, row.head) {
+            (Some(_), _) => Now::Disk,
+            (None, Some(head)) if is_entry => Now::Commit(head),
+            _ => return Ok(None),
+        };
+        let own = row.worktree.as_ref().filter(|_| !row.is_this_windows);
+        Ok(self.own_commit_of(row).map(|commit| PlaceOfWork {
+            row: n,
+            folder: own.unwrap_or(&self.workspace).clone(),
+            commit,
+            head: row.head,
+            now,
+        }))
+    }
+
+    /// By what the work at `place` is known, without its files. None too if it cannot be read.
+    fn content_at(&mut self, place: &PlaceOfWork) -> Result<Option<WorkFiles>> {
+        let files = WorkspaceRepository::of(&place.folder)?;
+        let commit = place.commit;
+        let content = match place.now {
+            Now::Disk => {
+                self.look_at_worktree(place.row);
+                let folder = self.rows[place.row].worktree.as_ref();
+                let looked = folder.and_then(|folder| self.worktrees.get(folder));
+                looked.and_then(|looked| looked.content.clone())
+            }
+            Now::Commit(head) => {
+                let of = (commit, head);
+                if let hash_map::Entry::Vacant(counted) = self.counts.entry(of) {
+                    counted.insert(count(&files, commit, head)?);
+                }
+                self.counts[&of].content.clone()
+            }
+        };
+        Ok(content.map(|content| WorkFiles {
+            content,
+            root: files.root().to_path_buf(),
+            commit: commit.map(|commit| commit.to_string()),
+            head: place.head.map(|head| head.to_string()),
+            files: Vec::new(),
+        }))
     }
 
     /// Finds for each merged branch where its work began. Gives whether there was one to find.
@@ -2086,11 +2253,21 @@ impl Looked {
         &mut self,
         folder: &Path,
         head: Option<Oid>,
-        commit: Option<Oid>,
+        [commit, own_commit]: [Option<Oid>; 2],
         worktrees: &HashSet<PathBuf>,
     ) -> Result<()> {
         let files = WorkspaceRepository::of(folder)?;
-        let mut changed = changed_files(&files, head, &mut self.of_head, None)?;
+        let of = |commit: Option<Oid>, seen: &mut Seen| match own_commit == commit {
+            true => changed_work(&files, commit, Now::Disk, seen, None),
+            false => Ok(Changed {
+                files: changed_files(&files, commit, seen)?,
+                content: None,
+            }),
+        };
+        let Changed {
+            files: mut changed,
+            mut content,
+        } = of(head, &mut self.of_head)?;
         // A worktree can be in the folder of another, which has it as a new repository then.
         changed.retain(|file| {
             let path = file.diff.path().canonicalize();
@@ -2106,19 +2283,19 @@ impl Looked {
         let newest = times.max();
         let of_base = match commit == head {
             true => changed,
-            false => changed_files(&files, commit, &mut self.of_base, None)?,
+            false => {
+                let changed = of(commit, &mut self.of_base)?;
+                content = content.or(changed.content);
+                changed.files
+            }
         };
-        let mut lines = ChangedLines {
-            added: 0,
-            removed: 0,
-        };
-        for file in of_base.iter().filter_map(|file| file.lines) {
-            lines.added += file.added;
-            lines.removed += file.removed;
+        if ![head, commit].contains(&own_commit) {
+            content = of(own_commit, &mut self.of_own_base)?.content;
         }
         self.has_changes = has_changes;
         self.newest = newest;
-        self.lines = Some(lines);
+        self.lines = Some(sum_from_files(&of_base));
+        self.content = content;
         Ok(())
     }
 }
@@ -2240,37 +2417,30 @@ fn merged_at(
     found
 }
 
-/// The lines that differ between two commits, or None if there are none to count.
-fn count_lines(
-    repo: &Repository,
+/// The lines that differ between two commits.
+fn count(
+    files: &WorkspaceRepository,
     from: Option<Oid>,
     to: Oid,
-) -> Result<Option<ChangedLines>> {
-    let tree = |id| repo.find_commit(id)?.tree();
-    let from = from.map(tree).transpose()?;
-    let mut options = DiffOptions::new();
-    options
-        .include_typechange(true)
-        .context_lines(0)
-        .max_size(LARGEST_COUNTED);
-    let mut diff =
-        repo.diff_tree_to_tree(from.as_ref(), Some(&tree(to)?), Some(&mut options))?;
-    let mut find = DiffFindOptions::new();
-    find.renames(true).rename_limit(COMPARED_FOR_RENAMES);
-    diff.find_similar(Some(&mut find))?;
+) -> Result<Counted> {
+    let now = Now::Commit(to);
+    let changed = changed_work(files, from, now, &mut Seen::default(), None)?;
+    Ok(Counted {
+        lines: Some(sum_from_files(&changed.files)),
+        content: changed.content,
+    })
+}
+
+fn sum_from_files(files: &[ReviewFile]) -> ChangedLines {
     let mut lines = ChangedLines {
         added: 0,
         removed: 0,
     };
-    for n in 0..diff.deltas().len().min(COUNTED_AT_MOST) {
-        // It has no lines for a binary file.
-        if let Ok(Some(patch)) = Patch::from_diff(&diff, n) {
-            let (_, added, removed) = patch.line_stats()?;
-            lines.added += added;
-            lines.removed += removed;
-        }
+    for file in files.iter().filter_map(|file| file.lines) {
+        lines.added += file.added;
+        lines.removed += file.removed;
     }
-    Ok(Some(lines))
+    lines
 }
 
 #[cfg(test)]
@@ -2293,14 +2463,14 @@ mod tests {
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
-            ChangedLines, ListedWork, Review, ReviewBase, ReviewError, WorkId,
-            WorkName,
+            ChangedLines, FileDiff, ListedWork, Review, ReviewBase, ReviewError,
+            WorkContent, WorkId, WorkName, text_id,
         },
     };
 
     use super::{
-        Done, FAILS_FOR, Looker, News, TellsAllWork, run, seconds_since_1970,
-        unbounded,
+        Done, FAILS_FOR, Looker, News, TellsAllWork, WorkAsked, run,
+        seconds_since_1970, unbounded,
     };
     use crate::{
         github::{Base, Bases, LastBases},
@@ -2327,6 +2497,18 @@ mod tests {
         let list = looker.list();
         looker.see_all();
         assert_eq!(looker.list(), list, "the second time");
+        for work in list.iter().filter(|work| !work.is_merged) {
+            assert!(work.content.is_some(), "{}", work.short);
+            for has_files in [false, true] {
+                let now = looker.place_of(&work.id).unwrap().unwrap();
+                let now = match has_files {
+                    true => now.files().unwrap(),
+                    false => looker.content_at(&now).unwrap(),
+                };
+                let content = now.map(|now| now.content);
+                assert_eq!(content, work.content, "{} {has_files}", work.short);
+            }
+        }
         for work in &list {
             if let Some(tree) = &work.worktree {
                 let work = reviewed_as(tree, &list, work);
@@ -2386,6 +2568,9 @@ mod tests {
             lines.removed += of.removed;
         }
         assert_eq!(Some(lines), work.lines, "{name}");
+        if review.content.is_some() {
+            assert_eq!(review.content, work.content, "{name}");
+        }
     }
 
     /// Windows has more than one path for a folder.
@@ -2422,7 +2607,7 @@ mod tests {
         }
 
         /// low with one line, middle on it with two and high on that with four, checked out.
-        fn with_stack() -> Self {
+        pub(crate) fn with_stack() -> Self {
             let mut repo = Self::new();
             for (n, name) in ["low", "middle", "high"].iter().enumerate() {
                 repo.git(&format!("checkout -q -b {name}"));
@@ -2870,7 +3055,586 @@ mod tests {
         let of_branch = settled(&repo.root);
         assert_eq!(of_branch.base, "main");
         repo.git("checkout -q --detach middle");
-        assert_eq!(settled(&repo.root), of_branch);
+        let expected = Review {
+            content: None,
+            ..of_branch
+        };
+        assert_eq!(settled(&repo.root), expected);
+    }
+
+    fn content_of(repo: &Repo, short: &str) -> WorkContent {
+        seen(repo, &repo.root)[short].content.clone().unwrap()
+    }
+
+    #[test]
+    fn work_is_known_by_its_lines_wherever_they_are() {
+        let mut repo = Repo::new();
+        let text: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        repo.write("a", &text);
+        repo.git("add a");
+        repo.git("commit -q -m a");
+        repo.git("checkout -q -b work");
+        repo.write("a", &text.replace("line 30\n", "another\n"));
+        repo.write("new", "new\n");
+        let first = content_of(&repo, "work");
+        repo.git("add -A");
+        assert_eq!(content_of(&repo, "work"), first, "it is staged");
+        repo.git("commit -q -m work");
+        let committed = content_of(&repo, "work");
+        assert_eq!(committed.lines, first.lines);
+        assert_ne!(committed.state, first.state);
+        repo.git("commit -q --amend -m again");
+        let amended = content_of(&repo, "work");
+        assert_eq!(amended.lines, first.lines);
+        assert_ne!(amended.state, committed.state);
+        // Lines above them, and a file of its own.
+        repo.git("checkout -q main");
+        repo.write("a", &text.replace("line 3\n", "3\nand more\n"));
+        repo.write("other", "other\n");
+        repo.git("add -A");
+        repo.git("commit -q -m main");
+        assert_eq!(content_of(&repo, "work"), amended, "without a worktree");
+        repo.git("checkout -q work");
+        repo.git("rebase -q main");
+        assert_eq!(content_of(&repo, "work").lines, first.lines);
+        repo.write("new", "newer\n");
+        let written = content_of(&repo, "work");
+        assert_ne!(written.lines, first.lines);
+        repo.write("new", "new\n");
+        assert_eq!(content_of(&repo, "work").lines, first.lines, "as before");
+        repo.git("mv new newer");
+        assert_ne!(content_of(&repo, "work").lines, first.lines);
+    }
+
+    /// Somebody can write one so that it is taken for the other, which was reviewed.
+    #[test]
+    fn work_is_not_known_by_what_other_work_can_have() {
+        let mut repo = Repo::new();
+        repo.write("a", "x+y\nx");
+        repo.git("add a");
+        repo.git("commit -q -m a");
+        repo.git("checkout -q -b work");
+        let with = |name: &str, text: &[u8]| {
+            fs::write(repo.root.join(name), text).unwrap();
+            content_of(&repo, "work")
+        };
+        let taken = with("a", b"x");
+        let changed = with("a", b"x+y\ny\n");
+        assert_ne!(taken.lines, changed.lines, "a last line without an end");
+        let without_end = with("a", b"x+y\ny");
+        assert_ne!(without_end.lines, changed.lines, "it has none now");
+        assert_ne!(without_end.lines, with("a", b"x+y\nx\n").lines);
+
+        // As the line that is added is put down.
+        let added = with("a", b"x+y\nz\nx");
+        let put_down = [&b"+"[..], &2_u64.to_le_bytes(), b"z\n"].concat();
+        assert_ne!(with("a", &put_down).lines, added.lines, "a binary file");
+
+        let large = with("a", &vec![0; 3_000_001]);
+        let words = with("a", b"3000001 bytes");
+        assert_ne!(large.state, words.state, "one that is too large");
+        assert_ne!(large.lines, words.lines);
+    }
+
+    #[test]
+    fn small_texts_have_one_value_where_git_has_one_difference() {
+        let mut texts = vec![String::new()];
+        for n in 0..40 {
+            for letter in ["x", "\n", "+"] {
+                texts.push(format!("{}{letter}", texts[n]));
+            }
+        }
+        let mut values = BTreeMap::new();
+        for base in ["x\n", "x+\nx"] {
+            let mut repo = Repo::new();
+            repo.write("a", base);
+            repo.git("add a");
+            repo.git("commit -q -m a");
+            repo.git("checkout -q -b work");
+            for text in texts.iter().filter(|text| *text != base) {
+                fs::write(repo.root.join("a"), text).unwrap();
+                let value = content_of(&repo, "work").lines;
+                let of_git = repo.git("diff -U0 --no-color HEAD -- a");
+                let lines =
+                    of_git.lines().skip_while(|line| !line.starts_with("@@"));
+                let lines = lines.filter(|line| !line.starts_with("@@"));
+                let lines: Vec<_> = lines.map(str::to_string).collect();
+                let known = values.entry(value).or_insert_with(|| lines.clone());
+                assert_eq!(*known, lines, "{base:?} to {text:?}");
+            }
+        }
+    }
+
+    /// A link to it is no part of the work before somebody gives it to git.
+    #[test]
+    fn a_link_to_a_worktree_is_told_once_git_has_it() {
+        let mut repo = Repo::new();
+        repo.add("old", 1);
+        repo.git("checkout -q -b work");
+        repo.write("new", "new\n");
+        repo.git("add new");
+        repo.git("commit -q -m new");
+        let first = content_of(&repo, "work");
+        repo.git("worktree add -q tree -b other main");
+        assert_eq!(content_of(&repo, "work"), first);
+        repo.git("-c advice.addEmbeddedRepo=false add tree");
+        let staged = content_of(&repo, "work");
+        assert_ne!(staged.lines, first.lines);
+        assert_ne!(staged.state, first.state);
+        repo.git("commit -q -m tree");
+        assert_eq!(content_of(&repo, "work").lines, staged.lines);
+        repo.git("update-index --force-remove tree");
+        assert_eq!(content_of(&repo, "work").lines, first.lines, "taken out");
+        repo.git("reset -q --hard");
+        repo.git("checkout -q main");
+        assert_eq!(content_of(&repo, "work").lines, staged.lines);
+
+        // The base has it, and it was taken out of the index alone.
+        repo.git("merge -q --ff-only work");
+        repo.git("checkout -q work");
+        repo.add("newer", 1);
+        let before = content_of(&repo, "work");
+        repo.git("update-index --force-remove tree");
+        let taken_out = content_of(&repo, "work");
+        assert_eq!(taken_out.state, before.state, "it is there");
+        let tree = repo.root.join("tree");
+        repo.git_in(&tree, "commit -q --allow-empty -m other");
+        let moved = content_of(&repo, "work");
+        assert_ne!(moved.lines, taken_out.lines);
+        assert_ne!(moved.state, taken_out.state);
+        repo.git_in(&tree, "commit -q --allow-empty -m another");
+        let again = content_of(&repo, "work");
+        assert_ne!(again.lines, moved.lines);
+        assert_ne!(again.state, moved.state);
+    }
+
+    #[test]
+    fn a_name_is_not_taken_for_the_end_of_the_one_before() {
+        let mut repo = Repo::new();
+        for name in ["a", "ab"] {
+            repo.write(name, "the same\n");
+        }
+        repo.git("add -A");
+        repo.git("commit -q -m two");
+        repo.git("checkout -q -b work");
+        repo.git("mv a bc");
+        let first = content_of(&repo, "work");
+        repo.git("mv bc a");
+        repo.git("mv ab c");
+        assert_ne!(content_of(&repo, "work").lines, first.lines);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_no_text_is_not_that_of_another_file() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        let of = |name: &[u8]| {
+            let path = repo.root.join(OsStr::from_bytes(name));
+            fs::write(&path, "new\n").unwrap();
+            let content = content_of(&repo, "work");
+            fs::remove_file(path).unwrap();
+            content
+        };
+        let (odd, other) = (of(b"\xff"), of(b"\"\\xFF\""));
+        assert_ne!(odd.lines, other.lines);
+        assert_ne!(odd.state, other.state);
+    }
+
+    #[test]
+    fn work_that_cannot_be_read_now_is_known_by_nothing() {
+        let mut repo = Repo::new();
+        repo.git("worktree add -q ../work -b work");
+        let folder = repo.root.with_file_name("work");
+        fs::write(folder.join("new"), "new\n").unwrap();
+        let mut looker = Looker::new(&repo.root);
+        looker.see_all();
+        let content = |looker: &Looker| {
+            let list = looker.list();
+            let work = list.iter().find(|work| work.short == "work");
+            work.unwrap().content.clone()
+        };
+        let first = content(&looker);
+        assert!(first.is_some());
+        let index = repo.root.join(".git/worktrees/work/index");
+        let kept = fs::read(&index).unwrap();
+        fs::write(&index, "no index").unwrap();
+        fs::write(folder.join("new"), "newer\n").unwrap();
+        looker.look_at_next();
+        assert_eq!(content(&looker), None);
+        fs::write(&index, kept).unwrap();
+        looker.look_at_next();
+        let then = content(&looker);
+        assert!(then.is_some() && then != first);
+    }
+
+    /// What a person compares it with says nothing of the work.
+    #[test]
+    fn another_base_that_was_chosen_leaves_what_work_is_known_by() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        repo.git("worktree add -q ../middle middle");
+        let folder = repo.root.with_file_name("middle");
+        fs::write(folder.join("new"), "new\n").unwrap();
+        let contents = |looker: &Looker| -> BTreeMap<_, _> {
+            let list = looker.list().into_iter();
+            list.map(|work| (work.short, (work.lines, work.content)))
+                .collect()
+        };
+        let mut looker = Looker::new(&repo.root);
+        looker.see_all();
+        let own = contents(&looker);
+        for name in ["high", "middle"] {
+            let id = WorkId::Branch(format!("refs/heads/{name}"));
+            let base = ReviewBase::Named("refs/heads/main".to_string());
+            looker.bases.insert(id, base);
+        }
+        looker.see_all();
+        // One that has not seen it with the base of its own.
+        let mut anew = Looker::new(&repo.root);
+        anew.bases = looker.bases.clone();
+        anew.see_all();
+        for looker in [&looker, &anew] {
+            let chosen = contents(looker);
+            for name in ["high", "middle"] {
+                assert_ne!(chosen[name].0, own[name].0, "{name}: its lines");
+                assert!(own[name].1.is_some(), "{name}");
+                assert_eq!(chosen[name].1, own[name].1, "{name}");
+            }
+        }
+    }
+
+    /// Also where that is the one that it has by itself.
+    #[test]
+    fn a_review_against_a_chosen_base_is_known_by_nothing() {
+        let repo = Repo::with_stack();
+        let mut reviewed = Reviewed::new();
+        assert!(reviewed.look(&repo).content.is_some());
+        let base = ReviewBase::Named("refs/heads/middle".to_string());
+        reviewed.reviews.want(None);
+        reviewed.reviews.want(Some(base));
+        let review = reviewed.look(&repo);
+        assert_eq!(
+            (review.base.as_str(), review.files.len()),
+            ("refs/heads/middle", 1)
+        );
+        assert_eq!(review.content, None);
+    }
+
+    #[test]
+    fn work_that_only_renames_a_file_is_not_known_by_its_text() {
+        let mut repo = Repo::new();
+        let text: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        repo.write("a", &text);
+        repo.git("add a");
+        repo.git("commit -q -m a");
+        repo.git("checkout -q -b work");
+        repo.git("mv a b");
+        repo.git("commit -q -m work");
+        let first = content_of(&repo, "work");
+        repo.git("checkout -q main");
+        repo.write("a", &text.replace("line 3\n", "3\n"));
+        repo.git("commit -q -a -m main");
+        repo.git("checkout -q work");
+        repo.git("rebase -q main");
+        assert_eq!(content_of(&repo, "work").lines, first.lines);
+        repo.git("mv b c");
+        assert_ne!(content_of(&repo, "work").lines, first.lines);
+    }
+
+    /// As on a disk that has none.
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_on_disk_is_not_told_where_git_goes_by_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        repo.git("config core.fileMode false");
+        repo.write("a", "new\n");
+        let first = content_of(&repo, "work");
+        let file = repo.root.join("a");
+        let set = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&file, mode).unwrap();
+        };
+        set(0o755);
+        assert_eq!(content_of(&repo, "work"), first);
+        // git has it as one that runs.
+        repo.git("add a");
+        repo.git("update-index --chmod=+x a");
+        repo.write("a", "newer\n");
+        let runs = content_of(&repo, "work");
+        set(0o644);
+        assert_eq!(content_of(&repo, "work"), runs);
+        repo.git("config core.fileMode true");
+        assert_ne!(content_of(&repo, "work").state, runs.state);
+    }
+
+    #[test]
+    fn the_files_of_work_are_told_with_what_no_commit_has() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        repo.git("worktree add -q ../work -b work middle");
+        let folder = repo.root.with_file_name("work");
+        let write = |name: &str, text: &[u8]| {
+            fs::write(folder.join(name), text).unwrap();
+        };
+        write("kept", b"kept\n");
+        write("old", b"one\ntwo\nthree\nfour\n");
+        repo.git_in(&folder, "add -A");
+        repo.git_in(&folder, "commit -q -m work");
+        write("late", b"late\n");
+        write("picture", b"\0\xff");
+        fs::rename(folder.join("old"), folder.join("renamed")).unwrap();
+        let mut looker = Looker::new(&repo.root);
+        let id = |name: &str| WorkId::Branch(format!("refs/heads/{name}"));
+        let mut files_of = |name: &str| {
+            let work = looker.place_of(&id(name)).unwrap()?.files().unwrap()?;
+            let files = work.files.iter().map(|file| {
+                let name = file.diff.path().strip_prefix(&work.root).unwrap();
+                let [old, new] = file.texts.clone().unwrap();
+                let text = file.not_committed.clone();
+                assert_eq!(old, None);
+                if let Some(text) = &text {
+                    assert_eq!(new, Some(text_id(text.as_bytes())));
+                }
+                (name.display().to_string(), text)
+            });
+            let files: Vec<_> = files.collect();
+            Some((files, work.commit, work.head))
+        };
+        let (files, commit, head) = files_of("work").unwrap();
+        let text = |text: &str| Some(text.to_string());
+        let expected = [
+            ("kept", None),
+            ("late", text("late\n")),
+            ("picture", None),
+            ("renamed", text("one\ntwo\nthree\nfour\n")),
+        ];
+        let expected = expected.map(|(name, text)| (name.to_string(), text));
+        assert_eq!(files, expected);
+        let mut tip = |name: &str| Some(repo.git(&format!("rev-parse {name}")));
+        assert_eq!((commit, head), (tip("middle"), tip("work")));
+
+        let (files, commit, head) = files_of("high").unwrap();
+        assert!(files.iter().all(|(_, text)| text.is_none()), "{files:?}");
+        assert_eq!((files.len(), commit), (1, tip("middle")));
+        assert_eq!(head, tip("high"));
+        assert_eq!(files_of("nobody"), None);
+        repo.git("branch empty main");
+        assert_eq!(files_of("empty"), None, "it has nothing");
+        repo.git("merge -q --no-ff --no-edit low");
+        assert_eq!(files_of("low"), None, "it is merged");
+    }
+
+    /// The folder of the window has other files at the paths of a branch without a worktree.
+    #[test]
+    fn the_texts_of_a_branch_are_those_of_its_commit() {
+        let mut repo = Repo::new();
+        let text: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        for name in ["changed", "gone", "folder/in", "was_file", "link"] {
+            repo.write(name, &format!("{name}\n"));
+        }
+        repo.write("old", &text);
+        repo.git("add -A");
+        repo.git("commit -q -m main");
+        repo.git("checkout -q -b work");
+        repo.git("rm -q -r gone folder was_file");
+        repo.write("changed", "changed\nmore\n");
+        repo.write("folder", "a file now\n");
+        repo.write("was_file/in", "a folder now\n");
+        repo.write("link", "of the branch\n");
+        repo.git("mv old moved");
+        repo.write("moved", &text.replace("line 3\n", "3\n"));
+        repo.write("new", "new\n");
+        repo.write("not_in_main", "of the branch\n");
+        repo.git("add -A");
+        repo.git("commit -q -m work");
+        repo.git("checkout -q main");
+        for name in ["moved", "not_in_main"] {
+            repo.write(name, "in no commit\n");
+        }
+        #[cfg(unix)]
+        {
+            fs::remove_file(repo.root.join("link")).unwrap();
+            std::os::unix::fs::symlink("changed", repo.root.join("link")).unwrap();
+        }
+
+        let git = Repository::open(&repo.root).unwrap();
+        let in_commit = |name: &str, path: &Path| {
+            let tree = git.revparse_single(name).unwrap().peel_to_tree().unwrap();
+            let blob = git.find_blob(tree.get_path(path).unwrap().id()).unwrap();
+            text_id(blob.content())
+        };
+        let id = WorkId::Branch("refs/heads/work".to_string());
+        let texts = |repo: &Repo| {
+            let mut looker = Looker::new(&repo.root);
+            let place = looker.place_of(&id).unwrap().unwrap();
+            let work = place.files().unwrap().unwrap();
+            let own =
+                |path: &Path| path.strip_prefix(&work.root).unwrap().to_owned();
+            let files = work.files.iter().map(|file| {
+                let (old, new) = match &file.diff {
+                    FileDiff::Added(new) => (None, Some(new)),
+                    FileDiff::Deleted(old) => (Some(old), None),
+                    FileDiff::Modified(path) => (Some(path), Some(path)),
+                    FileDiff::Renamed { old, new, .. } => (Some(old), Some(new)),
+                };
+                let of_git = [
+                    old.map(|old| in_commit("main", &own(old))),
+                    new.map(|new| in_commit("work", &own(new))),
+                ];
+                assert_eq!(file.texts, Some(of_git), "{:?}", file.diff);
+                (own(file.diff.path()), file.diff.kind(), file.texts.clone())
+            });
+            (files.collect::<Vec<_>>(), work.content.clone())
+        };
+        let without = texts(&repo);
+        let names = without.0.iter().map(|(path, ..)| path.to_str().unwrap());
+        let mut names: Vec<_> = names.map(|name| name.replace('\\', "/")).collect();
+        names.sort();
+        let expected = [
+            "changed",
+            "folder",
+            "folder/in",
+            "gone",
+            "link",
+            "moved",
+            "new",
+            "not_in_main",
+            "was_file",
+            "was_file/in",
+        ];
+        assert_eq!(names, expected);
+        repo.git("worktree add -q ../work work");
+        assert_eq!(texts(&repo), without, "with a worktree");
+    }
+
+    /// Files of a program that nobody told git to ignore.
+    #[test]
+    fn the_texts_of_work_that_is_told_are_not_too_many() {
+        let mut repo = Repo::new();
+        repo.git("worktree add -q ../work -b work");
+        let folder = repo.root.with_file_name("work");
+        let large = "a".repeat(1_900_000);
+        for n in 10..25 {
+            fs::write(folder.join(format!("large-{n}")), &large).unwrap();
+        }
+        fs::write(folder.join("small"), "small\n").unwrap();
+        let mut looker = Looker::new(&repo.root);
+        let id = WorkId::Branch("refs/heads/work".to_string());
+        let work = looker
+            .place_of(&id)
+            .unwrap()
+            .unwrap()
+            .files()
+            .unwrap()
+            .unwrap();
+        assert!(work.files.iter().all(|file| file.texts.is_some()));
+        let texts = work.files.iter().map(|file| file.not_committed.as_ref());
+        let texts: Vec<_> = texts.map(|text| text.map(String::len)).collect();
+        assert_eq!(texts.len(), 16);
+        let sum: usize = texts.iter().flatten().sum();
+        assert!((18_000_000..=20_000_000).contains(&sum), "{texts:?}");
+        assert_eq!((texts[0], texts[15]), (Some(large.len()), Some(6)));
+    }
+
+    /// As a sparse checkout does with files that somebody has staged.
+    #[test]
+    fn the_texts_of_files_that_are_not_on_disk_are_not_too_many() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        let large = "a".repeat(1_900_000);
+        for n in 10..25 {
+            repo.write(&format!("large-{n}"), &format!("{n}{large}"));
+        }
+        repo.write("small", "small\n");
+        repo.git("add -A");
+        for n in 10..25 {
+            repo.git(&format!("update-index --skip-worktree large-{n}"));
+            fs::remove_file(repo.root.join(format!("large-{n}"))).unwrap();
+        }
+        let mut looker = Looker::new(&repo.root);
+        let id = WorkId::Branch("refs/heads/work".to_string());
+        let work = looker.place_of(&id).unwrap().unwrap();
+        let work = work.files().unwrap().unwrap();
+        let texts = work.files.iter().map(|file| file.not_committed.as_ref());
+        let texts: Vec<_> = texts.map(|text| text.map(String::len)).collect();
+        assert_eq!(texts.len(), 16);
+        let sum: usize = texts.iter().flatten().sum();
+        assert!((18_000_000..=20_000_000).contains(&sum), "{texts:?}");
+        assert_eq!((texts[0], texts[15]), (Some(large.len() + 2), Some(6)));
+    }
+
+    /// The answer with the files is held up, as where many are read.
+    #[test]
+    fn the_list_goes_on_while_the_files_of_work_are_read() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        let (go_on, goes_on) = unbounded();
+        let (sender, answers) = unbounded();
+        let without = sender.clone();
+        let ask = |has_files, answer| {
+            let id = WorkId::Branch("refs/heads/low".to_string());
+            let asked = WorkAsked {
+                id,
+                has_files,
+                answer,
+            };
+            tells.files_of(asked, &repo.root, &core_rpc);
+        };
+        ask(
+            true,
+            Box::new(move |_| {
+                goes_on.recv().unwrap();
+                sender.send("with files").unwrap();
+            }),
+        );
+        ask(false, Box::new(move |_| without.send("without").unwrap()));
+        let first = answers.recv_timeout(Duration::from_secs(10));
+        go_on.send(()).unwrap();
+        assert_eq!(first, Ok("without"));
+        let next = answers.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next, Ok("with files"));
+    }
+
+    #[test]
+    fn one_piece_of_work_is_told_of_while_the_list_is_not_asked_for() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        let ask_with = |name: &str, has_files| {
+            let (sender, answer) = unbounded();
+            let asked = WorkAsked {
+                id: WorkId::Branch(format!("refs/heads/{name}")),
+                has_files,
+                answer: Box::new(move |work| sender.send(work).unwrap()),
+            };
+            tells.files_of(asked, &repo.root, &core_rpc);
+            let answer = answer.recv_timeout(Duration::from_secs(20));
+            answer.unwrap().unwrap()
+        };
+        let ask = |name: &str| ask_with(name, false);
+        let low = ask("low").unwrap();
+        let with_files = ask_with("low", true).unwrap();
+        assert_eq!(with_files.content, low.content);
+        assert!(!with_files.files.is_empty());
+        assert_eq!(
+            Some(&low.content),
+            seen(&repo, &repo.root)["low"].content.as_ref()
+        );
+        assert_eq!(low.files, []);
+        assert_eq!(ask("nobody"), None);
+        let before = ask("high").unwrap();
+        tells.at_github.put(at_github(&[("high", "low", UNKNOWN)]));
+        let after = ask("high").unwrap();
+        assert!(
+            before.commit != after.commit,
+            "GitHub has said another base"
+        );
+        assert!(core_rpc.rx().is_empty(), "nobody has asked for the list");
     }
 
     /// As one that an agent has just been given.
@@ -3150,8 +3914,17 @@ mod tests {
         let last = LastBases::default();
         let mut reviewed = Reviewed::with(last.clone());
         assert_eq!(reviewed.look(&repo).base, "middle");
+        let known_by = reviewed.look(&repo).content.clone();
+        assert!(known_by.is_some());
+        // GitHub says the same, and then another than it is compared with.
+        last.put(at_github(&[
+            ("high", "middle", UNKNOWN),
+            ("low", "x", UNKNOWN),
+        ]));
+        assert_eq!(reviewed.look(&repo).content, known_by);
         last.put(at_github(&[("high", "low", UNKNOWN)]));
         assert_eq!(reviewed.look(&repo).base, "middle");
+        assert_eq!(reviewed.look(&repo).content, None);
         // Also as it is looked for anew.
         repo.git("commit -q --amend -m other");
         repo.git("rebase -q --onto main low");
@@ -3163,8 +3936,10 @@ mod tests {
         };
         open(&reviewed);
         assert_eq!(reviewed.look(&repo).base, "low");
+        assert!(reviewed.look(&repo).content.is_some());
         last.put(Bases::default());
         assert_eq!(reviewed.look(&repo).base, "low");
+        assert_eq!(reviewed.look(&repo).content, None);
 
         // Another branch has what is known by then.
         last.put(at_github(&[("other", "low", UNKNOWN)]));
@@ -3887,6 +4662,82 @@ mod tests {
         tells.want(Some(Vec::new()), &repo.root, &core_rpc);
         let heard = wait_for(&core_rpc, "all again", |_| true);
         assert!(changes(&heard, "work").unwrap().lines.is_some(), "as known");
+    }
+
+    /// So that the app can tell what came since from what it had not heard of yet.
+    #[test]
+    fn the_app_is_told_once_all_was_looked_at() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        // With nothing but what is not committed, so that only a look at it finds it.
+        repo.git("worktree add -q ../work -b work main");
+        fs::write(repo.root.with_file_name("work").join("new"), "1\n").unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let is_all = |heard: &CoreNotification| match heard {
+            CoreNotification::AllWork { all: Ok(all), .. } => all.is_all,
+            CoreNotification::WorkChanged { is_all, .. } => *is_all,
+            _ => panic!("{heard:?}"),
+        };
+        let mut has_work = false;
+        let mut told = 0;
+        wait_for(&core_rpc, "that it is all", |heard| {
+            told += 1;
+            has_work |= changes(heard, "work").is_some();
+            is_all(heard)
+        });
+        assert!(has_work && told > 1, "after {told}");
+        repo.git("branch -q later high");
+        tells.has_news();
+        let heard = wait_for(&core_rpc, "the later one", |heard| {
+            changes(heard, "later").is_some()
+        });
+        assert!(is_all(&heard));
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        wait_for(&core_rpc, "all again", |heard| {
+            matches!(heard, CoreNotification::AllWork { .. }) && is_all(heard)
+        });
+    }
+
+    #[test]
+    fn all_is_looked_at_anew_in_a_repository_that_comes_back() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let is_all = |heard: &CoreNotification| {
+            matches!(heard, CoreNotification::WorkChanged { is_all: true, .. })
+        };
+        wait_for(&core_rpc, "that it is all", is_all);
+        let [git, away] = [".git", "away"].map(|name| repo.root.join(name));
+        move_folder(&git, &away);
+        wait_for(&core_rpc, "that it is gone", |heard| {
+            matches!(heard, CoreNotification::AllWork { all: Err(_), .. })
+        });
+        move_folder(&away, &git);
+        wait_for(&core_rpc, "that it is back", |heard| {
+            matches!(heard, CoreNotification::AllWork { all: Ok(all), .. }
+                if !all.is_all)
+        });
+        wait_for(&core_rpc, "that it is all again", is_all);
+    }
+
+    #[test]
+    fn that_all_was_looked_at_is_told_without_a_change() {
+        let repo = Repo::new();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        tells.want(Some(Vec::new()), &repo.root, &core_rpc);
+        let mut heard = Vec::new();
+        wait_for(&core_rpc, "that it is all", |of| {
+            heard.push(format!("{of:?}"));
+            matches!(of, CoreNotification::WorkChanged { is_all: true, .. })
+        });
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        let more = core_rpc.rx().recv_timeout(Duration::from_secs(1));
+        assert!(more.is_err(), "it is told once");
     }
 
     /// As with a file that is written while git reads it.

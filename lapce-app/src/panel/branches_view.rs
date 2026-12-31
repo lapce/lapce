@@ -2460,6 +2460,7 @@ mod tests {
                 added: 39,
                 removed: 18,
             }),
+            content: None,
         }
     }
 

@@ -2503,7 +2503,9 @@ impl WindowTabData {
             CoreNotification::CleanedUp { line } => {
                 self.clean_up.receive_line(line.clone());
             }
-            CoreNotification::WorkChanged { changed, gone, now } => {
+            CoreNotification::WorkChanged {
+                changed, gone, now, ..
+            } => {
                 self.all_work.receive_changes(changed, gone, *now);
             }
             CoreNotification::CompletionResponse {
