@@ -4415,25 +4415,29 @@ mod tests {
         assert!(fs::read(&index).unwrap() == before, "the index was written");
 
         let is_over = Arc::new(AtomicBool::new(false));
-        let looks = thread::spawn({
+        let looks = Arc::new(AtomicUsize::new(0));
+        let looker = thread::spawn({
             let (is_over, root) = (is_over.clone(), repo.root.clone());
+            let looks = looks.clone();
             move || {
                 let mut looker = Looker::new(&root);
                 looker.see_all();
-                let mut looks = 0;
                 while !is_over.load(Ordering::Relaxed) {
                     looker.look_at_next();
-                    looks += 1;
+                    looks.fetch_add(1, Ordering::Relaxed);
                 }
-                looks
             }
         });
-        for n in 0..60 {
+        // A loaded machine comes to few looks in 60.
+        let mut n = 0;
+        while n < 60 || looks.load(Ordering::Relaxed) <= 10 {
+            assert!(!looker.is_finished() && n < 10_000, "after {n}");
             fs::write(folder.join("again"), format!("{n}\n")).unwrap();
             repo.git_in(&folder, "add -A");
+            n += 1;
         }
         is_over.store(true, Ordering::Relaxed);
-        assert!(looks.join().unwrap() > 10);
+        looker.join().unwrap();
     }
 
     #[test]

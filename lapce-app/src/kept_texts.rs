@@ -793,7 +793,7 @@ mod tests {
 
     use crate::{
         editor_tab::EditorTabChildInfo, main_split::UnsavedText,
-        unsaved_tabs::untitled,
+        unsaved_tabs::untitled, workspace::SshHost,
     };
 
     fn kept_in(folder: &Path) -> KeptTexts {
@@ -853,6 +853,34 @@ mod tests {
         kept.keep(four, &place("/a"), &typed(&[])).unwrap();
         kept.end(four);
         assert_eq!(files(&kept), 0);
+    }
+
+    #[test]
+    fn a_text_of_another_machine_is_none_of_this_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = kept_in(folder.path());
+        let [here, there] = [(); 2].map(|()| WindowTabId::next());
+        let machine = LapceWorkspaceType::RemoteSSH(SshHost::from_string("host"));
+        let remote = Place {
+            machine: machine.clone(),
+            ..place("/a")
+        };
+        kept.keep(here, &place("/a"), &typed(&["x"])).unwrap();
+        kept.keep(there, &remote, &typed(&["y"])).unwrap();
+        kept.end(here);
+        kept.end(there);
+        let of = |machine: &LapceWorkspaceType| {
+            kept.files.write_all().unwrap();
+            let all = kept.of_no_open_tab(machine);
+            texts(all.into_iter().map(|(_, text)| text).collect())
+        };
+        assert_eq!(of(&LapceWorkspaceType::Local).len(), 1);
+        assert_eq!(of(&machine).len(), 1);
+        let one_more = WindowTabId::next();
+        kept.keep(one_more, &remote, &typed(&["z"])).unwrap();
+        kept.end(one_more);
+        assert_eq!(of(&LapceWorkspaceType::Local).len(), 1);
+        assert_eq!(of(&machine).len(), 2);
     }
 
     #[test]
