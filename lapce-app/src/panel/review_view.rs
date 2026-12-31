@@ -1838,6 +1838,7 @@ mod tests {
             commit: None,
             is_related: true,
             files: Vec::new(),
+            content: None,
         };
         let answer = Ok(Arc::new(review));
         assert_eq!(says(Some(&answer)), plain("No changes since main."));

@@ -1632,11 +1632,13 @@ mod tests {
             is_merged: false,
             has_changes: false,
             lines: None,
+            content: None,
         }
     }
 
     fn all(list: Vec<ListedWork>) -> Result<AllWork, ReviewError> {
         Ok(AllWork {
+            is_all: true,
             repository: "/repo/.git".into(),
             list,
         })

@@ -47,7 +47,7 @@ use lsp_types::{
 use parking_lot::Mutex;
 
 use crate::{
-    all_work::TellsAllWork,
+    all_work::{TellsAllWork, WorkAsked},
     buffer::{Buffer, Saved, get_mod_time},
     clean_up::{self, CleansUp, WalksWorktrees},
     disk,
@@ -115,8 +115,7 @@ impl ProxyHandler for Dispatcher {
                 self.report_git_changes();
                 if let Some(workspace) = self.workspace.as_ref() {
                     watch_workspace(&mut self.file_watcher, workspace);
-                    let all_work = self.all_work.clone();
-                    let on_bases = move || all_work.has_news();
+                    let on_bases = self.tells_of_bases(workspace);
                     self.github.opened(workspace, &self.core_rpc, on_bases);
                 }
 
@@ -426,8 +425,7 @@ impl ProxyHandler for Dispatcher {
             },
             AskGithub {} => {
                 if let Some(workspace) = &self.workspace {
-                    let all_work = self.all_work.clone();
-                    let on_bases = move || all_work.has_news();
+                    let on_bases = self.tells_of_bases(workspace);
                     self.github.ask(workspace, &self.core_rpc, on_bases);
                 }
             }
@@ -667,6 +665,29 @@ impl ProxyHandler for Dispatcher {
                     let answer = github::open_ones(&repository, after.as_deref());
                     Ok(ProxyResponse::OpenPullRequests { answer })
                 });
+            }
+            WorkFiles { id: of, has_files } => {
+                let proxy_rpc = self.proxy_rpc.clone();
+                let answer = move |work: Result<_>| {
+                    let answer = work.map(|work| ProxyResponse::WorkFiles { work });
+                    let answer = answer.map_err(|err| RpcError {
+                        code: 0,
+                        message: git_message(&err),
+                    });
+                    proxy_rpc.handle_response(id, answer);
+                };
+                match &self.workspace {
+                    Some(workspace) => self.all_work.files_of(
+                        WorkAsked {
+                            id: of,
+                            has_files,
+                            answer: Box::new(answer),
+                        },
+                        workspace,
+                        &self.core_rpc,
+                    ),
+                    None => answer(Err(anyhow!("There is no folder"))),
+                }
             }
             WhatCanGo { of } => {
                 let at_github = self.github.bases().clone();
@@ -1622,6 +1643,19 @@ impl Dispatcher {
         });
     }
 
+    /// Has all look again whose answers go by what GitHub says the branches stand on.
+    fn tells_of_bases(&self, workspace: &Path) -> impl Fn() + Send + 'static {
+        let (all_work, reviews) = (self.all_work.clone(), self.reviews.clone());
+        let core_rpc = self.core_rpc.clone();
+        let workspace = workspace.to_path_buf();
+        move || {
+            all_work.has_news();
+            let (reviews, core_rpc) = (reviews.clone(), core_rpc.clone());
+            let workspace = workspace.clone();
+            thread::spawn(move || reviews.look(&workspace, &core_rpc));
+        }
+    }
+
     fn look_at_the_review(&self) {
         if let Some(workspace) = self.workspace.clone() {
             let core_rpc = self.core_rpc.clone();
@@ -2250,6 +2284,10 @@ impl WorkspaceRepository {
             root,
             repo,
         })
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The path of the file that git knows as `path`.

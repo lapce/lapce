@@ -540,6 +540,7 @@ mod tests {
             Arc::new(Review {
                 base: "main".into(),
                 commit: None,
+                content: None,
                 is_related: true,
                 files: paths.iter().map(of).collect(),
             })
