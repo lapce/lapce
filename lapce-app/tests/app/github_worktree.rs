@@ -1,6 +1,14 @@
 //! A worktree for a pull request whose branch is not here, by git over an ssh that this has.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use crate::{
     branches_panel::{
@@ -8,13 +16,16 @@ use crate::{
     },
     driver::{Fixture, Lapce, has_node},
     github::{OF_ALL, of_each_state, pull_request, push},
-    new_worktree::settle_but_for_git,
+    new_worktree::{hold_git_till, settle_but_for_git},
     review_on::send,
     review_panel::{rows, start},
-    tests::{git_in, move_pointer, read_first_tab, with_first_tab},
+    tests::{Screenshot, git_in, move_pointer, read_first_tab, with_first_tab},
 };
-use floem::reactive::{SignalGet, SignalWith};
-use lapce_app::{all_work::WorkRow, command::LapceWorkbenchCommand};
+use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
+use lapce_app::{
+    alert::AlertButton, all_work::WorkRow, command::LapceWorkbenchCommand,
+    config::color::LapceColor,
+};
 use serde_json::json;
 
 fn path(path: &Path) -> String {
@@ -58,6 +69,37 @@ fn with_folder_for_worktrees(fixture: Fixture) -> Fixture {
     fixture.settings(&format!("[core]\nworktrees-folder = \"{folder}\"\n"))
 }
 
+/// Whether the button of an answer is filled as that which Enter gives is.
+fn is_filled(lapce: &mut Lapce, answer: &str) -> bool {
+    let color = read_first_tab(lapce, |tab| {
+        let config = tab.common.config.get_untracked();
+        let color = config.color(LapceColor::LAPCE_BUTTON_PRIMARY_BACKGROUND);
+        let color = color.to_rgba8();
+        [color.r, color.g, color.b]
+    });
+    let label = format!("Label value=\"{answer}\"");
+    let (x, y, _, h) = lapce.node_bounds(&label);
+    Screenshot::take(lapce).at(x + 5.0, y + h / 2.0) == Some(color)
+}
+
+pub fn a_question_that_enter_does_not_answer_has_no_filled_button() {
+    let mut lapce = start(Fixture::new().file("a.txt", "a\n"));
+    for enter_answers in [false, true] {
+        with_first_tab(&mut lapce, move |tab| {
+            let button = |text: &str| AlertButton {
+                text: text.to_string(),
+                action: Rc::new(|| {}),
+            };
+            let buttons = vec![button("First"), button("Second")];
+            tab.show_alert("Which?".into(), String::new(), buttons, false);
+            tab.alert_data.enter_answers.set(enter_answers);
+        });
+        lapce.settle();
+        let are = ["First", "Second", "Cancel"].map(|of| is_filled(&mut lapce, of));
+        assert_eq!(are, [enter_answers, false, false]);
+    }
+}
+
 /// The keys at the row that begins with `name`.
 fn go_to(lapce: &mut Lapce, name: &str) {
     let is_it = |row: &String| row.starts_with(name);
@@ -89,6 +131,8 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
         &fixture,
         &format!("f() {{ {waits}; git-upload-pack '{github}'; }}; f"),
     );
+    let write_files = beside(&fixture, "write-files");
+    hold_git_till(&fixture, &write_files);
     let mut lapce = start(with_folder_for_worktrees(fixture));
     open_panel(&mut lapce);
     wait_for_rows(&mut lapce, "all", &OF_ALL);
@@ -103,10 +147,29 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
         let rows = tab.all_work.rows.get_untracked();
         rows.into_iter().find(is_it).unwrap()
     });
+    // Each time that the rows change, whether the branch stood there without its pull request.
+    let stood_alone = Arc::new(AtomicBool::new(false));
+    let told = stood_alone.clone();
+    with_first_tab(&mut lapce, move |tab| {
+        let rows = tab.all_work.rows;
+        tab.scope.create_effect(move |_| {
+            rows.with(|rows| {
+                let is_alone = |row: &WorkRow| {
+                    row.git.as_ref().is_some_and(|git| git.short == "theirs")
+                        && row.pull_request.is_none()
+                };
+                if rows.iter().any(is_alone) {
+                    told.store(true, Ordering::Relaxed);
+                }
+            });
+        });
+    });
+
     go_to(&mut lapce, "Pull request 22,");
     lapce.press_key("Enter", &[]);
     let asked = "Label value=\"Make a worktree for #22 by ann?\"";
     let o = lapce.wait_for("the question", |o| has_node(o, asked));
+    assert!(is_filled(&mut lapce, "Make a Worktree"));
     let words = "Its branch is fetched from GitHub and gets a folder of its own, ";
     assert!(
         o.contains(words) && o.contains("theirs, which opens in a"),
@@ -131,6 +194,23 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     settle_but_for_git(&mut lapce);
     assert!(!has_node(&lapce.snapshot(), asked), "it is being made");
     std::fs::write(go_on, "").unwrap();
+    // The branch is here by now, and its worktree is not whole.
+    let begun = Instant::now();
+    let its = loop {
+        settle_but_for_git(&mut lapce);
+        let rows = rows(&lapce.snapshot());
+        if let Some(its) = rows.iter().find(|row| {
+            let its = row.starts_with("Pull request 22,");
+            its && !row.contains("pull request only")
+        }) {
+            break its.clone();
+        }
+        assert!(begun.elapsed() < Duration::from_secs(60), "{rows:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(its.contains("Making a worktree..."), "{its}");
+    assert!(!stood_alone.load(Ordering::Relaxed), "{its}");
+    std::fs::write(write_files, "").unwrap();
     let tabs = |lapce: &Lapce| folders(lapce)[0].len();
     lapce.wait_until_app("a new tab", |lapce| tabs(lapce) == 2);
     lapce.settle();
@@ -164,6 +244,7 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
         })
     };
     lapce.wait_until_app("one row for both", is_here);
+    assert!(!stood_alone.load(Ordering::Relaxed));
 
     // One's own, from the tab that is there now.
     open_panel(&mut lapce);

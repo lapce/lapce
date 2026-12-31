@@ -28,7 +28,7 @@ use crate::{
         wait_for_the_work,
     },
     diff::close_a_diff,
-    driver::{Fixture, Lapce, bounds, find_node, has_node, node_id, nodes},
+    driver::{Fixture, Lapce, bounds, find_node, has_node, node_id, nodes, subtree},
     edit_menu::{clipboard, set_clipboard},
     review_files::{files, go_to, path_of, wait_for_kind},
     review_on::active,
@@ -771,6 +771,41 @@ pub fn the_line_of_a_comment_is_whole_in_a_narrow_panel() {
     // The rows are as high as those of what the panel says.
     let rows = height / (1.4 * 13.0);
     assert!(rows > 1.5 && (rows - rows.round()).abs() < 0.05, "{height}");
+}
+
+/// The widths are those of the font of the system: it goes by whether the words are whole.
+pub fn the_number_of_comments_has_a_sign_where_its_words_do_not_fit() {
+    let mut lapce = in_review(files(&["a.txt"], &[]));
+    for line in [18, 19, 22] {
+        write(&mut lapce, Side::Right, line, "why");
+    }
+    wait_for_numbers(&mut lapce);
+    let (mut seen, mut widths) = (Vec::new(), Vec::new());
+    for width in (90..=400).step_by(10) {
+        set_panel_width(&mut lapce, width as f64);
+        let outline = lapce.snapshot();
+        let head = subtree(&outline, "Button \"3 comments\"").expect(&outline);
+        let label = |text: &str| {
+            let label = format!("Label value=\"{text}\"");
+            head.iter().any(|node| node.contains(&label))
+        };
+        let (whole, short) = (label("3 comments"), label("3"));
+        assert!(whole != short, "{width}: {head:?}");
+        let images = head.iter().filter(|node| node.contains("Image")).count();
+        assert_eq!(images, if short { 2 } else { 1 }, "{width}: {head:?}");
+        let size = |text: &str| find_node(&outline, text).and_then(bounds);
+        if let Some((_, _, wide, _)) = size("Label value=\"3 comments\"") {
+            widths.push(wide);
+        }
+        seen.push(whole);
+    }
+    assert!(!seen[0] && seen[seen.len() - 1], "{seen:?}");
+    assert!(seen.is_sorted(), "{seen:?}");
+    let last = widths[widths.len() - 1];
+    assert!(
+        widths.iter().all(|of| (of - last).abs() < 0.5),
+        "{widths:?}"
+    );
 }
 
 /// The disk gives no number, and the window ends while the copy waits for it.

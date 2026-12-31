@@ -134,6 +134,33 @@ impl EditorData {
         }
     }
 
+    /// While review is on a selection ends, in either mode, with the caret at the end that it was at.
+    pub fn end_selection_to_read(&self) {
+        if !self.common.is_reviewing_untracked() {
+            return;
+        }
+        let mut cursor = self.cursor().get_untracked();
+        let text = self.rope_text();
+        let at = match &cursor.mode {
+            CursorMode::Visual { end, affinity, .. } => Some((*end, *affinity)),
+            CursorMode::Insert(selection) => match selection.regions() {
+                [region] if !region.is_caret() => {
+                    Some((block_of(region, &text), region.affinity))
+                }
+                _ => None,
+            },
+            CursorMode::Normal { .. } => None,
+        };
+        let Some((offset, affinity)) = at else {
+            return;
+        };
+        cursor.mode = match self.is_modal() {
+            true => CursorMode::Normal { offset, affinity },
+            false => CursorMode::Insert(Selection::caret(offset, affinity)),
+        };
+        self.cursor().set(cursor);
+    }
+
     fn set_insert_mode(&self) {
         let mut cursor = self.cursor().get_untracked();
         cursor.mode = to_insert(&cursor, &self.rope_text());

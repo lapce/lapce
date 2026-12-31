@@ -374,7 +374,8 @@ pub fn a_shell_gets_none_of_the_comments() {
         assert_eq!(focus(lapce, 0), Focus::Workbench, "{after}");
         assert_eq!(
             note(lapce, 0).unwrap().words(),
-            "Copied, not sent: sh would run the lines."
+            "Copied, not sent: sh would run the lines. Start an agent in that \
+             terminal."
         );
         let shown = crate::terminal::text(lapce, id);
         assert!(!shown.contains("Why?"), "{shown}");
@@ -413,6 +414,11 @@ pub fn a_shell_gets_none_of_the_comments() {
     shift_p(&mut lapce);
     let why = Why::NotSent(NotSent::LeadsElsewhere("tmux".to_string()));
     lapce.wait_until_app("why", move |lapce| note(lapce, 0) == Some(why.clone()));
+    assert_eq!(
+        note(&lapce, 0).unwrap().words(),
+        "Copied, not sent: what runs inside tmux cannot be seen. Paste them to your \
+         agent."
+    );
     assert_eq!(got(&out), "");
 }
 

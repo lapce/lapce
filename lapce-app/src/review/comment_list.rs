@@ -112,6 +112,9 @@ impl CommentList {
     }
 }
 
+/// Between the sign of the list and its words.
+const BEFORE_WORDS: f64 = 6.0;
+
 fn count(comments: usize) -> String {
     match comments {
         1 => "1 comment".to_string(),
@@ -211,6 +214,13 @@ impl ListOf {
                 .flex_shrink(0.0f32)
                 .color(config.color(LapceColor::LAPCE_ICON_ACTIVE))
         };
+        // Of the words it has none of its own: it is as wide as the button beside it leaves it.
+        let room = RwSignal::new(f64::INFINITY);
+        let is_short = Memo::new(move |_| {
+            let config = config.get();
+            let sign = config.ui.icon_size() as f64 + BEFORE_WORDS;
+            sign + text_width(&count(all.get()), &config) > room.get()
+        });
         let words = Stack::horizontal()
             .children((
                 Svg::new(move || {
@@ -220,9 +230,25 @@ impl ListOf {
                     })
                 })
                 .style(icon),
-                Label::new(move || count(all.get()))
-                    .style(|s| s.margin_left(6.0).min_width(0.0).text_ellipsis()),
+                Svg::new(move || config.get().ui_svg(LapceIcons::COMMENT)).style(
+                    move |s| {
+                        icon(s)
+                            .margin_left(BEFORE_WORDS)
+                            .apply_if(!is_short.get(), |s| s.hide())
+                    },
+                ),
+                Label::new(move || match is_short.get() {
+                    true => all.get().to_string(),
+                    false => count(all.get()),
+                })
+                .style(move |s| {
+                    let before = if is_short.get() { 3.0 } else { BEFORE_WORDS };
+                    s.margin_left(before).min_width(0.0).text_ellipsis()
+                }),
             ))
+            .on_event_cont(listener::LayoutChanged, move |_, e| {
+                room.set(e.new_box.width());
+            })
             .on_event_stop(listener::Click, move |_, _| toggle())
             .on_event(listener::KeyDown, move |_, key| {
                 let to = match &key.key {
@@ -240,14 +266,19 @@ impl ListOf {
             })
             .style(move |s| {
                 navigable(s, &config.get())
-                    .flex_grow(1.0f32)
+                    .size_full()
+                    .min_width(0.0)
+                    .items_center()
+                    .selectable(false)
+                    .cursor(CursorStyle::Pointer)
+            });
+        let words =
+            tooltip_label(config, words, move || count(all.get())).style(|s| {
+                s.flex_grow(1.0f32)
                     .flex_basis(0.0)
                     .min_width(0.0)
                     .margin_right(6.0)
                     .height_full()
-                    .items_center()
-                    .selectable(false)
-                    .cursor(CursorStyle::Pointer)
             });
         Stack::horizontal()
             .children((words, self.button(), self.more()))
