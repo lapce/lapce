@@ -552,6 +552,8 @@ pub fn a_box_marks_its_change_and_that_of_the_file_all() {
         is_reviewed(&mut lapce, &[All, All]);
         press(&mut lapce, "u");
         is_reviewed(&mut lapce, &[All, Open]);
+        assert_eq!(seat(&lapce).line, 150, "{view:?}: at what is open again");
+        put(&mut lapce, view, Right, 20);
         lapce.click_node("CheckBox \"Change, line 20, reviewed\"");
         is_reviewed(&mut lapce, &[Open, Open]);
         lapce.click_node("CheckBox \"File, not reviewed\"");

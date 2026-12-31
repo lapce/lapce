@@ -104,7 +104,7 @@ pub fn space_marks_the_file_that_the_keys_are_at() {
     lapce.press_command_key("z", &[]);
     wait_for(&mut lapce, &of(", reviewed", ""));
     press(&mut lapce, "u");
-    wait_for(&mut lapce, &of("", ""));
+    wait_for(&mut lapce, &[told(A, true, ""), told(B, false, "")]);
     let list = "ListBox \"Changed files\" focused";
     assert!(has_node(&lapce.snapshot(), list), "the keys stay");
 }
