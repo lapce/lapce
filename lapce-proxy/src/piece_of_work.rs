@@ -1,6 +1,10 @@
 //! What piece of work a worktree is at, and what that came from by git's logs.
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use git2::{Oid, Repository};
@@ -27,14 +31,19 @@ pub(crate) fn piece_of_work(
     let repo = &files.repo;
     let name = name_of(repo)?;
     let common = repo.commondir();
+    let root = files.path_of(Path::new(""));
     Ok(Some(PieceOfWork {
-        repository: common
-            .canonicalize()
-            .unwrap_or_else(|_| common.to_path_buf()),
-        root: files.path_of(Path::new("")),
+        repository: without_links(common),
+        real_root: without_links(&root),
+        root,
         before: before(repo, &name, base)?,
         name,
     }))
+}
+
+/// As it is where that cannot be found out.
+pub(crate) fn without_links(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub(crate) fn name_of(repo: &Repository) -> Result<WorkName> {

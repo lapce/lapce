@@ -269,6 +269,13 @@ impl Kept for FileMarks {
 /// What takes back an act, by the names of the files in which it has changed a mark.
 pub type WayBack = Vec<(String, Act)>;
 
+pub fn changes_back(way_back: WayBack) -> Vec<MarkChange> {
+    let changes = way_back.into_iter();
+    changes
+        .map(|(name, act)| MarkChange::new(name, None, act))
+        .collect()
+}
+
 /// A change with what takes it back, the name that the marks go by, and those before and after. None
 /// after it if it changes none.
 type Found = (
@@ -518,6 +525,7 @@ mod tests {
         let disk = tempfile::tempdir().unwrap();
         let work = PieceOfWork {
             repository: "/r/.git".into(),
+            real_root: "/r".into(),
             root: "/r".into(),
             name: branch("a"),
             before: Vec::new(),

@@ -2329,6 +2329,7 @@ impl Doc {
                 }
             });
 
+            self.common.has_saved.set(true);
             self.common
                 .proxy
                 .save(rev, path, true, autosave, over, move |result| {

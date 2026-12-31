@@ -1,6 +1,6 @@
 //! The list of the work's comments in the Review panel, over its files.
 
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
 
 use floem::{
     AnyView, IntoView, ParentView, View,
@@ -116,7 +116,7 @@ impl CommentList {
 /// What is told in the panel: under the head of the comments what is of them, and over the list of
 /// the files what is of those.
 pub struct NoteInPanel {
-    note: Memo<Option<Why>>,
+    note: Memo<Option<Cow<'static, str>>>,
     is_of_files: bool,
     config: ReadSignal<Arc<LapceConfig>>,
 }
@@ -129,9 +129,22 @@ impl NoteInPanel {
     ) -> Self {
         let review = review.clone();
         let is_its = move |why: &Why| matches!(why, Why::UndoneIn(_)) == is_of_files;
+        let note = move || Some(review.note_in_panel().filter(is_its)?.words());
         Self {
-            note: Memo::new(move |_| review.note_in_panel().filter(is_its)),
+            note: Memo::new(move |_| note()),
             is_of_files,
+            config,
+        }
+    }
+
+    /// Over another list than those of Review.
+    pub fn over(
+        note: impl Fn() -> Option<&'static str> + 'static,
+        config: ReadSignal<Arc<LapceConfig>>,
+    ) -> Self {
+        Self {
+            note: Memo::new(move |_| note().map(Cow::Borrowed)),
+            is_of_files: true,
             config,
         }
     }
@@ -147,7 +160,7 @@ impl IntoView for NoteInPanel {
             is_of_files,
             config,
         } = self;
-        Label::new(move || note.get().map(|why| why.words()).unwrap_or_default())
+        Label::new(move || note.get().unwrap_or_default())
             .style(move |s| {
                 wrapped(s)
                     .width_full()

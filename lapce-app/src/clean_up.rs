@@ -23,7 +23,7 @@ use lapce_rpc::{
     },
     github::{PullRequestState, clean},
     proxy::{ProxyCallback, ProxyResponse, ProxyRpcHandler},
-    source_control::{WorkId, WorkName},
+    source_control::WorkId,
 };
 
 use lsp_types::{MessageType, ShowMessageParams};
@@ -229,10 +229,7 @@ fn shown_in(tab: &WindowTabData, repository: Option<&Path>) -> Option<WorkId> {
         _ => false,
     });
     let work = tab.review.work().flatten().filter(|_| !is_of_another)?;
-    Some(match work.name {
-        WorkName::Branch(name) => WorkId::Branch(name),
-        WorkName::Commit(_) => WorkId::Worktree(work.root),
-    })
+    Some(WorkId::from(&work))
 }
 
 /// Each document of `tab` once, and each file once in `files`.

@@ -4,7 +4,8 @@ use floem::{
     Timer, ViewId,
     peniko::kurbo::{Point, Size},
     reactive::{
-        Memo, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate, SignalWith,
+        Memo, RcRwSignal, ReadSignal, RwSignal, Scope, SignalGet, SignalUpdate,
+        SignalWith,
     },
     window::WindowId,
 };
@@ -21,10 +22,11 @@ use crate::{
     id::WindowTabId,
     keypress::EventRef,
     listener::Listener,
+    looking::InFront,
     pointer::DoneClick,
     review::{
         all_comments::AllComments, all_marks::AllMarks, folds::AllFolds,
-        sending::Sending,
+        kept_work::AllKeptWork, sending::Sending,
     },
     typing::Typing,
     update::ReleaseInfo,
@@ -85,6 +87,9 @@ pub struct WindowCommonData {
     /// One for all windows.
     pub clean_ups: AllCleanUps,
     pub folds: AllFolds,
+    pub kept_work: AllKeptWork,
+    /// One for all windows.
+    pub work_in_front: RcRwSignal<Option<InFront>>,
 }
 
 impl WindowCommonData {
@@ -155,6 +160,8 @@ impl WindowData {
         sending: Sending,
         clean_ups: AllCleanUps,
         folds: AllFolds,
+        kept_work: AllKeptWork,
+        work_in_front: RcRwSignal<Option<InFront>>,
     ) -> Self {
         let cx = Scope::new();
         let config =
@@ -203,6 +210,8 @@ impl WindowData {
             sending,
             clean_ups,
             folds,
+            kept_work,
+            work_in_front,
         });
 
         let mut names = info.tabs.unsaved.into_iter();

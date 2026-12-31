@@ -17,8 +17,8 @@ use git2::{Commit, ErrorCode, Oid, Patch, Repository, Sort};
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
-        AllWork, ChangedLines, ListedWork, ReviewBase, ReviewError, ReviewFile,
-        StandsOn, WorkContent, WorkFiles, WorkId, WorkName,
+        AllWork, ChangedLines, ListedWork, ReadAt, ReviewBase, ReviewError,
+        ReviewFile, StandsOn, WorkContent, WorkFiles, WorkId, WorkName,
     },
 };
 use parking_lot::Mutex;
@@ -27,10 +27,11 @@ use crate::{
     dispatch::{WorkspaceRepository, git_message},
     github::{Base, Bases, LastBases},
     new_worktree::{Known, is_being_made},
-    piece_of_work::{Entry, log_of, name_of},
+    piece_of_work::{Entry, log_of, name_of, without_links},
     review::{
-        Changed, Now, Seen, all_default_branches, changed_files, changed_work,
-        is_no_repository, name_of_default, seconds_since_1970, work_files,
+        Changed, Now, Reading, Seen, all_default_branches, changed_files,
+        changed_work, is_no_repository, name_of_default, seconds_since_1970,
+        work_files,
     },
 };
 
@@ -295,6 +296,8 @@ pub(crate) struct Looker {
     told_is_all: bool,
     /// Which the app has. None till it was answered.
     told: Option<HashMap<WorkId, ListedWork>>,
+    /// When the refs were read as they are.
+    refs_read: ReadAt,
     /// Which the app has instead of them.
     told_error: Option<ReviewError>,
     /// Since when no look has found the branches.
@@ -430,6 +433,7 @@ struct Looked {
     newest: Option<i64>,
     lines: Option<ChangedLines>,
     content: Option<WorkContent>,
+    read: ReadAt,
     /// Which of the looks it was.
     look: u64,
     has_failed: bool,
@@ -820,6 +824,7 @@ impl Looker {
             is_all: false,
             told_is_all: false,
             told: None,
+            refs_read: ReadAt::default(),
             told_error: None,
             failing_since: None,
             #[cfg(test)]
@@ -972,7 +977,14 @@ impl Looker {
         }
         let mut changed = Vec::new();
         for work in list {
-            if told.get(&work.id) != Some(&work) {
+            let is_as_told = told.get(&work.id).is_some_and(|before| {
+                let read = work.read;
+                work == ListedWork {
+                    read,
+                    ..before.clone()
+                }
+            });
+            if !is_as_told {
                 told.insert(work.id.clone(), work.clone());
                 changed.push(work);
             }
@@ -998,10 +1010,10 @@ impl Looker {
             }
             let stands_on = self.stands_on_of(row);
             let has_changes = looked.is_some_and(|looked| looked.has_changes);
-            let (lines, content) = match looked {
+            let (lines, content, read) = match looked {
                 // Its files can have been compared with those of another branch.
                 Some(looked) if looked.with == self.commits_of(row) => {
-                    (looked.lines, looked.content.clone())
+                    (looked.lines, looked.content.clone(), looked.read)
                 }
                 None if folder.is_none() => {
                     let counted = |commit| self.counts.get(&(commit?, row.head?));
@@ -1010,9 +1022,10 @@ impl Looker {
                     (
                         lines.and_then(|of| of.lines),
                         content.and_then(|of| of.content.clone()),
+                        self.refs_read,
                     )
                 }
-                _ => (None, None),
+                _ => (None, None, ReadAt::default()),
             };
             // Those of before stay till there are others.
             let lines = lines
@@ -1035,6 +1048,7 @@ impl Looker {
                 has_changes,
                 lines,
                 content,
+                read,
             })
         };
         self.rows.iter().filter_map(listed).collect()
@@ -1198,18 +1212,22 @@ impl Looker {
     /// Finds the rows, if a branch or a worktree is another than it was.
     fn look_at_branches(&mut self) -> Result<()> {
         let files = WorkspaceRepository::of(&self.workspace)?;
+        let reading = Reading::begin();
         let refs = self.read_refs(&files)?;
+        let read = reading.end();
         if self.refs.as_ref() == Some(&refs) {
+            self.refs_read = read;
             self.has_found();
             return Ok(());
         }
         let common = files.repo.commondir();
-        self.repository = common.canonicalize().unwrap_or_else(|_| common.into());
+        self.repository = without_links(common);
         self.arrange(&files.repo, &refs)?;
         self.worktrees.retain(|folder, _| {
             refs.worktrees.iter().any(|tree| tree.folder == *folder)
         });
         self.refs = Some(refs);
+        self.refs_read = read;
         self.has_found();
         Ok(())
     }
@@ -1249,10 +1267,9 @@ impl Looker {
             });
         };
         add(repo, files.path_of(Path::new("")), true);
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
-        let own = real(repo.path());
+        let own = without_links(repo.path());
         let mut add_other = |other: Repository| {
-            if real(other.path()) != own
+            if without_links(other.path()) != own
                 && !is_being_made(other.path())
                 && let Some(folder) = other.workdir()
                 && folder.is_dir()
@@ -1415,7 +1432,7 @@ impl Looker {
                 (WorkName::Commit(_), head) => {
                     let name = tree.folder.file_name().unwrap_or_default();
                     (
-                        WorkId::Worktree(tree.folder.clone()),
+                        WorkId::Worktree(without_links(&tree.folder)),
                         name.to_string_lossy().into_owned(),
                         head.is_some_and(|head| {
                             is_in_no_branch(repo, head).unwrap_or(false)
@@ -1949,7 +1966,9 @@ impl Looker {
             true => &self.workspace,
             false => &folder,
         };
+        let reading = Reading::begin();
         let found = looked.look(own, row.head, [commit, own_commit], &others);
+        looked.read = reading.end();
         looked.has_failed = found.is_err();
         if let Err(err) = found {
             tracing::debug!("{}: {err}", folder.display());
@@ -1965,6 +1984,12 @@ impl Looker {
             has_files,
             answer,
         } = asked;
+        // The row is told with its new times too, as what was there before can be back.
+        if !has_files
+            && let Some(told) = self.told.as_mut().and_then(|told| told.get_mut(&id))
+        {
+            told.content = None;
+        }
         match self.place_of(&id) {
             Ok(Some(place)) if has_files => {
                 thread::spawn(move || answer(place.files()));
@@ -2003,11 +2028,14 @@ impl Looker {
     fn content_at(&mut self, place: &PlaceOfWork) -> Result<Option<WorkFiles>> {
         let files = WorkspaceRepository::of(&place.folder)?;
         let commit = place.commit;
+        let mut read = self.refs_read;
         let content = match place.now {
             Now::Disk => {
                 self.look_at_worktree(place.row);
                 let folder = self.rows[place.row].worktree.as_ref();
                 let looked = folder.and_then(|folder| self.worktrees.get(folder));
+                let looked = looked.filter(|looked| looked.content.is_some());
+                read = looked.map_or(read, |looked| looked.read);
                 looked.and_then(|looked| looked.content.clone())
             }
             Now::Commit(head) => {
@@ -2020,6 +2048,7 @@ impl Looker {
         };
         Ok(content.map(|content| WorkFiles {
             content,
+            read,
             root: files.root().to_path_buf(),
             commit: commit.map(|commit| commit.to_string()),
             head: place.head.map(|head| head.to_string()),
@@ -2463,13 +2492,16 @@ mod tests {
     use lapce_rpc::{
         core::{CoreNotification, CoreRpc, CoreRpcHandler},
         source_control::{
-            ChangedLines, FileDiff, ListedWork, Review, ReviewBase, ReviewError,
-            WorkContent, WorkId, WorkName, text_id,
+            ChangedLines, FileDiff, ListedWork, ReadAt, Review, ReviewBase,
+            ReviewError, WorkContent, WorkId, WorkName, text_id,
         },
     };
 
+    #[cfg(unix)]
+    use crate::piece_of_work::piece_of_work;
+
     use super::{
-        Done, FAILS_FOR, Looker, News, TellsAllWork, WorkAsked, run,
+        Done, FAILS_FOR, Looker, News, Reading, TellsAllWork, WorkAsked, run,
         seconds_since_1970, unbounded,
     };
     use crate::{
@@ -2496,7 +2528,16 @@ mod tests {
         looker.see_all();
         let list = looker.list();
         looker.see_all();
-        assert_eq!(looker.list(), list, "the second time");
+        let but_for_the_reading = |list: Vec<ListedWork>| -> Vec<_> {
+            let read = ReadAt::default();
+            let list = list.into_iter();
+            list.map(|work| ListedWork { read, ..work }).collect()
+        };
+        assert_eq!(
+            but_for_the_reading(looker.list()),
+            but_for_the_reading(list.clone()),
+            "the second time"
+        );
         for work in list.iter().filter(|work| !work.is_merged) {
             assert!(work.content.is_some(), "{}", work.short);
             for has_files in [false, true] {
@@ -3267,6 +3308,74 @@ mod tests {
         looker.look_at_next();
         let then = content(&looker);
         assert!(then.is_some() && then != first);
+    }
+
+    #[test]
+    fn work_says_when_it_was_read_and_is_not_told_again_for_that_alone() {
+        let mut repo = Repo::with_stack();
+        repo.git("checkout -q main");
+        repo.git("worktree add -q ../work -b work middle");
+        let folder = repo.root.with_file_name("work");
+        fs::write(folder.join("new"), "new\n").unwrap();
+        let mut looker = Looker::new(&repo.root);
+        let core_rpc = CoreRpcHandler::new();
+        let told = || {
+            let told = core_rpc.rx().try_iter().map(|told| match told {
+                CoreRpc::Notification(told) => match *told {
+                    CoreNotification::AllWork { all, .. } => all.unwrap().list,
+                    CoreNotification::WorkChanged { changed, .. } => changed,
+                    other => panic!("{other:?}"),
+                },
+                _ => panic!("no notification"),
+            });
+            told.flatten().collect::<Vec<_>>()
+        };
+        let before = milliseconds();
+        looker.see_all();
+        looker.tell_changes(&core_rpc);
+        let after = milliseconds();
+        let first = told();
+        for work in first.iter().filter(|work| work.content.is_some()) {
+            let ReadAt { began, ended } = work.read;
+            let times = [before, began, ended, after];
+            assert!(times.is_sorted(), "{}: {times:?}", work.short);
+        }
+        assert!(first.iter().any(|work| work.worktree.is_none()));
+
+        thread::sleep(Duration::from_millis(5));
+        looker.look_at_next();
+        looker.tell_changes(&core_rpc);
+        assert_eq!(told(), []);
+        fs::write(folder.join("new"), "newer\n").unwrap();
+        looker.look_at_next();
+        looker.tell_changes(&core_rpc);
+        let then = told();
+        assert_eq!(then.len(), 1);
+        let of = |all: &[ListedWork], name: &str| {
+            all.iter().find(|work| work.short == name).unwrap().clone()
+        };
+        assert!(then[0].read.began > of(&first, "work").read.ended);
+
+        // But if the app asks for it by itself.
+        for (name, before) in [("work", &then), ("high", &first)] {
+            thread::sleep(Duration::from_millis(5));
+            let before = of(before, name);
+            looker.answer(WorkAsked {
+                id: before.id.clone(),
+                has_files: false,
+                answer: Box::new(|_| {}),
+            });
+            looker.tell_changes(&core_rpc);
+            let now = told();
+            assert_eq!(now.len(), 1, "{name}");
+            assert_eq!(now[0].content, before.content);
+            assert!(now[0].read.began > before.read.ended, "{name}");
+        }
+    }
+
+    fn milliseconds() -> i64 {
+        let read = Reading::begin().end();
+        read.began
     }
 
     /// What a person compares it with says nothing of the work.
@@ -4182,7 +4291,14 @@ mod tests {
         fs::write(folder.join("new"), "1\n").unwrap();
         let work = now(&repo).unwrap();
         let id = work.id;
-        assert_eq!(id, WorkId::Worktree(work.worktree.clone().unwrap()));
+        assert_eq!(id, WorkId::Worktree(real(&work.worktree.clone().unwrap())));
+        #[cfg(unix)]
+        {
+            let link = repo.root.with_file_name("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            let work = piece_of_work(&link, &ReviewBase::Automatic);
+            assert_eq!(WorkId::from(&work.unwrap().unwrap()), id);
+        }
         assert_eq!(real(&work.worktree.unwrap()), real(&folder));
         assert_eq!(work.title, None);
         let list = told(&repo);

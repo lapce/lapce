@@ -3008,6 +3008,7 @@ impl MainSplitData {
                 }
             })
         };
+        self.common.has_saved.set(true);
         self.common
             .proxy
             .save_buffer_as(buffer_id, path, rev, content, true, send);

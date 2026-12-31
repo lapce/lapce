@@ -5,7 +5,7 @@ use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 use chrono::{DateTime, Local};
 use floem::{
     IntoView, ParentView, View,
-    accesskit::Role,
+    accesskit::{Node, Role},
     event::{EventCallbackConfig, EventPropagation, Phases, listener},
     menu::Menu,
     reactive::{
@@ -13,7 +13,7 @@ use floem::{
         SignalWith,
     },
     style::{CursorStyle, Style},
-    ui_events::keyboard::{Key, Modifiers, NamedKey},
+    ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
     views::{
         Decorators, Empty, Label, Scroll, Stack, Svg, VirtualStack, VirtualVector,
     },
@@ -34,8 +34,8 @@ use super::{
     github_note::{self, GithubNote},
     kind::PanelKind,
     review_view::{
-        Counts, GAP, Kind, ListKey, Message, MessageButton, PADDING, RowParts, Said,
-        bold_width, counts_width, list_key, text_width,
+        Counts, GAP, Kind, LABEL_SLACK, ListKey, Message, MessageButton, PADDING,
+        RowParts, Said, bold_width, counts_width, list_key, text_width,
     },
 };
 use crate::{
@@ -47,7 +47,11 @@ use crate::{
     config::{LapceConfig, color::LapceColor, icon::LapceIcons},
     focus_target::{focused_by_a_press, navigable},
     focus_text::{FocusText, focus_text},
-    review::{Step, comment_list::bar_of_keys},
+    review::{
+        Step,
+        comment_list::{NoteInPanel, bar_of_keys},
+    },
+    settings::checkbox,
     short_name::end_that_fits,
     title_name::PrState,
     window_tab::{Focus, WindowTabData},
@@ -64,6 +68,13 @@ type Config = ReadSignal<Arc<LapceConfig>>;
 const EDGE: f64 = 4.0;
 /// Between the icon at the start of a row and what comes after it.
 const AFTER_ICON: f64 = 4.0;
+/// Between the signs and words at the end of a row, after a label.
+const APART: f64 = 8.0 - LABEL_SLACK;
+/// Of the dot, and between it and the time.
+const DOT: f64 = 8.0;
+const AFTER_DOT: f64 = 4.0;
+/// What a name keeps of its room while there are words after it that can go.
+const LEAST_OF_NAME: f64 = 40.0;
 
 /// One of the two lines of a row: 18 points in the font of 13.
 fn line_height(config: &LapceConfig) -> f64 {
@@ -139,6 +150,8 @@ impl IntoView for BranchesPanel {
         let clean_up = Stack::new()
             .children(clean_up)
             .style(move |s| s.size_full().apply_if(!is_cleaned.get(), |s| s.hide()));
+        let of_key = tab.all_work.note;
+        let why = NoteInPanel::over(move || of_key.get(), config).into_view();
         let search = tab.all_work.search;
         let has_list = Memo::new(move |_| {
             in_place_of_list.with(Option::is_none) && !is_cleaned.get()
@@ -174,7 +187,7 @@ impl IntoView for BranchesPanel {
                 .apply_if(!has_list.get(), |s| s.hide())
         });
         Stack::new()
-            .children((field, note, lines, message, list, clean_up))
+            .children((field, note, lines, why, message, list, clean_up))
             .on_event_cont(listener::LayoutChanged, move |_, event| {
                 let now = event.new_box.width();
                 if width.get_untracked() != now {
@@ -446,11 +459,11 @@ impl WorkList {
         }
     }
 
-    fn view_on_github(&self, row: &WorkRow) {
-        if let Some(pr) = &row.pull_request {
-            let uri = pr.of.url.clone();
-            let command = self.tab.common.internal_command;
-            command.send(InternalCommand::OpenWebUri { uri });
+    fn turn_box(&self, id: &RowId) {
+        // It stays there as the row goes to another place.
+        self.wanted.set(Some(Item::Work(id.clone())));
+        if let Some(row) = self.row(id) {
+            self.tab.turn_box(&row);
         }
     }
 
@@ -484,7 +497,7 @@ impl WorkList {
         };
         let it = self.clone();
         menu.separator().item("View on GitHub", |item| {
-            item.action(move || it.view_on_github(&row))
+            item.action(move || it.tab.view_on_github(&row))
         })
     }
 
@@ -573,6 +586,15 @@ impl WorkList {
             return EventPropagation::Continue;
         };
         let go = |to: usize| self.wanted.set(items.get(to).cloned());
+        if matches!(key, Key::Character(letter) if letter == "u")
+            && modifiers.is_empty()
+        {
+            had_g.set(false);
+            if let Some(row) = self.tab.turn_box_back() {
+                self.wanted.set(Some(Item::Work(row)));
+            }
+            return EventPropagation::Stop;
+        }
         let is_tab = matches!(key, Key::Named(NamedKey::Tab));
         if goes_to_the_field(key, modifiers)
             && !(is_tab && self.has_buttons_over.get_untracked())
@@ -957,6 +979,13 @@ impl IntoView for WorkList {
                 has_used_keys.set(true);
                 let (_, items) = items.get_untracked();
                 let (_, at) = at.get_untracked();
+                if key.code == Code::Space && key.modifiers.is_empty() {
+                    had_g.set(false);
+                    if let Some((_, Item::Work(id))) = at.filter(|_| !key.repeat) {
+                        self.turn_box(&id);
+                    }
+                    return EventPropagation::Stop;
+                }
                 let heard = self.key(&key.key, key.modifiers, &had_g, &items, at);
                 used_keys.update(|used| *used += 1);
                 heard
@@ -1228,7 +1257,7 @@ impl IntoView for MoreRow {
         });
         let note = move || match why.get() {
             Some(why) => RowNote::told(why, Some("Try Again")),
-            None => RowNote::waits("Asking GitHub...".to_string()),
+            None => RowNote::waits("Asking GitHub...".to_string()).dim(),
         };
         NoteRow::new(note, height, config)
             .has_keys(has_keys)
@@ -1245,6 +1274,7 @@ struct RowNote {
     text: String,
     /// Whether something is waited for.
     waits: bool,
+    is_dim: bool,
     /// The name of what helps.
     button: Option<&'static str>,
 }
@@ -1254,14 +1284,21 @@ impl RowNote {
         Self {
             text,
             waits: true,
+            is_dim: false,
             button: None,
         }
+    }
+
+    fn dim(mut self) -> Self {
+        self.is_dim = true;
+        self
     }
 
     fn told(text: String, button: Option<&'static str>) -> Self {
         Self {
             text,
             waits: false,
+            is_dim: false,
             button,
         }
     }
@@ -1361,9 +1398,9 @@ impl IntoView for NoteRow {
             .style(move |s| {
                 let config = config.get();
                 let icon = config.ui.icon_size() as f64;
-                let color = match is_told() {
-                    true => LapceColor::PANEL_FOREGROUND,
-                    false => LapceColor::PANEL_FOREGROUND_DIM,
+                let color = match note.with(|note| note.is_dim) {
+                    true => LapceColor::PANEL_FOREGROUND_DIM,
+                    false => LapceColor::PANEL_FOREGROUND,
                 };
                 row_style(s, &config, false)
                     .items_center()
@@ -1535,6 +1572,8 @@ struct Words {
     /// Whether git makes a worktree of it now.
     is_made: bool,
     lines: Option<ChangedLines>,
+    has_changed: bool,
+    is_reviewed: bool,
     /// Who has made the pull request, also where the row does not say it.
     author: Option<String>,
     /// Where the words that are searched for are.
@@ -1545,6 +1584,8 @@ impl Words {
     fn of(row: &WorkRow) -> Self {
         let mut words = row.git.as_ref().map(Self::of_git).unwrap_or_default();
         words.is_made = row.makes_worktree;
+        words.has_changed = row.has_changed;
+        words.is_reviewed = row.is_reviewed;
         let Some(pr) = &row.pull_request else {
             return words;
         };
@@ -1613,6 +1654,8 @@ impl Words {
             is_here: work.is_this_windows,
             is_made: false,
             lines: work.lines,
+            has_changed: false,
+            is_reviewed: false,
             author: None,
             marks: Marks::default(),
         }
@@ -1691,8 +1734,8 @@ impl Words {
     fn after(&self) -> impl Iterator<Item = &'static str> {
         [
             (self.shows_merged, "merged"),
-            (self.is_here, "here"),
-            (self.is_draft(), "draft"),
+            (self.is_draft(), DRAFT),
+            (self.is_here, HERE),
         ]
         .into_iter()
         .filter_map(|(is, word)| is.then_some(word))
@@ -1741,7 +1784,9 @@ impl Words {
         parts.extend(self.lines.map(|lines| {
             format!("{} added, {} removed", lines.added, lines.removed)
         }));
+        parts.extend(self.is_reviewed.then(|| "reviewed".to_string()));
         parts.push(ago.to_string());
+        parts.extend(self.has_changed.then(|| CHANGED.to_string()));
         parts.join(", ")
     }
 
@@ -1771,6 +1816,10 @@ fn moved(marks: &[Range<usize>], by: usize) -> Vec<Range<usize>> {
 }
 
 const MAKING: &str = "Making a worktree...";
+const DRAFT: &str = "draft";
+const HERE: &str = "here";
+const REVIEWED: &str = "Reviewed";
+const CHANGED: &str = "Changed since you looked";
 const UNCOMMITTED: &str = "uncommitted changes";
 
 /// What one of the two lines of a row says before what is at its end.
@@ -1854,8 +1903,11 @@ impl Line {
 struct Fits {
     first: Line,
     second: Line,
-    /// The time of the first line too.
-    lines: bool,
+    /// The words after the second line.
+    after: Vec<&'static str>,
+    counts: Option<ChangedLines>,
+    /// Whether the time is there.
+    time: bool,
 }
 
 impl Fits {
@@ -1863,11 +1915,12 @@ impl Fits {
         words: &Words,
         time: &str,
         icon: f64,
+        font: f64,
         panel: f64,
         width: impl Fn(&str) -> f64,
         lit: impl Fn(&str) -> f64,
     ) -> Self {
-        let lines = panel >= RowParts::LEAST_FOR_COUNTS;
+        let is_wide = panel >= RowParts::LEAST_FOR_COUNTS;
         let beside = |text: &str| GAP + width(text);
         let icon = icon + AFTER_ICON;
         let of_place = |line: &Line| line.place.map_or(0.0, |_| icon);
@@ -1875,7 +1928,12 @@ impl Fits {
 
         // After the checks.
         let first = words.first();
-        let of_time = if lines { beside(time) } else { 0.0 };
+        let of_time = match (is_wide, words.has_changed) {
+            (true, false) => beside(time),
+            (true, true) => APART + DOT + AFTER_DOT + width(time),
+            (false, true) => APART + DOT,
+            (false, false) => 0.0,
+        };
         let of_pr = words.pr.as_ref().map_or(0.0, |pr| {
             let number = format!("#{}", pr.number);
             let of_number = match words.marks.digits {
@@ -1887,17 +1945,42 @@ impl Fits {
         let room = all - icon - of_pr - of_place(&first) - of_time;
         let first = first.that_fits(room, &width, &lit);
 
-        let second = words.second();
-        let counts = words.lines.filter(|_| lines);
-        let taken = 2.0 * icon
-            + of_place(&second)
-            + words.after().map(beside).sum::<f64>()
-            + counts.map_or(0.0, |counts| counts_width(&counts, &width));
-        let second = second.that_fits(all - taken, &width, &lit);
+        let mut second = words.second();
+        let counts = words
+            .lines
+            .filter(|lines| is_wide && (lines.added > 0 || lines.removed > 0));
+        let of_counts =
+            |counts: ChangedLines| APART - GAP + counts_width(&counts, &width);
+        let of_box = match (words.is_reviewed, counts.is_some()) {
+            (true, true) => APART + font + LABEL_SLACK,
+            (true, false) => APART + font,
+            (false, _) => 0.0,
+        };
+        let room = all
+            - 2.0 * icon
+            - of_place(&second)
+            - of_box
+            - counts.map_or(0.0, of_counts);
+        let room = |after: &[&str]| {
+            let words = after.iter().map(|word| APART + width(word));
+            room - words.sum::<f64>()
+        };
+        let mut after: Vec<_> = words.after().collect();
+        let least = width(&second.text).min(LEAST_OF_NAME);
+        // The icon of the pull request says the one, and the colour of the row the other.
+        for can_go in [DRAFT, HERE] {
+            if room(&after) < least && after.contains(&can_go) {
+                after.retain(|word| *word != can_go);
+                second.on = None;
+            }
+        }
+        let second = second.that_fits(room(&after), &width, &lit);
         Self {
             first,
             second,
-            lines,
+            after,
+            counts,
+            time: is_wide,
         }
     }
 }
@@ -2038,11 +2121,14 @@ impl IntoView for WorkRowView {
         let fits = Memo::new(move |_| {
             let config = config.get();
             let icon = config.ui.icon_size() as f64;
+            let font = config.ui.font_size() as f64;
             let panel = panel_width.get();
             let width = |text: &str| text_width(text, &config);
             let lit = |text: &str| bold_width(text, &config);
             time.with(|(time, _)| {
-                words.with(|words| Fits::of(words, time, icon, panel, width, lit))
+                words.with(|words| {
+                    Fits::of(words, time, icon, font, panel, width, lit)
+                })
             })
         });
         let dim = move |s: Style| {
@@ -2055,6 +2141,8 @@ impl IntoView for WorkRowView {
         );
         let shown_time = Label::new(move || time.with(|(shown, _)| shown.clone()))
             .style(|s| s.selectable(false));
+        let has_changed = Memo::new(move |_| words.with(|words| words.has_changed));
+        let has_time = Memo::new(move |_| fits.with(|fits| fits.time));
         let first_line = Stack::horizontal()
             .children((
                 ChecksSign::new(
@@ -2063,14 +2151,20 @@ impl IntoView for WorkRowView {
                 ),
                 PrNumber::new(words, config),
                 first,
+                changed_dot(config).style(move |s| {
+                    s.margin_left(APART)
+                        .margin_right(if has_time.get() { AFTER_DOT } else { 0.0 })
+                        .flex_shrink(0.0f32)
+                        .apply_if(!has_changed.get(), |s| s.hide())
+                }),
                 tooltip_label(config, shown_time, move || {
                     changed.get_untracked().map(date).unwrap_or_default()
                 })
                 .style(move |s| {
                     dim(s)
-                        .margin_left(GAP)
+                        .margin_left(if has_changed.get() { 0.0 } else { GAP })
                         .flex_shrink(0.0f32)
-                        .apply_if(!fits.with(|fits| fits.lines), |s| s.hide())
+                        .apply_if(!has_time.get(), |s| s.hide())
                 }),
             ))
             .style(move |s| {
@@ -2078,12 +2172,20 @@ impl IntoView for WorkRowView {
                     .height(line_height(&config.get()))
                     .items_center()
             });
-        let word = move |of: fn(&Words) -> Option<String>| {
-            let text = Memo::new(move |_| words.with(of));
-            Label::new(move || text.get().unwrap_or_default()).style(move |s| {
-                s.flex_shrink(0.0f32)
-                    .apply_if(text.with(Option::is_none), |s| s.hide())
+        let word = move |word: &'static str| {
+            let is_shown =
+                Memo::new(move |_| fits.with(|fits| fits.after.contains(&word)));
+            Label::new(move || word).style(move |s| {
+                s.margin_left(APART)
+                    .flex_shrink(0.0f32)
+                    .apply_if(!is_shown.get(), |s| s.hide())
             })
+        };
+        let is_reviewed = Memo::new(move |_| words.with(|words| words.is_reviewed));
+        let counts = Memo::new(move |_| fits.with(|fits| fits.counts));
+        let slack = move || match counts.with(Option::is_some) {
+            true => LABEL_SLACK,
+            false => 0.0,
         };
         let second = LineView::new(
             move || fits.with(|fits| fits.second.clone()),
@@ -2093,18 +2195,20 @@ impl IntoView for WorkRowView {
         let second_line = Stack::horizontal()
             .children((
                 second,
-                word(|words| words.shows_merged.then(|| "merged".to_string()))
-                    .style(|s| s.margin_left(GAP)),
-                word(|words| words.is_here.then(|| "here".to_string()))
-                    .style(|s| s.margin_left(GAP)),
-                word(|words| words.is_draft().then(|| "draft".to_string()))
-                    .style(|s| s.margin_left(GAP)),
-                Counts::new(
-                    move || {
-                        let lines = words.with(|words| words.lines);
-                        lines.filter(|_| fits.with(|fits| fits.lines))
+                word("merged"),
+                word(DRAFT),
+                word(HERE),
+                reviewed_box(config).style(move |s| {
+                    s.margin_left(APART)
+                        .margin_right(slack())
+                        .flex_shrink(0.0f32)
+                        .apply_if(!is_reviewed.get(), |s| s.hide())
+                }),
+                Counts::new(move || counts.get(), config).into_view().style(
+                    move |s| {
+                        let has_none = counts.with(Option::is_none);
+                        s.margin_left(APART - GAP).apply_if(has_none, |s| s.hide())
                     },
-                    config,
                 ),
             ))
             .style(move |s| {
@@ -2132,6 +2236,30 @@ impl IntoView for WorkRowView {
                 row_style(s, &config.get(), is_filled()).justify_center()
             })
     }
+}
+
+fn changed_dot(config: Config) -> impl View {
+    let dot = Svg::new(move || config.get().ui_svg(LapceIcons::COMMENT_NEW)).style(
+        move |s| {
+            s.size(DOT as f32, DOT as f32)
+                .color(config.get().color(LapceColor::EDITOR_CARET))
+        },
+    );
+    tooltip_label(config, dot, || CHANGED)
+        .semantics(|node| sign_semantics(node, CHANGED))
+}
+
+fn reviewed_box(config: Config) -> impl View {
+    // It is a sign here and no button: Space in the list changes it.
+    let tick = checkbox(|| true, config)
+        .semantics(|node| node.set_role(Role::GenericContainer));
+    tooltip_label(config, tick, || REVIEWED)
+        .semantics(|node| sign_semantics(node, REVIEWED))
+}
+
+fn sign_semantics(node: &mut Node, label: &str) {
+    node.set_role(Role::Image);
+    node.set_label(label);
 }
 
 /// What a line begins with, on all of the room that the words at its end leave.
@@ -2435,6 +2563,8 @@ mod tests {
             pull_request: None,
             makes_worktree: false,
             is_others: false,
+            has_changed: false,
+            is_reviewed: false,
         }
     }
 
@@ -2461,6 +2591,7 @@ mod tests {
                 removed: 18,
             }),
             content: None,
+            read: Default::default(),
         }
     }
 
@@ -2803,6 +2934,8 @@ mod tests {
                 pull_request: Some(pr),
                 makes_worktree: false,
                 is_others: false,
+                has_changed: false,
+                is_reviewed: false,
             });
             assert_eq!(words.label(), "Pull request 12, Its title");
             let first = words.first();
@@ -2978,12 +3111,12 @@ mod tests {
         // Ten points for each letter.
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
-            let fits = Fits::of(&words, "2d", 13.0, panel, width, width);
-            (fits.second.on.is_some(), fits.lines)
+            let fits = Fits::of(&words, "2d", 13.0, 13.0, panel, width, width);
+            (fits.second.on.is_some(), fits.time)
         };
-        // 65 at the sides, 60, 85 and two counts of 35.
-        assert_eq!(fits(280.0), (true, true));
-        assert_eq!(fits(279.0), (false, true));
+        // 65 at the sides, 60, 85, and 72 of the counts.
+        assert_eq!(fits(282.0), (true, true));
+        assert_eq!(fits(281.0), (false, true));
         assert_eq!(fits(229.0), (false, true));
         assert_eq!(fits(228.0), (true, false), "in the place of the lines");
         assert_eq!(fits(210.0), (true, false));
@@ -2999,7 +3132,7 @@ mod tests {
         let width = |text: &str| text.len() as f64 * 10.0;
         let mut row = row(work);
         let fits = |row: &WorkRow, panel| {
-            Fits::of(&Words::of(row), "2d", 13.0, panel, width, width)
+            Fits::of(&Words::of(row), "2d", 13.0, 13.0, panel, width, width)
         };
         let both = |line: Line| (line.text, line.on.is_some());
         let named = |branch: &str, on| (branch.to_string(), on);
@@ -3035,6 +3168,68 @@ mod tests {
         assert_eq!(second(144.0), named("ui", false));
     }
 
+    #[test]
+    fn the_dot_takes_its_room_from_the_name() {
+        let mut work = work("feature/login/ui");
+        work.lines = None;
+        let mut row = row(work);
+        let width = |text: &str| text.len() as f64 * 10.0;
+        let first = |row: &WorkRow, panel| {
+            let words = Words::of(row);
+            Fits::of(&words, "2d", 13.0, 13.0, panel, width, width)
+                .first
+                .text
+        };
+        assert_eq!(first(&row, 233.0), "feature/login/ui");
+        row.has_changed = true;
+        // 48 at the sides, 39 of the dot and the time, and 160.
+        assert_eq!(first(&row, 247.0), "feature/login/ui");
+        assert_eq!(first(&row, 246.0), "login/ui");
+        // 15 of the dot alone.
+        assert_eq!(first(&row, 223.0), "feature/login/ui");
+        assert_eq!(first(&row, 222.0), "login/ui");
+    }
+
+    #[test]
+    fn the_words_go_before_a_name_is_left_without_room_and_the_box_stays() {
+        let mut work = work("feature/login/ui");
+        work.stands_on.base = ReviewBase::Named("refs/heads/a".into());
+        work.stands_on.short = "a".into();
+        work.is_this_windows = true;
+        let mut row = row(work);
+        let mut pr = pull_request();
+        pr.of.is_draft = true;
+        row.pull_request = Some(pr);
+        row.is_reviewed = true;
+        let width = |text: &str| text.len() as f64 * 10.0;
+        let fits = |panel| {
+            let words = Words::of(&row);
+            let fits = Fits::of(&words, "2d", 13.0, 13.0, panel, width, width);
+            (fits.second.on.is_some(), fits.after)
+        };
+        let both = vec!["draft", "here"];
+        // 65 at the sides, 57 and 47 of the words, 21 of the box, 72 of the lines, 160 and 45.
+        assert_eq!(fits(467.0), (true, both.clone()));
+        assert_eq!(fits(466.0), (false, both.clone()));
+        assert_eq!(fits(302.0), (false, both.clone()));
+        assert_eq!(fits(301.0), (false, vec!["here"]));
+        assert_eq!(fits(245.0), (false, vec!["here"]));
+        assert_eq!(fits(244.0), (false, vec![]));
+        // Without the lines, and 20 of the box.
+        assert_eq!(fits(228.0), (false, vec!["here"]));
+
+        // A short name keeps what it needs, and what it stands on does not come back.
+        let mut short = row.clone();
+        short.git.as_mut().unwrap().short = "ui".into();
+        let fits = |panel| {
+            let words = Words::of(&short);
+            let fits = Fits::of(&words, "2d", 13.0, 13.0, panel, width, width);
+            (fits.second.on.is_some(), fits.after)
+        };
+        assert_eq!(fits(282.0), (false, both));
+        assert_eq!(fits(281.0), (false, vec!["here"]));
+    }
+
     /// The end of a title is cut by its label.
     #[test]
     fn the_front_of_a_title_goes_where_it_hides_what_matches() {
@@ -3046,7 +3241,9 @@ mod tests {
             let words =
                 Words::of(&row).searched_for(&Query::from_text(text).unwrap());
             let width = |text: &str| text.len() as f64 * 10.0;
-            Fits::of(&words, "2d", 13.0, panel, width, width).first.text
+            Fits::of(&words, "2d", 13.0, 13.0, panel, width, width)
+                .first
+                .text
         };
         // 48 at the sides, 35 of the number, 25 of the time and 160.
         assert_eq!(first("cut", 268.0), "Its title is cut");
@@ -3061,7 +3258,7 @@ mod tests {
             let words =
                 Words::of(&row).searched_for(&Query::from_text(text).unwrap());
             let width = |text: &str| text.len() as f64 * 10.0;
-            Fits::of(&words, "2d", 13.0, 240.0, width, width).first
+            Fits::of(&words, "2d", 13.0, 13.0, 240.0, width, width).first
         };
         let at_end = first("height");
         assert!(at_end.text.ends_with("height"), "{at_end:?}");

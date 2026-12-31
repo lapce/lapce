@@ -1123,7 +1123,8 @@ pub fn u_brings_a_comment_back_whose_file_is_gone() {
         let (base, review) =
             Effect::untrack(|| (tab.review.base(), tab.review.review()));
         let review = review.unwrap().map(|review| (*review).clone());
-        tab.review.receive(&base.unwrap(), &review, &[]);
+        tab.review
+            .receive(&base.unwrap(), &review, Default::default(), &[]);
     });
     assert!(!is_placed(&lapce));
 }

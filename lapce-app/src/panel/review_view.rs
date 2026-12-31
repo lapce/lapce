@@ -55,7 +55,7 @@ type Config = ReadSignal<Arc<LapceConfig>>;
 /// Between the edge of the panel and what is in it.
 pub const PADDING: f64 = 10.0;
 /// A label is this much wider than its text, at its end.
-const LABEL_SLACK: f64 = 1.0;
+pub(super) const LABEL_SLACK: f64 = 1.0;
 
 const CLOSES: &str = "Close for This Repository";
 /// After a label, before the folder and before each count of lines: 6 from text to text.

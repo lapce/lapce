@@ -200,6 +200,8 @@ pub struct CommonData {
     /// The key pressed last found the note that there is no change further on.
     no_change_told: Rc<Cell<Option<Step>>>,
     pub kept_soon: KeptSoon,
+    /// Whether a file was saved here since Review last told what the work has.
+    pub(crate) has_saved: Rc<Cell<bool>>,
 }
 
 /// Till [`KeptSoon::end`], as the tab has that itself.
@@ -593,6 +595,7 @@ impl WindowTabData {
             marking: Marking::new(cx),
             caret_note_rect: cx.create_rw_signal(Rect::ZERO),
             kept_soon: KeptSoon::default(),
+            has_saved: Rc::default(),
             no_change_told: Rc::default(),
         });
 
@@ -633,7 +636,9 @@ impl WindowTabData {
             .marking
             .files
             .set(Some(ReviewedFiles::new(cx, review.clone())));
-        let all_work = AllWorkData::new(cx, common.proxy.clone());
+        let all_work = AllWorkData::new(cx, common.proxy.clone())
+            .kept(review.kept_work())
+            .in_front(common.window_common.work_in_front.clone());
         let messages = cx.create_rw_signal(Vec::new());
         let clean_up = CleanUpData::new(
             cx,
@@ -900,6 +905,7 @@ impl WindowTabData {
                 clean_up.ask_for_lines();
             }
         }
+        window_tab_data.follow_looking(cx);
 
         window_tab_data.main_split.turn_what_is_in_sight();
 
@@ -2482,9 +2488,10 @@ impl WindowTabData {
             CoreNotification::Review {
                 base,
                 review,
+                read,
                 texts,
             } => {
-                self.review.receive(base, review, texts);
+                self.review.receive(base, review, *read, texts);
             }
             CoreNotification::AllWork { all, now } => {
                 self.all_work.receive(all, *now);
@@ -2504,9 +2511,12 @@ impl WindowTabData {
                 self.clean_up.receive_line(line.clone());
             }
             CoreNotification::WorkChanged {
-                changed, gone, now, ..
+                changed,
+                gone,
+                is_all,
+                now,
             } => {
-                self.all_work.receive_changes(changed, gone, *now);
+                self.all_work.receive_changes(changed, gone, *is_all, *now);
             }
             CoreNotification::CompletionResponse {
                 request_id,
@@ -3718,6 +3728,7 @@ impl WindowTabData {
         if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
             self.review.begin_act();
             self.review.leave_note_in_panel();
+            self.all_work.leave_note();
         }
     }
 
@@ -3727,6 +3738,7 @@ impl WindowTabData {
             self.common.caret_note.set(None);
         }
         self.review.leave_note_in_panel();
+        self.all_work.leave_note();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.

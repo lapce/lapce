@@ -383,6 +383,7 @@ mod tests {
         let all = AllKept::<Comment>::new(disk.path().join("comments"));
         let work = PieceOfWork {
             repository: "/r/.git".into(),
+            real_root: "/r".into(),
             root: "/r".into(),
             name: WorkName::Branch("refs/heads/main".into()),
             before: Vec::new(),

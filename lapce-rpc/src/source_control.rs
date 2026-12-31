@@ -93,6 +93,8 @@ pub struct PieceOfWork {
     pub repository: PathBuf,
     /// The folder of this worktree.
     pub root: PathBuf,
+    /// `root` without links, which is the same whichever way a window was opened on it.
+    pub real_root: PathBuf,
     pub name: WorkName,
     /// What it came from, the nearest first.
     pub before: Vec<WorkBefore>,
@@ -135,8 +137,17 @@ pub struct AllWork {
 pub enum WorkId {
     /// A branch by its full name, as "refs/heads/main".
     Branch(String),
-    /// The folder of a worktree that is on no branch.
+    /// The folder of a worktree that is on no branch, without links.
     Worktree(PathBuf),
+}
+
+impl From<&PieceOfWork> for WorkId {
+    fn from(work: &PieceOfWork) -> Self {
+        match &work.name {
+            WorkName::Branch(name) => Self::Branch(name.clone()),
+            WorkName::Commit(_) => Self::Worktree(work.real_root.clone()),
+        }
+    }
 }
 
 /// A branch with changes, or a worktree with changes.
@@ -171,6 +182,27 @@ pub struct ListedWork {
     /// Against the base that it has by itself. None as long as that was not looked at, and for work
     /// with more files than are counted.
     pub content: Option<WorkContent>,
+    /// When `content` was read.
+    pub read: ReadAt,
+}
+
+/// From when to when something was read, in milliseconds since 1970 by the clock of the repository's
+/// machine. What is written between the two can be in it or not.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+)]
+pub struct ReadAt {
+    pub began: i64,
+    pub ended: i64,
 }
 
 /// By what a piece of work is known again.
@@ -189,6 +221,7 @@ pub struct WorkContent {
 pub struct WorkFiles {
     /// The one of [`ListedWork`].
     pub content: WorkContent,
+    pub read: ReadAt,
     /// The folder that the paths of `files` are in.
     pub root: PathBuf,
     /// The commits that have the old texts, and the new ones of what is committed.

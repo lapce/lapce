@@ -266,7 +266,7 @@ pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
         rows(o).into_iter().map(name).collect()
     };
     let has = |o: &str, title: &str| {
-        let row = |row: &String| row.contains(title) && row.ends_with(", now");
+        let row = |row: &String| row.contains(title) && row.contains(", now");
         rows(o).iter().any(row)
     };
     let [panel_row, keys_row, own] = ["review-panel", "review-keys", "*work"];

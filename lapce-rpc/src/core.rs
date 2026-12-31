@@ -27,8 +27,8 @@ use crate::{
     plugin::{PluginId, VoltInfo, VoltMetadata},
     proxy::ProxyStatus,
     source_control::{
-        AllWork, DiffInfo, ListedWork, PieceOfWork, Review, ReviewBase, ReviewError,
-        WorkId,
+        AllWork, DiffInfo, ListedWork, PieceOfWork, ReadAt, Review, ReviewBase,
+        ReviewError, WorkId,
     },
     terminal::TermId,
 };
@@ -122,6 +122,7 @@ pub enum CoreNotification {
     Review {
         base: ReviewBase,
         review: Result<Review, ReviewError>,
+        read: ReadAt,
         /// The files that have comments, as they were asked for, each with the id of its text on
         /// disk if it has one.
         texts: Vec<(String, Option<String>)>,

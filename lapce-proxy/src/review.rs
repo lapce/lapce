@@ -26,9 +26,9 @@ use git2::{
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
-        ChangedLines, FileDiff, INDEX, PieceOfWork, Reference, ReferenceKind,
-        Review, ReviewBase, ReviewError, ReviewFile, ReviewText, StandsOn, TextIds,
-        WorkContent, WorkName, text_id, text_id_of,
+        ChangedLines, FileDiff, INDEX, PieceOfWork, ReadAt, Reference,
+        ReferenceKind, Review, ReviewBase, ReviewError, ReviewFile, ReviewText,
+        StandsOn, TextIds, WorkContent, WorkName, text_id, text_id_of,
     },
 };
 use parking_lot::{Mutex, MutexGuard};
@@ -184,7 +184,9 @@ impl Reviews {
         };
         work.know_bases(wanted.times, workspace);
         work.ids.begin();
+        let begun = Reading::begin();
         let review = review(workspace, &base, &mut work);
+        let read = begun.end();
         let root = match &work.told_work {
             Some((_, Some(piece))) => piece.root.clone(),
             _ => workspace.to_path_buf(),
@@ -208,7 +210,7 @@ impl Reviews {
         }
         let told = Some((wanted.times, review, texts));
         if work.told != told
-            && !self.tell(wanted.times, base.clone(), &told, core_rpc)
+            && !self.tell(wanted.times, base.clone(), &told, read, core_rpc)
         {
             return;
         }
@@ -260,6 +262,7 @@ impl Reviews {
         times: u64,
         base: ReviewBase,
         told: &Told,
+        read: ReadAt,
         core_rpc: &CoreRpcHandler,
     ) -> bool {
         // Held until it is told, so that nothing comes for a base the app has left.
@@ -271,6 +274,7 @@ impl Reviews {
             core_rpc.notification(CoreNotification::Review {
                 base,
                 review: review.clone(),
+                read,
                 texts: texts.clone(),
             });
         }
@@ -298,8 +302,28 @@ impl Reviews {
 }
 
 pub(crate) fn seconds_since_1970() -> i64 {
+    milliseconds_since_1970() / 1000
+}
+
+fn milliseconds_since_1970() -> i64 {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    now.map_or(0, |now| now.as_secs() as i64)
+    now.map_or(0, |now| now.as_millis() as i64)
+}
+
+/// One that has begun, for [`ReadAt`].
+pub(crate) struct Reading(i64);
+
+impl Reading {
+    pub(crate) fn begin() -> Self {
+        Self(milliseconds_since_1970())
+    }
+
+    pub(crate) fn end(self) -> ReadAt {
+        ReadAt {
+            began: self.0,
+            ended: milliseconds_since_1970(),
+        }
+    }
 }
 
 /// The ids of texts by [`text_id`]. One is worked out again only once its file was written.

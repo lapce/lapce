@@ -61,7 +61,7 @@ pub(super) fn note(
         }
         None if looked.is_to_ask => {
             return Some(RowNote::waits(format!(
-                "Looking at {known} of {count}..."
+                "Looking at {known} of {count} by others..."
             )));
         }
         None if looked.rest.is_some() => format!("{known} of {count} searched."),
@@ -104,6 +104,7 @@ mod tests {
                 more: None,
             };
             let note = note(looked, &others, " zig ", has_matches, false)?;
+            assert!(!note.is_dim, "it is read as a line of the list");
             Some((note.text, note.button))
         };
         let says = |text: &str, button| Some((text.to_string(), button));
@@ -118,7 +119,7 @@ mod tests {
         };
         for has_matches in [true, false] {
             let now = of(&asks, 60, 77, has_matches);
-            assert_eq!(now, says("Looking at 60 of 77...", None));
+            assert_eq!(now, says("Looking at 60 of 77 by others...", None));
         }
 
         let at_end = Looked {
