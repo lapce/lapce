@@ -3136,6 +3136,22 @@ mod tests {
         assert_ne!(large.lines, words.lines);
     }
 
+    #[test]
+    fn a_name_is_not_taken_for_the_end_of_the_one_before() {
+        let mut repo = Repo::new();
+        for name in ["a", "ab"] {
+            repo.write(name, "the same\n");
+        }
+        repo.git("add -A");
+        repo.git("commit -q -m two");
+        repo.git("checkout -q -b work");
+        repo.git("mv a bc");
+        let first = content_of(&repo, "work");
+        repo.git("mv bc a");
+        repo.git("mv ab c");
+        assert_ne!(content_of(&repo, "work").lines, first.lines);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_name_that_is_no_text_is_not_that_of_another_file() {
