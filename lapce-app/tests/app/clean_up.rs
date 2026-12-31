@@ -193,7 +193,6 @@ pub fn open_clean_up(lapce: &mut Lapce, head: &str) {
     lapce.click_node("Button \"Clean Up...\"");
 }
 
-/// Refs, but for those that Lapce keeps for its undo, and the worktrees.
 /// The text a node shows. The outline has it escaped, a path's `\` too.
 fn value_of(line: &str) -> String {
     let (_, value) = line.split_once(" value=").unwrap();
@@ -201,6 +200,7 @@ fn value_of(line: &str) -> String {
     values.next().unwrap().unwrap()
 }
 
+/// Refs, but for those that Lapce keeps for its undo, and the worktrees.
 fn state(repo: &Path) -> (String, String) {
     let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
     let refs = git_in(repo, &refs);
@@ -964,6 +964,11 @@ pub fn a_folder_that_is_deleted_opens_in_no_window_tab() {
         lapce.wait_for("why not", |o| o.contains("is being deleted by Clean Up."));
         assert_eq!(folders(&lapce), tabs);
     }
+    // As a folder that `lapce <folder>` names comes.
+    let named = place.clone();
+    lapce.with_app(move |app| app.new_window(Some(named)));
+    lapce.settle();
+    assert_eq!(folders(&lapce), tabs);
     let mut later = of.clone();
     later.changes = 2;
     later.pieces[0].how = How::Stays(Why::ChangedSince);
