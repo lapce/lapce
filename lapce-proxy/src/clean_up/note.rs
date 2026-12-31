@@ -145,8 +145,7 @@ fn is_taken(file: &Path) -> bool {
 }
 
 /// Another process has it open, by <https://learn.microsoft.com/windows/win32/debug/system-error-codes>
-#[cfg(windows)]
-const ERROR_SHARING_VIOLATION: i32 = 32;
+pub(super) const ERROR_SHARING_VIOLATION: i32 = 32;
 
 /// By no share instead of a lock: that ends with the process that took it, while git has this one
 /// open for its input.
@@ -166,6 +165,32 @@ fn take(file: &Path) -> io::Result<Option<File>> {
 fn is_taken(file: &Path) -> bool {
     File::open(file)
         .is_err_and(|err| err.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+/// On Windows nothing can be moved, written over or deleted while a program has it or a file in it
+/// open, as a scanner does for a moment after git has written one, or a git that ends just now.
+pub(super) fn patiently<T>(
+    mut does: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    const LASTS: Duration = Duration::from_secs(2);
+    let begun = Instant::now();
+    loop {
+        match does() {
+            Err(err)
+                if cfg!(windows)
+                    && (err.kind() == io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+                    && begun.elapsed() < LASTS =>
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(from, to))
 }
 
 /// How the name of a note ends that could not be read, once a person knows.
@@ -257,7 +282,7 @@ impl Notes {
     /// A person knows of it that it cannot be read.
     pub(super) fn put_away(&self, number: u64) -> Result<()> {
         let file = self.file(number);
-        Ok(fs::rename(&file, file.with_extension(UNREAD))?)
+        Ok(rename(&file, &file.with_extension(UNREAD))?)
     }
 
     pub(super) fn put_away_ones(&self) -> Vec<u64> {
@@ -294,8 +319,18 @@ impl Notes {
         let mut file = tempfile::NamedTempFile::new_in(&self.folder)?;
         file.write_all(&serde_json::to_vec(note)?)?;
         file.as_file().sync_all()?;
-        file.persist(self.file(note.number))?;
-        Ok(())
+        let to = self.file(note.number);
+        // Closed by now, as Windows moves no open file.
+        let mut whole = Some(file.into_temp_path());
+        Ok(patiently(|| {
+            match whole.take().map(|file| file.persist(&to)) {
+                Some(Err(err)) => {
+                    whole = Some(err.path);
+                    Err(err.error)
+                }
+                _ => Ok(()),
+            }
+        })?)
     }
 
     pub(super) fn remove(&self, number: u64) -> Result<()> {
@@ -303,6 +338,6 @@ impl Notes {
         let put_away = file.with_extension(UNREAD);
         let _ = fs::remove_file(file.with_extension(FOLDERS));
         let file = if put_away.exists() { put_away } else { file };
-        Ok(fs::remove_file(file)?)
+        Ok(patiently(|| fs::remove_file(&file))?)
     }
 }

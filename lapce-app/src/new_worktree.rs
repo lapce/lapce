@@ -138,6 +138,7 @@ impl WindowTabData {
                 text: "Make a Worktree".to_string(),
                 action: Rc::new(make),
             }],
+            false,
         );
         self.alert_data.enter_answers.set(true);
     }

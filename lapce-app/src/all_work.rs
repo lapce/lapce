@@ -74,6 +74,8 @@ pub struct PullRequestOfRow {
     pub not_pushed: Option<usize>,
     /// Its branch here, by its short name. It has a row of its own if it has commits.
     pub branch: Option<String>,
+    /// Whether a worktree has that branch.
+    pub is_checked_out: bool,
 }
 
 /// A piece of work, with what is known of it from each side.
@@ -189,6 +191,7 @@ impl Told {
                 is_on_another: default.is_some_and(|default| *default != of.base),
                 not_pushed,
                 branch: None,
+                is_checked_out: false,
             }
         };
         // Its branch can be here and without commits of its own: git does not list it then.
@@ -198,6 +201,7 @@ impl Told {
                 .iter()
                 .find(|of| of.number == id.number && of.repository == id.repository);
             let mut pr = row_of(from, of, its.and_then(|of| of.not_pushed));
+            pr.is_checked_out = its.is_some_and(|of| of.is_checked_out);
             pr.branch = its.map(|of| {
                 let name = of.branch.strip_prefix("refs/heads/");
                 name.unwrap_or(&of.branch).to_string()
@@ -875,6 +879,7 @@ mod tests {
     fn of_branch(n: i64, number: u64) -> OfBranch {
         OfBranch {
             branch: format!("refs/heads/b{n}"),
+            is_checked_out: number == 1,
             repository: told(Vec::new()).repository,
             number,
             not_pushed: Some(0),
@@ -946,7 +951,9 @@ mod tests {
         let alone = |number| {
             let repository = told(Vec::new()).repository;
             let row = row(RowId::PullRequest(PullRequestId { repository, number }));
-            row.pull_request.unwrap().branch
+            let pr = row.pull_request.unwrap();
+            assert_eq!(pr.is_checked_out, pr.branch.is_some());
+            pr.branch
         };
         receives(&data, &[], &[work(1).id], 2);
         assert_eq!(alone(1).as_deref(), Some("b1"));
@@ -1102,6 +1109,7 @@ mod tests {
                     is_on_another: false,
                     not_pushed,
                     branch: None,
+                    is_checked_out: false,
                 }
             };
             let row = WorkRow {

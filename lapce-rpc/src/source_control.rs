@@ -152,7 +152,8 @@ pub struct ListedWork {
     pub has_commits: bool,
     /// Whether it is a branch that can be the default one.
     pub is_default: bool,
-    /// That of the last of them that is no merge.
+    /// That of the last of them that is no merge, empty if that has no words or is not known. None
+    /// where all of them are merges.
     pub title: Option<String>,
     pub stands_on: StandsOn,
     /// When the last commit was made or the newest changed file written, in seconds since 1970 by

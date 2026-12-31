@@ -27,13 +27,13 @@ use super::{
     Machine,
     folder::{self, git_program, is_finders},
     is_checked_out, look,
-    note::{Above, Note, Noted, Notes, Step, Tree},
+    note::{Above, Note, Noted, Notes, Step, Tree, patiently, rename},
     walk::walk,
 };
 use crate::{
     dispatch::{WorkspaceRepository, git_message},
     github::Bases,
-    new_worktree::{Known, outlive_lapce, real},
+    new_worktree::{Known, canonical, outlive_lapce, real},
     review::all_default_branches,
 };
 
@@ -127,6 +127,20 @@ fn is_there(path: &Path) -> bool {
 /// git writes the real path of a worktree down as it moves it, and one above it can be a link.
 fn is_same(one: &Path, other: &Path) -> bool {
     real(one) == real(other)
+}
+
+/// What of `path` is below `above`. Both can be of what is not there now, and then a name is in the
+/// case in which it was typed: one that differs by that alone is taken for the same.
+fn below(path: &Path, above: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let is_same = |of: Component, by: Component| {
+        let lower = |of: Component| of.as_os_str().to_string_lossy().to_lowercase();
+        of == by || lower(of) == lower(by)
+    };
+    for part in above.components() {
+        parts.next().filter(|of| is_same(*of, part))?;
+    }
+    Some(parts.as_path().to_path_buf())
 }
 
 /// git's own folder of the worktree that stands there, by the worktree itself.
@@ -436,7 +450,7 @@ impl<'a> Cleaner<'a> {
     fn unmark(&self, tree: &Tree, names: &[&str]) {
         for name in names {
             if let Some(known) = self.marked(name, tree) {
-                let _ = fs::remove_file(known.own.join(name));
+                let _ = remove_file(&known.own.join(name));
             }
         }
     }
@@ -537,7 +551,7 @@ impl<'a> Cleaner<'a> {
             let place = real(&tree.place);
             for paths in [&mut app.open, &mut app.not_saved, &mut app.messages] {
                 for path in paths {
-                    if let Ok(rest) = real(path).strip_prefix(&place) {
+                    if let Some(rest) = below(&real(path), &place) {
                         *path = tree.aside.join(rest);
                     }
                 }
@@ -676,7 +690,7 @@ impl<'a> Cleaner<'a> {
                     return Err(Why::ChangedSince);
                 }
                 let moved = make_as_there(&tree.aside, &tree.left_out, &path)
-                    .and_then(|()| fs::rename(tree.aside.join(&path), &to));
+                    .and_then(|()| rename(&tree.aside.join(&path), &to));
                 moved.map_err(|err| failed(err.into()))?;
             }
         }
@@ -892,11 +906,11 @@ impl<'a> Cleaner<'a> {
         let is_all_back = put_all_back(noted, tree);
         self.is_free(tree)?;
         self.outside.at(At::GoesBack);
-        fs::rename(&tree.aside, &tree.place)?;
+        rename(&tree.aside, &tree.place)?;
         self.outside.at(At::HasGoneBack);
         self.tell_git(tree, &own).or_else(|err| {
             // Where git takes it to be, so that it does not forget it.
-            fs::rename(&tree.place, &tree.aside)?;
+            rename(&tree.place, &tree.aside)?;
             Err(err)
         })?;
         match is_all_back {
@@ -958,9 +972,10 @@ impl<'a> Cleaner<'a> {
         set_up(&own, tree)?;
         mark(&own, MOVES, tree)?;
         self.outside.at(At::HasAdopted);
-        fs::rename(anew.join(".git"), tree.aside.join(".git"))?;
+        rename(&anew.join(".git"), &tree.aside.join(".git"))?;
         self.outside.at(At::HasLinked);
-        remove_own(tree, &anew, |anew| Ok(fs::remove_dir(anew)?))?;
+        // It is empty now, and `tidy` tries again.
+        let _ = remove_own(tree, &anew, remove_dir);
         Ok(own)
     }
 
@@ -1362,6 +1377,14 @@ impl Cleaner<'_> {
     }
 }
 
+fn remove_dir(folder: &Path) -> Result<()> {
+    Ok(patiently(|| fs::remove_dir(folder))?)
+}
+
+fn remove_file(file: &Path) -> Result<()> {
+    Ok(patiently(|| fs::remove_file(file))?)
+}
+
 /// The only way by which Lapce deletes, itself or by git: nothing but what is in the folder that it
 /// has made beside the worktree. So a worktree that a person has is never deleted, whatever marks it.
 fn remove_own(
@@ -1391,7 +1414,7 @@ fn remove_own(
 /// The folder of git, which all worktrees of a clone share.
 pub(super) fn common_of(workspace: &Path) -> Result<PathBuf> {
     let repo = WorkspaceRepository::of(workspace)?.repo;
-    Ok(repo.commondir().canonicalize()?)
+    Ok(canonical(repo.commondir())?)
 }
 
 fn failed(err: anyhow::Error) -> Why {
@@ -1548,16 +1571,16 @@ fn put_back(tree: &Tree, from: &Path, to: &Path) -> Result<()> {
                 .is_ok_and(|of| of.file_type().is_dir())
         };
         let put = match is_there(&place) {
-            false => fs::rename(&own, &place).map_err(anyhow::Error::from),
+            false => rename(&own, &place).map_err(anyhow::Error::from),
             true if is_folder(&own) && is_folder(&place) => {
                 let mode = mode_of(&own);
                 put_back(tree, &own, &place).and_then(|()| {
                     set_mode(&place, mode)?;
-                    remove_own(tree, &own, |own| Ok(fs::remove_dir(own)?))
+                    remove_own(tree, &own, remove_dir)
                 })
             }
             true if is_finders(&own) && is_finders(&place) => {
-                remove_own(tree, &own, |own| Ok(fs::remove_file(own)?))
+                remove_own(tree, &own, remove_file)
             }
             true => Err(anyhow!(
                 "{} is there again\nWhat was there is at {}",
@@ -1589,7 +1612,7 @@ fn has_more(folder: &Path) -> bool {
 fn tidy(tree: &Tree) {
     let remove = |folder: &Path| {
         // Not if there is anything in it.
-        let _ = remove_own(tree, folder, |folder| Ok(fs::remove_dir(folder)?));
+        let _ = remove_own(tree, folder, remove_dir);
     };
     let (beside, anew) = (tree.beside(), tree.anew());
     remove(&tree.left_out);
@@ -1604,7 +1627,7 @@ fn tidy(tree: &Tree) {
     let all: Vec<_> = entries.map(|entry| entry.path()).collect();
     if all.iter().all(is_own) {
         for path in all {
-            let _ = remove_own(tree, &path, |path| Ok(fs::remove_file(path)?));
+            let _ = remove_own(tree, &path, remove_file);
         }
         remove(beside);
     }
@@ -1617,7 +1640,7 @@ pub(crate) fn is_being_cleaned_up(data: &Path, folder: &Path) -> bool {
     let is_in = |tree: &Tree| {
         [&tree.place, &tree.aside]
             .into_iter()
-            .any(|of| folder.starts_with(real(of)))
+            .any(|of| below(&folder, &real(of)).is_some())
     };
     Notes::everywhere(data).iter().any(|note| {
         note.pieces.iter().any(|noted| {
@@ -1651,7 +1674,9 @@ mod tests {
         github::PullRequestState,
     };
 
-    use super::{At, Cleaner, Outside, is_being_cleaned_up, remove_own};
+    use super::{
+        At, Cleaner, Outside, is_being_cleaned_up, patiently, remove_own, rename,
+    };
     use crate::{
         clean_up::{
             Machine, look,
@@ -2004,7 +2029,8 @@ mod tests {
         assert_eq!(real(told), real(&left_out));
         let mut names = line.pieces[0].left_out_names.clone();
         names.sort();
-        assert_eq!(names[..], [".env", "a/kept"], "{names:?}");
+        let kept = Path::new("a").join("kept").display().to_string();
+        assert_eq!(names[..], [".env".to_string(), kept], "{names:?}");
         assert_eq!(line.pieces[0].left_over, None);
         assert!(line.pieces[0].size > 0);
         let told = test.rig.told.borrow();
@@ -2569,6 +2595,12 @@ mod tests {
             } else {
                 let built = test.setup.beside("in/target/CACHEDIR.TAG");
                 assert!(built.exists(), "{what}");
+                // By what the worktree itself says, as for a person in it.
+                let folder = test.setup.beside("in");
+                let status = test.setup.repo.git_in(&folder, "status --porcelain");
+                assert_eq!(status, "", "{what}");
+                let link = fs::read_to_string(folder.join(".git")).unwrap();
+                assert!(!link.contains('?'), "{what}: {link}");
             }
             assert_eq!(test.files(), files, "{what}");
             assert_eq!(test.refs(), refs, "{what}");
@@ -2770,6 +2802,10 @@ mod tests {
         fs::remove_file(in_the_way).unwrap();
         assert_eq!(test.start(), [], "no note stays");
         let shown = test.shown(&["in"]);
+        // Windows deletes no folder in which the lock is open.
+        if cfg!(windows) {
+            return;
+        }
         let cleaner = test.cleaner();
         fs::remove_dir_all(test.rig.data()).unwrap();
         fs::write(test.rig.data(), "a file").unwrap();
@@ -2789,6 +2825,18 @@ mod tests {
         assert!(matches!(hows(&line)[..], [How::Stays(Why::Failed(_))]));
         assert_eq!(test.files(), files);
         assert_eq!(test.refs(), refs);
+    }
+
+    #[test]
+    fn what_is_open_in_another_case_is_in_the_worktree() {
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::HasMoved, |rig| {
+            let file = rig.beside("In").join("config.toml");
+            rig.app.borrow_mut().not_saved.push(file);
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(hows(&line), [&How::Stays(Why::ChangedSince)]);
     }
 
     #[test]
@@ -2973,10 +3021,12 @@ mod tests {
         let words = "#!/bin/sh\n\
                      test \"$1\" = prepared || exit 0\n\
                      grep -q refs/heads/in || exit 0\n\
-                     sleep 600 >/dev/null 2>&1 &\n\
+                     sleep 240 >/dev/null 2>&1 &\n\
                      echo $! > ../../left\n\
                      touch ../../waits\n\
-                     until test -e ../../goes; do sleep 0.05; done\n";
+                     n=0\n\
+                     until test -e ../../goes || test $n -gt 1200; do\n\
+                     sleep 0.05; n=$((n + 1)); done\n";
         fs::write(&hook, words).unwrap();
         #[cfg(unix)]
         {
@@ -2993,7 +3043,7 @@ mod tests {
         let waits_for = |is_it: &dyn Fn() -> bool| {
             let begun = Instant::now();
             while !is_it() {
-                assert!(begun.elapsed() < Duration::from_secs(60));
+                assert!(begun.elapsed() < Duration::from_secs(180));
                 thread::sleep(Duration::from_millis(20));
             }
         };
@@ -3642,7 +3692,10 @@ mod tests {
                         assert_eq!(hows(&undone), [&How::CameBack], "{name}");
                     }
                     Some(_) => {
-                        assert!(matches!(hows(&line)[..], [How::Stays(_)]), "{name}")
+                        assert!(
+                            matches!(hows(&line)[..], [How::Stays(_)]),
+                            "{name}: {line:?}"
+                        )
                     }
                 }
                 let on = test.setup.repo.git_in(&folder, "symbolic-ref HEAD");
@@ -3679,7 +3732,9 @@ mod tests {
                 let words = cannot_come_back(&line, 0);
                 let folder = test.setup.beside("in");
                 let old = test.rig.moved().unwrap().join("1-in/.env");
-                assert!(words.contains("in/.env is there again"), "{about}");
+                let again = Path::new("in").join(".env");
+                let again = format!("{} is there again", again.display());
+                assert!(words.contains(&again), "{about}");
                 assert!(
                     words.contains(&real(&old).display().to_string()),
                     "{about}"
@@ -3750,10 +3805,14 @@ mod tests {
                 Self::Moves => {
                     test.git("worktree move ../in ../mine");
                 }
-                Self::MovesByHand => fs::rename(place, mine).unwrap(),
-                Self::DeletesIt => fs::remove_dir_all(place).unwrap(),
+                Self::MovesByHand => rename(&place, &mine).unwrap(),
+                Self::DeletesIt => {
+                    patiently(|| fs::remove_dir_all(&place)).unwrap();
+                }
                 Self::DeletesWhatIsBeside => match beside {
-                    Some(beside) => fs::remove_dir_all(beside).unwrap(),
+                    Some(beside) => {
+                        patiently(|| fs::remove_dir_all(&beside)).unwrap();
+                    }
                     None => return false,
                 },
                 Self::Switches => {

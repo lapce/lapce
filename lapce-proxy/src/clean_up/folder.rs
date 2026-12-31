@@ -103,6 +103,9 @@ pub(super) fn git_program() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "none");
     command.args(LOOKS);
+    // A worktree has a longer path where it waits, and git would not see what is deep in it.
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
     command
 }
 

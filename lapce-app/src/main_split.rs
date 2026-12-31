@@ -2574,6 +2574,7 @@ impl MainSplitData {
                         ),
                         msg: "Your changes will be lost if you don't save them."
                             .to_string(),
+                        is_warning: true,
                         buttons: vec![
                             save_button,
                             AlertButton {

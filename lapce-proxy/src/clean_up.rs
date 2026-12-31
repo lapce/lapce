@@ -1521,7 +1521,7 @@ mod tests {
     #[test]
     fn what_a_program_runs_in_stays() {
         let mut setup = Setup::new();
-        let folder = setup.merged("in").canonicalize().unwrap();
+        let folder = real(&setup.merged("in"));
         let target = folder.join("target");
         fs::create_dir(&target).unwrap();
         tag(&target);
@@ -1547,10 +1547,10 @@ mod tests {
     fn a_folder_that_is_away_or_has_another_disk_stays() {
         let mut setup = Setup::new();
         let folder = setup.merged("in");
-        let real = folder.canonicalize().unwrap();
-        setup.machine.disks = vec![real.parent().unwrap().into(), real.clone()];
+        let place = real(&folder);
+        setup.machine.disks = vec![place.parent().unwrap().into(), place.clone()];
         assert_eq!(setup.told("in", None), ticked());
-        setup.machine.disks.push(real.join("target/x"));
+        setup.machine.disks.push(place.join("target/x"));
         let words = never("has a mounted disk in it");
         assert_eq!(setup.told("in", None), words);
         setup.machine.disks.clear();
