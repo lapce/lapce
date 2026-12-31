@@ -851,7 +851,7 @@ mod tests {
     fn left_of(processes: &str) -> Vec<String> {
         assert_eq!(processes.lines().count(), 2, "{processes}");
         let all = Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH"])
+            .args(["/FO", "CSV"])
             .start_for_output()
             .unwrap();
         let all = String::from_utf8_lossy(&all.stdout).into_owned();
