@@ -2443,7 +2443,8 @@ impl WindowTabData {
                 self.all_work
                     .receive_from_github(repositories, branches, program);
             }
-            CoreNotification::WorktreeWalked { .. } => {}
+            CoreNotification::WorktreeWalked { .. }
+            | CoreNotification::CleanedUp { .. } => {}
             CoreNotification::WorkChanged { changed, gone, now } => {
                 self.all_work.receive_changes(changed, gone, *now);
             }
