@@ -6,14 +6,31 @@ use crate::{
     github::{OF_ALL, calls, of_each_state},
     review_on::send,
     review_panel::start,
-    tests::{git_in, resized_window_layout, restart},
+    tests::{
+        git_in, move_pointer, pass_time, read_first_tab, resized_window_layout,
+        restart,
+    },
 };
-use lapce_app::command::LapceWorkbenchCommand;
+use floem::reactive::SignalGet;
+use lapce_app::{
+    command::LapceWorkbenchCommand, panel::review_view::text_width,
+    workspace::LapceWorkspace,
+};
 
 fn wait_for_name(lapce: &mut Lapce, rest: &str) {
     let folder = lapce.fixture.workspace().file_name().unwrap();
     let name = format!("Button \"{}{rest}\"", folder.to_str().unwrap());
     lapce.wait_for(&name, |o| has_node(o, &name));
+}
+
+/// How many icons the box has.
+fn icons(outline: &str) -> usize {
+    let nodes = nodes(outline).skip_while(|node| !node.starts_with("Button \".tmp"));
+    let mut nodes = nodes.skip(1);
+    let within = nodes
+        .by_ref()
+        .take_while(|node| node.starts_with("Image") || node.starts_with("Label"));
+    within.filter(|node| node.starts_with("Image")).count()
 }
 
 /// GitHub is not asked for it: what it said last is kept.
@@ -36,15 +53,16 @@ pub fn the_title_has_the_pull_request_of_the_branch_with_the_panel_closed() {
     assert!(before[1] > 0, "{before:?}");
     let mut lapce = restart(lapce);
     wait_for_name(&mut lapce, panel);
-    assert!(has_node(&lapce.snapshot(), "Label value=\"#13\""));
+    let o = lapce.snapshot();
+    assert!(has_node(&o, "Label value=\"#13\""));
+    let of_one = icons(&o);
     git_in(&folder, &["checkout", "-q", "squashed"]);
     wait_for_name(&mut lapce, ", squashed, #14, merged: The title of 14");
     git_in(&folder, &["checkout", "-q", "work"]);
     wait_for_name(&mut lapce, ", work");
-    assert!(
-        !lapce.snapshot().contains("Label value=\"#1"),
-        "it has none"
-    );
+    let o = lapce.snapshot();
+    assert!(!o.contains("Label value=\"#1"), "it has none");
+    assert_eq!(icons(&o) + 1, of_one, "nor its sign: {o}");
     git_in(&folder, &["checkout", "-q", "--detach"]);
     wait_for_name(&mut lapce, "");
     assert_eq!(asked(&answers), before, "gh was not started");
@@ -103,12 +121,57 @@ pub fn the_title_has_room_for_the_number_at_each_width() {
         let said = words.split('"').nth(1).unwrap();
         // The branch is cut, and at last not there at all.
         assert!(said.ends_with("…)") || said == name, "{said}");
-        inside(words);
+        let wide = inside(words);
+        let of_words = {
+            let said = said.to_string();
+            read_first_tab(&lapce, move |tab| {
+                text_width(&said, &tab.common.config.get_untracked())
+            })
+        };
+        assert!(wide + 2.0 >= of_words, "{said} is cut: {wide} {of_words}");
         let number = in_the_box.next().unwrap();
         assert!(number.starts_with("Label value=\"#13\""), "{number}");
         widths.push(inside(number));
     }
     assert!(widths.iter().all(|wide| *wide == widths[0]), "{widths:?}");
+}
+
+/// In the title and in the window tab.
+pub fn the_whole_name_is_under_the_pointer() {
+    let (fixture, _) = of_each_state();
+    let folder = fixture.workspace().to_path_buf();
+    git_in(&folder, &["checkout", "-q", "review-panel"]);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    wait_for_name(&mut lapce, ", review-panel, #13, draft: The title of 13");
+    let told = format!(
+        "review-panel\n#13, draft: The title of 13\n{}",
+        folder.display()
+    );
+    // The path can end with a slash.
+    let told = format!("Label value={told:?}");
+    let told = told.trim_end_matches('"').to_string();
+    let label = format!(
+        "Label value=\"{} (review-panel)\"",
+        folder.file_name().unwrap().to_str().unwrap()
+    );
+    let hover = |lapce: &mut Lapce, node: &str| {
+        let (x, y, width, height) = lapce.node_bounds(node);
+        move_pointer(lapce, x + width / 2.0, y + height / 2.0);
+        pass_time(lapce, 1000);
+        lapce.wait_for(&told, |o| has_node(o, &told));
+        move_pointer(lapce, 700.0, 600.0);
+        lapce.wait_for("it goes", |o| !has_node(o, &told));
+    };
+    hover(&mut lapce, &label);
+    let other = LapceWorkspace {
+        path: Some(folder.parent().unwrap().to_path_buf()),
+        ..Default::default()
+    };
+    crate::tab_names::open(&lapce, other);
+    let tab = "Tab \"review-panel\"";
+    lapce.wait_for("two tabs", |o| has_node(o, tab));
+    hover(&mut lapce, tab);
 }
 
 pub fn a_folder_without_a_repository_stands_alone_in_the_title() {

@@ -1003,6 +1003,27 @@ mod tests {
         cx.dispose();
     }
 
+    /// The two count for themselves.
+    #[test]
+    fn a_branch_has_the_pull_request_of_its_own_repository() {
+        let data = AllWorkData::new(Scope::new(), ProxyRpcHandler::new());
+        let titled = |title: &str| {
+            let mut pull_request = pull_request(1, "me");
+            pull_request.title = title.to_string();
+            told(vec![pull_request])
+        };
+        let fork = titled("of the fork");
+        let mut forked = titled("of the one that was forked");
+        forked.repository.owner = "upstream".to_string();
+        let mut branches = [of_branch(1, 1), of_branch(2, 1)];
+        branches[1].repository = forked.repository.clone();
+        data.receive_from_github(&[fork, forked], &branches, "gh");
+        let of = data.of_branches.get_untracked();
+        let title = |name: &str| of[&format!("refs/heads/{name}")].title.clone();
+        assert_eq!(title("b1"), "of the fork");
+        assert_eq!(title("b2"), "of the one that was forked");
+    }
+
     #[test]
     fn those_of_others_come_in_pages() {
         let cx = Scope::new();

@@ -1384,6 +1384,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("the_icons_of_the_panels_stand_closer_where_there_is_no_room", branches_panel::the_icons_of_the_panels_stand_closer_where_there_is_no_room),
     Test::headless_only("github_is_asked_only_while_the_panel_is_seen", crate::github::github_is_asked_only_while_the_panel_is_seen),
     Test::headless_only("a_repository_without_a_remote_does_not_start_gh", crate::github::a_repository_without_a_remote_does_not_start_gh),
+    Test::headless_only("the_whole_name_is_under_the_pointer", crate::title_name::the_whole_name_is_under_the_pointer),
     Test::headless_only("a_folder_without_a_repository_stands_alone_in_the_title", crate::title_name::a_folder_without_a_repository_stands_alone_in_the_title),
     Test::headless_only("the_title_has_room_for_the_number_at_each_width", crate::title_name::the_title_has_room_for_the_number_at_each_width),
     Test::headless_only("the_title_has_the_pull_request_of_the_branch_with_the_panel_closed", crate::title_name::the_title_has_the_pull_request_of_the_branch_with_the_panel_closed),
