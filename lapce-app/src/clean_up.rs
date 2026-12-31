@@ -462,6 +462,10 @@ fn size_in(size: f64, unit: &str) -> String {
     format!("{shown} {unit}")
 }
 
+/// How long a shell can take to end once its window tab is closed. A look before that would tell of it
+/// in the folder.
+const SHELLS_END: Duration = Duration::from_secs(1);
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Asking {
     #[default]
@@ -493,6 +497,8 @@ pub struct CleanUpData {
     asks: Rc<RefCell<Vec<(LineId, Asked)>>>,
     has_ended: Rc<Cell<bool>>,
     asking: Rc<Cell<Asking>>,
+    /// Whether a window tab has just closed.
+    is_closing: Rc<Cell<bool>>,
     to_walk: Rc<RefCell<Vec<PathBuf>>>,
     silence: Rc<Cell<Option<Timer>>>,
     /// What was told before the repository was.
@@ -527,6 +533,7 @@ impl CleanUpData {
             asks: Rc::default(),
             has_ended: Rc::default(),
             asking: Rc::default(),
+            is_closing: Rc::default(),
             to_walk: Rc::default(),
             silence: Rc::default(),
             early: Rc::default(),
@@ -652,10 +659,25 @@ impl CleanUpData {
             is_wanted.then(|| (data.what(), data.git(), data.all_work.now.get()))
         });
         let data = self.clone();
-        cx.create_effect(move |_| {
-            if wanted.with(Option::is_some) {
-                data.ask();
+        cx.create_effect(move |before: Option<Vec<PathBuf>>| {
+            let open =
+                wanted.with(|wanted| Some(wanted.as_ref()?.0.app.open.clone()));
+            let Some(open) = open else {
+                return Vec::new();
+            };
+            let before = before.unwrap_or_default();
+            if before.iter().any(|folder| !open.contains(folder)) {
+                data.is_closing.set(true);
+                let data = data.clone();
+                Timer::after(SHELLS_END, move || {
+                    data.is_closing.set(false);
+                    if data.is_open.try_get_untracked() == Some(true) {
+                        data.ask();
+                    }
+                });
             }
+            data.ask();
+            open
         });
 
         // Lapce has text of its own meanwhile, or opens what is about to go.
@@ -904,6 +926,9 @@ impl CleanUpData {
     }
 
     fn ask(&self) {
+        if self.is_closing.get() {
+            return;
+        }
         if self.asking.get() != Asking::No {
             self.asking.set(Asking::AsksAgain);
             return;

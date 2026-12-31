@@ -659,6 +659,31 @@ pub fn a_row_that_changes_loses_its_tick_and_says_why() {
     });
 }
 
+/// It runs still as the window tab is closed, and has ended a moment later.
+pub fn a_shell_that_ends_with_its_tab_takes_no_tick() {
+    if !SEES_PROGRAMS {
+        return;
+    }
+    let mut merged = Merged::new();
+    merged.branch("bare", "Without a folder", 3);
+    merged.branch("in", "With a folder", 2);
+    let place = merged.worktree("in");
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "2 merged");
+    let row = format!("[x] Pull request 4102, With a folder: in. {NOT_SEEN}3 MB.");
+    let bare = with_box("[x]", BARE);
+    wait_for_boxes(&mut lapce, "ticks", &[&row, &bare]);
+    turn_tab_of(&mut lapce, Some(&place));
+    wait_for_boxes(&mut lapce, "a window tab has it", &[&bare]);
+    let shell = Runs::within(&place);
+    turn_tab_of(&mut lapce, None);
+    let o = lapce.snapshot();
+    assert!(!o.contains("runs in its folder"), "{o}");
+    drop(shell);
+    pass_time(&mut lapce, 1_000);
+    wait_for_boxes(&mut lapce, "as it was", &[&row, &bare]);
+}
+
 /// Opens `place` in a window tab of its own, or closes that one again.
 fn turn_tab_of(lapce: &mut Lapce, place: Option<&Path>) {
     let path = place.map(Path::to_path_buf);
@@ -708,6 +733,7 @@ pub fn a_tick_that_was_taken_does_not_come_back() {
         turn_tab_of(&mut lapce, Some(&place));
         wait_for_boxes(&mut lapce, "a window tab has it", &[&bare]);
         turn_tab_of(&mut lapce, None);
+        pass_time(&mut lapce, 1_000);
         let row = if is_ticked { &given } else { &taken };
         wait_for_boxes(&mut lapce, "as it was", &[row, &bare]);
         lapce.click_node("ListBoxOption \"Pull request 4102, With a folder\"");
@@ -771,6 +797,7 @@ pub fn text_that_lapce_alone_has_keeps_its_worktree() {
             window.run_window_command(WindowCommand::CloseWorkspaceTab { index });
         }
     });
+    pass_time(&mut lapce, 1_000);
     let both = format!(
         "[ ] {row} Lapce has text that is not saved in 1 file. \
          A commit message is begun in it. {NOT_SEEN}3 MB."
