@@ -76,9 +76,9 @@ fn with_text(
         let new = (file.diff.path().as_path(), file.left_out.is_some());
         let [_, text] = review_texts(files.root(), None, Some(new)).ok()?;
         let text = text.filter(|text| text.id == *id)?;
-        not_committed = text.text;
-        let taken = not_committed.as_ref().map_or(0, |text| text.len() as u64);
-        *room = room.saturating_sub(taken);
+        // The size on disk says nothing of a file that is staged and left out there.
+        not_committed = text.text.filter(|text| text.len() as u64 <= *room);
+        *room -= not_committed.as_ref().map_or(0, |text| text.len() as u64);
     }
     Some(WorkFile {
         diff: file.diff,

@@ -18,7 +18,7 @@ use super::{
 use crate::dispatch::{WorkspaceRepository, is_taken_as_unchanged};
 
 /// Stands in each id of lines. Another way to make one takes another.
-const VERSION: &str = "1";
+const VERSION: &str = "2";
 
 /// The content of a larger file is not read: its size stands for it.
 pub(super) const LARGEST_HASHED: u64 =
@@ -66,9 +66,15 @@ impl OnDisk {
     }
 }
 
+/// Puts `part` to what is hashed. Its length is first, or a text could look like the next part.
+fn put(hashed: &mut Vec<u8>, part: &[u8]) {
+    hashed.extend((part.len() as u64).to_le_bytes());
+    hashed.extend(part);
+}
+
 fn id_from_size(size: u64) -> Result<Oid> {
-    let words = format!("{size} bytes");
-    Ok(Oid::hash_object(ObjectType::Blob, words.as_bytes())?)
+    // Not a blob, as a file can have these words.
+    Ok(Oid::hash_object(ObjectType::Tag, &size.to_le_bytes())?)
 }
 
 /// As git has it, but for one that is too large.
@@ -118,9 +124,10 @@ pub(super) fn id_from_patch(patch: &Patch) -> Result<Oid, git2::Error> {
     for hunk in 0..patch.num_hunks() {
         for n in 0..patch.num_lines_in_hunk(hunk)? {
             let line = patch.line_in_hunk(hunk, n)?;
-            if ['+', '-'].contains(&line.origin()) {
+            // "<" and ">": a last line without an end.
+            if ['+', '-', '<', '>'].contains(&line.origin()) {
                 lines.push(line.origin() as u8);
-                lines.extend(line.content());
+                put(&mut lines, line.content());
             }
         }
     }
@@ -138,7 +145,7 @@ fn is_worktree_of_it(files: &WorkspaceRepository, path: &Path) -> bool {
 pub(super) struct Content<'a> {
     files: &'a WorkspaceRepository,
     on_disk: &'a mut OnDisk,
-    lines: Vec<String>,
+    lines: Vec<u8>,
     /// Whose ids are to be kept.
     paths: BTreeSet<PathBuf>,
 }
@@ -167,9 +174,9 @@ impl<'a> Content<'a> {
             Kind::Modified => "changed",
             Kind::Renamed => "renamed",
         };
-        let id = match count.id_of_lines.filter(|_| !change.is_repository) {
-            Some(id) => id,
-            None => self.find_id(change)?,
+        let (by, id) = match count.id_of_lines.filter(|_| !change.is_repository) {
+            Some(id) => ("lines", id),
+            None => ("content", self.find_id(change)?),
         };
         let old = change.old.as_ref().map(|(old, _)| name_in_git(old));
         let (old_mode, new_mode) = change.modes;
@@ -179,13 +186,15 @@ impl<'a> Content<'a> {
             true => FileMode::Commit,
             false => new_mode,
         };
-        self.lines.push(format!(
-            "{kind} {:o} {:o} {id} {:?} {:?}",
-            u32::from(old_mode),
-            u32::from(new_mode),
-            old.unwrap_or_default(),
-            name_in_git(path),
-        ));
+        let (old_mode, new_mode) = (u32::from(old_mode), u32::from(new_mode));
+        let words = format!("{kind} {old_mode:o} {new_mode:o} {by} {id}");
+        for part in [
+            words.as_bytes(),
+            &old.unwrap_or_default(),
+            &name_in_git(path),
+        ] {
+            put(&mut self.lines, part);
+        }
         Ok(())
     }
 
@@ -212,10 +221,7 @@ impl<'a> Content<'a> {
     pub(super) fn done(self, state: String) -> WorkContent {
         self.on_disk.keep(&self.paths);
         WorkContent {
-            lines: format!(
-                "{VERSION}-{}",
-                text_id(self.lines.join("\n").as_bytes())
-            ),
+            lines: format!("{VERSION}-{}", text_id(&self.lines)),
             state,
         }
     }
@@ -228,7 +234,8 @@ impl<'a> Content<'a> {
         on_disk: Option<(&Index, &Diff)>,
     ) -> Result<Option<String>> {
         let repo = &self.files.repo;
-        let mut all = vec![head.map_or_else(String::new, |head| head.to_string())];
+        let mut all = Vec::new();
+        put(&mut all, format!("{head:?}").as_bytes());
         if let Some((index, on_disk)) = on_disk {
             let tree = head
                 .map(|head| repo.find_commit(head)?.tree())
@@ -252,11 +259,12 @@ impl<'a> Content<'a> {
                 let was = was.map(|was| (was.filemode() as u32, was.id()));
                 let now = self.now(index, &path, runs)?;
                 if was != now {
-                    all.push(format!("{now:?} {:?}", name_in_git(&path)));
+                    put(&mut all, format!("{now:?}").as_bytes());
+                    put(&mut all, &name_in_git(&path));
                 }
             }
         }
-        Ok(Some(text_id(all.join("\n").as_bytes())))
+        Ok(Some(text_id(&all)))
     }
 
     /// The mode and the id that `git add` would give the file at `path`.
@@ -293,12 +301,8 @@ impl<'a> Content<'a> {
 }
 
 /// With slashes on Windows too.
-fn name_in_git(path: &Path) -> String {
+fn name_in_git(path: &Path) -> Vec<u8> {
     let names = path.components().map(|name| name.as_os_str());
-    let names = names.map(|name| match name.to_str() {
-        Some(name) => name.to_string(),
-        // Two such names are not to be one.
-        None => format!("{name:?}"),
-    });
-    names.collect::<Vec<_>>().join("/")
+    let names: Vec<_> = names.map(|name| name.as_encoded_bytes()).collect();
+    names.join(&b'/')
 }

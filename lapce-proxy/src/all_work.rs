@@ -3106,6 +3106,54 @@ mod tests {
         assert_ne!(content_of(&repo, "work").lines, first.lines);
     }
 
+    /// Somebody can write one so that it is taken for the other, which was reviewed.
+    #[test]
+    fn work_is_not_known_by_what_other_work_can_have() {
+        let mut repo = Repo::new();
+        repo.write("a", "x+y\nx");
+        repo.git("add a");
+        repo.git("commit -q -m a");
+        repo.git("checkout -q -b work");
+        let mut with = |name: &str, text: &[u8]| {
+            fs::write(repo.root.join(name), text).unwrap();
+            content_of(&repo, "work")
+        };
+        let taken = with("a", b"x");
+        let changed = with("a", b"x+y\ny\n");
+        assert_ne!(taken.lines, changed.lines, "a last line without an end");
+        let without_end = with("a", b"x+y\ny");
+        assert_ne!(without_end.lines, changed.lines, "it has none now");
+        assert_ne!(without_end.lines, with("a", b"x+y\nx\n").lines);
+
+        // As the line that is added is put down.
+        let added = with("a", b"x+y\nz\nx");
+        let put_down = [&b"+"[..], &2_u64.to_le_bytes(), b"z\n"].concat();
+        assert_ne!(with("a", &put_down).lines, added.lines, "a binary file");
+
+        let large = with("a", &vec![0; 3_000_001]);
+        let words = with("a", b"3000001 bytes");
+        assert_ne!(large.state, words.state, "one that is too large");
+        assert_ne!(large.lines, words.lines);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_no_text_is_not_that_of_another_file() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        let of = |name: &[u8]| {
+            let path = repo.root.join(OsStr::from_bytes(name));
+            fs::write(&path, "new\n").unwrap();
+            let content = content_of(&repo, "work");
+            fs::remove_file(path).unwrap();
+            content
+        };
+        let (odd, other) = (of(b"\xff"), of(b"\"\\xFF\""));
+        assert_ne!(odd.lines, other.lines);
+        assert_ne!(odd.state, other.state);
+    }
+
     #[test]
     fn work_that_cannot_be_read_now_is_known_by_nothing() {
         let mut repo = Repo::new();
@@ -3247,6 +3295,66 @@ mod tests {
         let sum: usize = texts.iter().flatten().sum();
         assert!((18_000_000..=20_000_000).contains(&sum), "{texts:?}");
         assert_eq!((texts[0], texts[15]), (Some(large.len()), Some(6)));
+    }
+
+    /// As a sparse checkout does with files that somebody has staged.
+    #[test]
+    fn the_texts_of_files_that_are_not_on_disk_are_not_too_many() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        let large = "a".repeat(1_900_000);
+        for n in 10..25 {
+            repo.write(&format!("large-{n}"), &format!("{n}{large}"));
+        }
+        repo.write("small", "small\n");
+        repo.git("add -A");
+        for n in 10..25 {
+            repo.git(&format!("update-index --skip-worktree large-{n}"));
+            fs::remove_file(repo.root.join(format!("large-{n}"))).unwrap();
+        }
+        let mut looker = Looker::new(&repo.root);
+        let id = WorkId::Branch("refs/heads/work".to_string());
+        let work = looker.place_of(&id).unwrap().unwrap();
+        let work = work.files().unwrap().unwrap();
+        let texts = work.files.iter().map(|file| file.not_committed.as_ref());
+        let texts: Vec<_> = texts.map(|text| text.map(String::len)).collect();
+        assert_eq!(texts.len(), 16);
+        let sum: usize = texts.iter().flatten().sum();
+        assert!((18_000_000..=20_000_000).contains(&sum), "{texts:?}");
+        assert_eq!((texts[0], texts[15]), (Some(large.len() + 2), Some(6)));
+    }
+
+    /// The answer with the files is held up, as where many are read.
+    #[test]
+    fn the_list_goes_on_while_the_files_of_work_are_read() {
+        let repo = Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let tells = TellsAllWork::default();
+        let (go_on, goes_on) = unbounded();
+        let (sender, answers) = unbounded();
+        let without = sender.clone();
+        let ask = |has_files, answer| {
+            let id = WorkId::Branch("refs/heads/low".to_string());
+            let asked = WorkAsked {
+                id,
+                has_files,
+                answer,
+            };
+            tells.files_of(asked, &repo.root, &core_rpc);
+        };
+        ask(
+            true,
+            Box::new(move |_| {
+                goes_on.recv().unwrap();
+                sender.send("with files").unwrap();
+            }),
+        );
+        ask(false, Box::new(move |_| without.send("without").unwrap()));
+        let first = answers.recv_timeout(Duration::from_secs(10));
+        go_on.send(()).unwrap();
+        assert_eq!(first, Ok("without"));
+        let next = answers.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next, Ok("with files"));
     }
 
     #[test]
