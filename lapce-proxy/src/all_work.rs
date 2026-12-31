@@ -2607,7 +2607,7 @@ mod tests {
         }
 
         /// low with one line, middle on it with two and high on that with four, checked out.
-        fn with_stack() -> Self {
+        pub(crate) fn with_stack() -> Self {
             let mut repo = Self::new();
             for (n, name) in ["low", "middle", "high"].iter().enumerate() {
                 repo.git(&format!("checkout -q -b {name}"));
@@ -3291,12 +3291,73 @@ mod tests {
             looker.bases.insert(id, base);
         }
         looker.see_all();
-        let chosen = contents(&looker);
-        for name in ["high", "middle"] {
-            assert_ne!(chosen[name].0, own[name].0, "{name}: its lines");
-            assert!(own[name].1.is_some(), "{name}");
-            assert_eq!(chosen[name].1, own[name].1, "{name}");
+        // One that has not seen it with the base of its own.
+        let mut anew = Looker::new(&repo.root);
+        anew.bases = looker.bases.clone();
+        anew.see_all();
+        for looker in [&looker, &anew] {
+            let chosen = contents(looker);
+            for name in ["high", "middle"] {
+                assert_ne!(chosen[name].0, own[name].0, "{name}: its lines");
+                assert!(own[name].1.is_some(), "{name}");
+                assert_eq!(chosen[name].1, own[name].1, "{name}");
+            }
         }
+    }
+
+    /// Also where that is the one that it has by itself.
+    #[test]
+    fn a_review_against_a_chosen_base_is_known_by_nothing() {
+        let repo = Repo::with_stack();
+        let mut reviewed = Reviewed::new();
+        assert!(reviewed.look(&repo).content.is_some());
+        let base = ReviewBase::Named("refs/heads/middle".to_string());
+        reviewed.reviews.want(None);
+        reviewed.reviews.want(Some(base));
+        let review = reviewed.look(&repo);
+        assert_eq!(
+            (review.base.as_str(), review.files.len()),
+            ("refs/heads/middle", 1)
+        );
+        assert_eq!(review.content, None);
+    }
+
+    #[test]
+    fn work_that_only_renames_a_file_is_not_known_by_its_text() {
+        let mut repo = Repo::new();
+        let text: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        repo.write("a", &text);
+        repo.git("add a");
+        repo.git("commit -q -m a");
+        repo.git("checkout -q -b work");
+        repo.git("mv a b");
+        repo.git("commit -q -m work");
+        let first = content_of(&repo, "work");
+        repo.git("checkout -q main");
+        repo.write("a", &text.replace("line 3\n", "3\n"));
+        repo.git("commit -q -a -m main");
+        repo.git("checkout -q work");
+        repo.git("rebase -q main");
+        assert_eq!(content_of(&repo, "work").lines, first.lines);
+        repo.git("mv b c");
+        assert_ne!(content_of(&repo, "work").lines, first.lines);
+    }
+
+    /// As on a disk that has none.
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_on_disk_is_not_told_where_git_goes_by_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b work");
+        repo.git("config core.fileMode false");
+        repo.write("a", "new\n");
+        let first = content_of(&repo, "work");
+        let runs = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(repo.root.join("a"), runs).unwrap();
+        assert_eq!(content_of(&repo, "work"), first);
+        repo.git("config core.fileMode true");
+        assert_ne!(content_of(&repo, "work").state, first.state);
     }
 
     #[test]

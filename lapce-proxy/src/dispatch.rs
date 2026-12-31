@@ -5513,6 +5513,42 @@ mod tests {
     }
 
     #[test]
+    fn a_review_is_told_as_github_says_another_base() {
+        let repo = crate::piece_of_work::tests::Repo::with_stack();
+        let core_rpc = CoreRpcHandler::new();
+        let dispatcher = Dispatcher::new(core_rpc.clone(), ProxyRpcHandler::new());
+        let base = lapce_rpc::source_control::ReviewBase::Automatic;
+        dispatcher.reviews.want(Some(base));
+        let wait_until = |is_known: bool| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match core_rpc.rx().recv_deadline(end) {
+                    Ok(CoreRpc::Notification(rpc)) => match *rpc {
+                        CoreNotification::Review {
+                            review: Ok(review), ..
+                        } if review.content.is_some() == is_known => return,
+                        _ => {}
+                    },
+                    Ok(_) => {}
+                    Err(_) => panic!("it is not told: {is_known}"),
+                }
+            }
+        };
+        dispatcher.reviews.look(&repo.root, &core_rpc);
+        wait_until(true);
+        let on_bases = dispatcher.tells_of_bases(&repo.root);
+        let low = crate::github::Base {
+            name: "low".to_string(),
+            remotes: vec!["origin".to_string()],
+            commit: String::new(),
+        };
+        let bases = [("refs/heads/high".to_string(), low)].into();
+        dispatcher.github.bases().put(Arc::new(bases));
+        on_bases();
+        wait_until(false);
+    }
+
+    #[test]
     fn a_look_at_git_brings_no_other() {
         for (what, folder, _, _held) in opened() {
             assert!(at_rest(&folder, 20), "{what}: it looks again and again");

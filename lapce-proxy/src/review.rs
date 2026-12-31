@@ -3324,6 +3324,21 @@ mod tests {
         repo.against("HEAD");
         let review = repo.assert_is_gits("HEAD", "within the bound now");
         assert_eq!(review.files.len(), COUNTED_AT_MOST - 1);
+
+        // Few are others than in the base, and many than in the last commit.
+        let base = files.repo.head().unwrap().target();
+        repo.write("many/more", "more\n");
+        repo.write("many/most", "most\n");
+        repo.write("many/last", "last\n");
+        repo.commit("many");
+        let of = |now| {
+            let seen = &mut Seen::default();
+            changed_work(&files, base, now, seen, None).unwrap()
+        };
+        fs::remove_dir_all(repo.folder.path().join("many")).unwrap();
+        let all = of(Now::Disk);
+        assert!(all.files.len() < 5, "{}", all.files.len());
+        assert_eq!(all.content, None);
     }
 
     #[test]
