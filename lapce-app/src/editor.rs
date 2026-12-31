@@ -325,9 +325,18 @@ pub struct EditorData {
     pub sticky_header_info: RwSignal<StickyHeaderInfo>,
     /// The old and the new text, if this is a side of a difference.
     pub sides: RwSignal<Option<[DocSignal; 2]>>,
+    /// Whether the keys are in the editor beside it, if this is a side of a difference.
+    pub is_beside_keys: RwSignal<Option<Memo<bool>>>,
     /// The comments on the lines that it shows, if it can show some.
     pub comments: RwSignal<Option<CommentsShown>>,
     commented_file: CommentedFile,
+}
+
+impl EditorData {
+    /// Whether its current line is lit, tracked. Of two sides that is the one with the keys.
+    pub fn lights_current_line(&self) -> bool {
+        self.is_beside_keys.get().is_none_or(|is| !is.get())
+    }
 }
 
 impl PartialEq for EditorData {
@@ -376,6 +385,7 @@ impl EditorData {
             common,
             sticky_header_info: cx.create_rw_signal(StickyHeaderInfo::default()),
             sides: cx.create_rw_signal(None),
+            is_beside_keys: cx.create_rw_signal(None),
             comments: cx.create_rw_signal(None),
             commented_file: CommentedFile::default(),
         }

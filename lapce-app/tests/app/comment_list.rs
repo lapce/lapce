@@ -18,6 +18,8 @@ use lapce_app::{
     window_tab::Focus,
 };
 
+use winit::event::{ElementState, MouseButton, WindowEvent};
+
 use lapce_core::{
     cursor::CursorAffinity, process::Start as _, selection::Selection,
 };
@@ -31,11 +33,12 @@ use crate::{
     driver::{Fixture, Lapce, bounds, find_node, has_node, node_id, nodes, subtree},
     edit_menu::{clipboard, set_clipboard},
     review_files::{files, go_to, path_of, wait_for_kind},
+    review_keys::key_event,
     review_on::active,
     review_panel::set_panel_width,
     tests::{
-        Screenshot, git_in, read_first_tab, resized_window_layout, restart,
-        ring_shown, with_first_tab,
+        Screenshot, close_focused_editor, git_in, move_pointer, read_first_tab,
+        resized_window_layout, restart, ring_shown, with_first_tab,
     },
     unified::{active_diff, put_caret_on, show_as},
 };
@@ -91,6 +94,16 @@ fn write_alike(lapce: &mut Lapce, name: &str, line: usize, text: &str) {
 fn press_shift(lapce: &mut Lapce, key: &str) {
     lapce.press_key(key, &["shift"]);
     lapce.settle();
+}
+
+/// Without a moment between them.
+pub fn press_together(lapce: &Lapce, letters: [char; 2]) {
+    lapce.with_app(move |app| {
+        let tab = app.active_window_tab().unwrap();
+        for letter in letters {
+            tab.key_down(&key_event(letter));
+        }
+    });
 }
 
 /// The side that the caret is on and its line, from 1.
@@ -993,6 +1006,218 @@ pub fn the_only_comment_is_deleted_and_brought_back_in_the_panel() {
         lapce.press_key("u", &[]);
         lapce.settle();
         assert_eq!(texts(&lapce), back);
+    }
+}
+
+/// In the list the bar is at it, and in the text the caret at its line.
+pub fn u_goes_to_the_comment_that_it_brings_back() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    for line in [18, 20] {
+        write(&mut lapce, Side::Right, line, &format!("on {line}"));
+    }
+    wait_for_numbers(&mut lapce);
+    focus_list(&mut lapce);
+    lapce.press_key("Home", &[]);
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+    lapce.press_key("u", &[]);
+    lapce.settle();
+    // The keys are at the one that is back.
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+    assert_eq!(texts(&lapce), ["on 20"]);
+
+    show(&mut lapce, "b.txt", true);
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.settle();
+    lapce.press_key("u", &[]);
+    wait_for_kind(&mut lapce, "a.txt", true);
+    lapce.wait_until_app("its line", |lapce| caret(lapce) == (Side::Right, 18));
+    assert_eq!(texts(&lapce).len(), 2);
+}
+
+fn show_panel(lapce: &mut Lapce, is_shown: bool) {
+    let is_there = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            Effect::untrack(|| tab.review.listed().is_some())
+        })
+    };
+    if is_there(lapce) != is_shown {
+        send(lapce, LapceWorkbenchCommand::ToggleReviewVisual);
+    }
+    assert_eq!(is_there(lapce), is_shown);
+    with_first_tab(lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.settle();
+}
+
+fn delete_the_first(lapce: &mut Lapce) {
+    focus_list(lapce);
+    lapce.press_key("Home", &[]);
+    lapce.press_key("Delete", &[]);
+    lapce.settle();
+}
+
+/// By the text of now, with the panel in sight and without it.
+pub fn u_goes_to_a_comment_whose_line_has_moved() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    for line in [18, 20] {
+        write(&mut lapce, Side::Right, line, &format!("on {line}"));
+    }
+    wait_for_numbers(&mut lapce);
+    for (above, panel) in [(1, false), (2, true)] {
+        show_panel(&mut lapce, true);
+        delete_the_first(&mut lapce);
+        // It is at another line by now.
+        let path = path_of(&lapce, "a.txt");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("above\n{text}")).unwrap();
+        let row = format!("on 20, a.txt line {}", 20 + above);
+        lapce.wait_for("the new text", |o| o.contains(&row));
+        show(&mut lapce, "b.txt", true);
+        show_panel(&mut lapce, panel);
+        lapce.press_key("u", &[]);
+        wait_for_kind(&mut lapce, "a.txt", true);
+        let at = (Side::Right, 18 + above);
+        lapce.wait_until_app("its line", move |lapce| caret(lapce) == at);
+        assert_eq!(texts(&lapce).len(), 2);
+    }
+}
+
+/// Git tells later than the disk that the file is gone, with this many others to look at.
+pub fn u_brings_a_comment_back_whose_file_is_gone() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    write(&mut lapce, Side::Right, 20, "on a");
+    wait_for_numbers(&mut lapce);
+    close_focused_editor(&mut lapce);
+    delete_the_first(&mut lapce);
+    let folder = lapce.fixture.workspace().to_path_buf();
+    git_in(&folder, &["rm", "-q", "-f", "a.txt"]);
+    git_in(&folder, &["commit", "-q", "-m", "gone"]);
+    std::fs::create_dir(folder.join("many")).unwrap();
+    for n in 0..400 {
+        std::fs::write(folder.join(format!("many/{n}.txt")), "a\n".repeat(2_000))
+            .unwrap();
+    }
+    lapce.wait_for("it has left the list", |o| {
+        o.contains("\"0.txt\"") && !o.contains("ListBoxOption \"a.txt\"")
+    });
+    show(&mut lapce, "b.txt", true);
+    with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
+    lapce.settle();
+    lapce.press_key("u", &[]);
+    lapce.wait_for("why not", |o| o.contains("a.txt is gone."));
+    assert_eq!(texts(&lapce), ["on a"]);
+    let o = lapce.snapshot();
+    assert!(!o.contains("Tab \"a.txt"), "there is nothing to show: {o}");
+    // Its text cannot be read before it is told that it is gone.
+    let is_placed = |lapce: &Lapce| {
+        read_first_tab(lapce, |tab| {
+            let listed = tab.review.listed().unwrap();
+            let id = listed.listed().get_untracked()[0].id.clone();
+            Effect::untrack(|| listed.is_placed(&id))
+        })
+    };
+    show_panel(&mut lapce, true);
+    assert!(is_placed(&lapce));
+    with_first_tab(&mut lapce, |tab| {
+        let (base, review) =
+            Effect::untrack(|| (tab.review.base(), tab.review.review()));
+        let review = review.unwrap().map(|review| (*review).clone());
+        tab.review.receive(&base.unwrap(), &review, &[]);
+    });
+    assert!(!is_placed(&lapce));
+}
+
+/// The keys go to its row from the list of files, with the comments open again.
+pub fn u_in_the_list_of_files_goes_to_the_row_of_a_comment() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    for line in [18, 20] {
+        write(&mut lapce, Side::Right, line, &format!("on {line}"));
+    }
+    wait_for_numbers(&mut lapce);
+    for left in [1, 0] {
+        for _ in left..2 {
+            focus_list(&mut lapce);
+            lapce.press_key("End", &[]);
+            lapce.press_key("Delete", &[]);
+            lapce.settle();
+        }
+        assert_eq!(texts(&lapce).len(), left);
+        with_first_tab(&mut lapce, |tab| tab.review.open_comment_list(false));
+        lapce.click_node("ListBoxOption \"b.txt\"");
+        lapce.settle();
+        let list = "ListBox \"Changed files\" focused";
+        assert!(has_node(&lapce.snapshot(), list));
+        for back in left + 1..=2 {
+            lapce.press_key("u", &[]);
+            lapce.wait_for("the keys are at it", |o| {
+                find_node(o, LIST).is_some_and(|list| list.contains("focused"))
+            });
+            lapce.settle();
+            assert_eq!(texts(&lapce).len(), back);
+        }
+        lapce.press_key("Delete", &[]);
+        lapce.settle();
+        assert_eq!(texts(&lapce), ["on 18"], "{left}: the bar was at the other");
+        lapce.press_key("u", &[]);
+        lapce.settle();
+    }
+}
+
+/// Without a moment between the key and the press. It is under the files in the panel, which
+/// takes it, or in the text.
+fn press_u_and_the_pointer(lapce: &mut Lapce, is_in_the_panel: bool) {
+    let (x, y) = match is_in_the_panel {
+        true => {
+            let files = "ListBox \"Changed files\"";
+            let (x, y, width, height) = lapce.node_bounds(files);
+            (x + width / 2.0, y + height - 4.0)
+        }
+        false => (700.0, 300.0),
+    };
+    move_pointer(lapce, x, y);
+    lapce.with_headless(move |lapce| {
+        let tab = lapce.app_data.active_window_tab().unwrap();
+        tab.key_down(&key_event('u'));
+        let window = lapce.app.windows()[0];
+        for state in [ElementState::Pressed, ElementState::Released] {
+            let press = WindowEvent::PointerButton {
+                device_id: None,
+                state,
+                position: (x, y).into(),
+                primary: true,
+                button: MouseButton::Left.into(),
+                is_macos_activation_click: false,
+            };
+            lapce.app.send_window_event(window, press);
+        }
+    });
+}
+
+/// Where it is is told later than the key or the press that comes behind it.
+pub fn an_act_behind_u_stays_where_it_is() {
+    let mut lapce = in_review(files(&["a.txt", "b.txt"], &[]));
+    write(&mut lapce, Side::Right, 18, "on 18");
+    wait_for_numbers(&mut lapce);
+    let both = [true, false];
+    for (panel, by_key) in both
+        .map(|panel| both.map(|by_key| (panel, by_key)))
+        .concat()
+    {
+        show(&mut lapce, "a.txt", true);
+        show_panel(&mut lapce, true);
+        delete_the_first(&mut lapce);
+        assert_eq!(texts(&lapce), [""; 0]);
+        show(&mut lapce, "b.txt", true);
+        show_panel(&mut lapce, panel);
+        match by_key {
+            true => press_together(&lapce, ['u', 'j']),
+            false => press_u_and_the_pointer(&mut lapce, panel),
+        }
+        lapce.settle();
+        show_panel(&mut lapce, true);
+        assert_eq!(texts(&lapce), ["on 18"]);
+        wait_for_kind(&mut lapce, "b.txt", true);
     }
 }
 

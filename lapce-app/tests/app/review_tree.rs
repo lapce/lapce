@@ -278,6 +278,29 @@ pub fn space_on_a_folder_leaves_the_file_that_had_its_name() {
     );
 }
 
+/// By U, and as the first file that is not reviewed.
+pub fn a_file_that_the_keys_are_brought_to_has_its_folder_open() {
+    let mut lapce = in_a_tree();
+    press(&mut lapce, "ArrowDown");
+    press(&mut lapce, " ");
+    lapce.wait_for("it is marked", |o| said(o, "x.txt").ends_with(", reviewed"));
+    let close = |lapce: &mut Lapce| {
+        lapce.click_node("TreeItem \"a\"");
+        lapce.settle();
+        lapce.click_node("TreeItem \"m.txt\"");
+        let closed = ["+a", "-b/c", "  z.txt", "  zz.txt", "m.txt*<"];
+        wait_for(lapce, &closed);
+    };
+    let rest = ["-b/c", "  z.txt", "  zz.txt", "m.txt"];
+    let at = |a: [&'static str; 3]| [&a[..], &rest].concat();
+    close(&mut lapce);
+    read_first_tab(&lapce, |tab| tab.review.show_first_open());
+    wait_for(&mut lapce, &at(["-a", "  x.txt", "  y.txt*<"]));
+    close(&mut lapce);
+    press(&mut lapce, "u");
+    wait_for(&mut lapce, &at(["-a", "  x.txt*<", "  y.txt"]));
+}
+
 pub fn what_leads_into_a_closed_folder_opens_it() {
     use LapceWorkbenchCommand::*;
     let mut lapce = in_a_tree();

@@ -490,10 +490,34 @@ fn is_whole(common: &Path, branch: &str, folder: &Path, has_made_it: bool) -> bo
         })
 }
 
+/// The real path, as other programs take it: git finds no repository by the one that Windows gives,
+/// `\\?\C:\`.
+pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(plain) = real.to_str().and_then(not_verbatim) {
+        return Ok(plain.into());
+    }
+    Ok(real)
+}
+
+/// By <https://learn.microsoft.com/windows/win32/fileio/naming-a-file>. A volume without a letter has
+/// no other name.
+#[cfg(any(windows, test))]
+fn not_verbatim(path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\")?;
+    if let Some(share) = path.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    path.get(1..3)
+        .is_some_and(|drive| drive == r":\")
+        .then(|| path.to_string())
+}
+
 /// By the real path of as much of it as is there.
 pub(crate) fn real(path: &Path) -> PathBuf {
     for above in path.ancestors() {
-        if let Ok(real) = above.canonicalize() {
+        if let Ok(real) = canonical(above) {
             let rest = path.strip_prefix(above).unwrap_or(Path::new(""));
             return real.join(rest).components().collect();
         }
@@ -629,6 +653,21 @@ mod tests {
         assert_eq!(of_it.count(), 1);
         repo.git("gc -q --prune=now");
         assert_eq!(repo.git_in(&folder, "status --porcelain"), "");
+    }
+
+    #[test]
+    fn a_real_path_is_one_that_git_takes() {
+        let plain = super::not_verbatim;
+        assert_eq!(plain(r"\\?\C:\a b\c").as_deref(), Some(r"C:\a b\c"));
+        assert_eq!(plain(r"\\?\UNC\one\two\c").as_deref(), Some(r"\\one\two\c"));
+        assert_eq!(plain(r"\\?\Volume{4c1b}\a"), None);
+        assert_eq!(plain(r"C:\a"), None);
+        assert_eq!(plain(r"\\?\é"), None);
+        let folder = tempfile::tempdir().unwrap();
+        for path in [folder.path().to_path_buf(), folder.path().join("none")] {
+            let real = super::real(&path);
+            assert!(!real.display().to_string().contains('?'), "{real:?}");
+        }
     }
 
     #[test]

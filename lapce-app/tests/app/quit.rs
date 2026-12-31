@@ -12,6 +12,7 @@ use lapce_app::{
     doc::DocContent,
     editor::EditorData,
     main_split::SplitDirection,
+    window_tab::WindowTabData,
     workspace::LapceWorkspace,
 };
 use lapce_core::{cursor::CursorAffinity, editor::EditType, selection::Selection};
@@ -22,8 +23,9 @@ use crate::{
     driver::{Fixture, Lapce, has_node, nodes},
     tests::{
         assert_nothing_asked, editors_on, give_answer, messages, on_disk,
-        open_an_untitled_file, open_confirmed, replace_with_a_folder, restart,
-        two_files, type_unsaved, wait_saved, with_first_tab,
+        open_an_untitled_file, open_confirmed, read_first_tab,
+        replace_with_a_folder, restart, two_files, type_unsaved, wait_saved,
+        with_first_tab,
     },
 };
 
@@ -177,6 +179,8 @@ pub fn quit_asks_about_an_unsaved_file_and_can_be_cancelled() {
     quit(&mut lapce);
     assert!(!ended(&lapce));
     assert_question(&lapce, "a.txt", KEPT);
+    let is_warning = |tab: &WindowTabData| tab.alert_data.is_warning.get_untracked();
+    assert!(!read_first_tab(&lapce, is_warning), "nothing is lost");
     let outline = lapce.snapshot();
     for text in ["Save", "Quit Without Saving", "Cancel"] {
         let label = format!("Label value=\"{text}\"");

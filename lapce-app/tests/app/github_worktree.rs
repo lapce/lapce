@@ -97,6 +97,11 @@ pub fn a_question_that_enter_does_not_answer_has_no_filled_button() {
         lapce.settle();
         let are = ["First", "Second", "Cancel"].map(|of| is_filled(&mut lapce, of));
         assert_eq!(are, [enter_answers, false, false]);
+        let (x, y, w, h) = lapce.node_bounds("Label value=\"First\"");
+        move_pointer(&lapce, x + w / 2.0, y + h / 2.0);
+        lapce.settle();
+        let is_it = is_filled(&mut lapce, "First");
+        assert_eq!(is_it, enter_answers, "its words are read under the pointer");
     }
 }
 

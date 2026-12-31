@@ -1,5 +1,6 @@
 //! What the window's workspace is reviewed against, and the files that differ.
 
+pub mod acts;
 pub mod all_comments;
 pub mod all_kept;
 pub mod all_marks;
@@ -49,6 +50,7 @@ use lapce_rpc::{
 use serde::{Deserialize, Serialize};
 
 use self::{
+    acts::{Acts, OneAct},
     all_comments::WorkComments,
     all_marks::WorkMarks,
     comment::About,
@@ -94,6 +96,9 @@ pub enum Step {
 pub struct Reviewing {
     /// The panel in whose place Review came, or none if none was shown there.
     pub panel_before: Option<PanelKind>,
+    /// Whether that one had the keys, which it gets back.
+    #[serde(default)]
+    pub had_keys: bool,
 }
 
 #[derive(Clone)]
@@ -113,7 +118,7 @@ pub struct ReviewData {
     /// How many times something was copied in the last moment.
     has_copied: RwSignal<usize>,
     /// Why nothing was sent, while the list tells it.
-    note_in_list: RwSignal<Option<Why>>,
+    note_in_panel: RwSignal<Option<Why>>,
     /// What waits for a person to choose a terminal.
     to_send: RwSignal<Option<ToSend>>,
     /// Whether an answer has come since there is a review.
@@ -124,6 +129,13 @@ pub struct ReviewData {
     step: RwSignal<Option<Step>>,
     /// What a key asked for in the file of this path, till it is told what is reviewed there.
     asked: RwSignal<Option<(PathBuf, MarkStep)>>,
+    /// The comment whose row in the list the keys are at.
+    at_comment: RwSignal<Option<String>>,
+    acts: Acts,
+    /// Has the list of comments take the keys, once it has the row that they are to be at.
+    keys_to_comments: RwSignal<Option<OneAct>>,
+    /// Whether the first file that is not reviewed is to be shown, once it is known which that is.
+    shows_first: RwSignal<Option<OneAct>>,
     /// The names of the files that the last step of a person has gone through by itself.
     passed: Rc<RefCell<Vec<String>>>,
     active_file: Memo<Option<PathBuf>>,
@@ -216,13 +228,17 @@ impl ReviewData {
             is_list_open: cx
                 .create_rw_signal(LapceDb::global().is_comment_list_open()),
             has_copied: cx.create_rw_signal(0),
-            note_in_list: cx.create_rw_signal(None),
+            note_in_panel: cx.create_rw_signal(None),
             to_send: cx.create_rw_signal(None),
             review,
             is_answered: cx.create_rw_signal(false),
             failed: cx.create_rw_signal(None),
             step: cx.create_rw_signal(None),
             asked: cx.create_rw_signal(None),
+            at_comment: cx.create_rw_signal(None),
+            acts: Acts::default(),
+            keys_to_comments: cx.create_rw_signal(None),
+            shows_first: cx.create_rw_signal(None),
             passed: Rc::default(),
             active_file,
             proxy: main_split.common.proxy.clone(),

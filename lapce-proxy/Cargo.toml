@@ -83,6 +83,10 @@ git = "https://github.com/lapce/wasi-experimental-http"
 rev = "167e0f002b4e90656d855ad87eb060344848116c"
 # path = "../../wasi-experimental-http/crates/wasi-experimental-http-wasmtime"
 
+[features]
+# What Lapce's integration tests put in the place of parts of the machine.
+test-support = []
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 notify = { workspace = true }
 

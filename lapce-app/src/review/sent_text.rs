@@ -74,10 +74,13 @@ fn in_a_line(comment: &str) -> String {
     let lines = comment.trim().split(is_break);
     let lines = lines.filter(|line| line.chars().any(is_seen));
     let mut text = lines.collect::<Vec<_>>().join(" / ");
-    let last = text.chars().rev().find(|letter| is_seen(*letter));
-    if last.is_some_and(|last| !ends_a_sentence(last)) {
-        text.truncate(text.trim_end().len());
-        text.push('.');
+    let last = text.char_indices().rfind(|(_, letter)| is_seen(*letter));
+    if let Some((at, last)) = last {
+        // What is not seen goes from the text, and would leave a space there.
+        text.truncate(at + last.len_utf8());
+        if !ends_a_sentence(last) {
+            text.push('.');
+        }
     }
     text
 }
@@ -263,6 +266,8 @@ mod tests {
             ("And so on…", "And so on…"),
             ("为什么？", "为什么？"),
             ("改名。", "改名。"),
+            ("Rename it \u{200e}", "Rename it."),
+            ("Rename it. \u{200e}", "Rename it."),
             ("See `a.rs`", "See `a.rs`."),
             ("Rename it (see 1.)", "Rename it (see 1.)."),
             ("He said \"why?\"", "He said \"why?\"."),

@@ -28,7 +28,7 @@ use super::plugin::VoltID;
 use crate::{
     RequestId, RpcError, RpcMessage,
     buffer::BufferId,
-    clean_up::{CanGo, WhatCanGo},
+    clean_up::{AppHas, CanGo, CleanedUp, ToGo, WhatCanGo},
     dap_types::{self, DapId, RunDebugConfig, SourceBreakpoint, ThreadId},
     disk::{DiskStamp, Overwrite},
     file::{FileNodeItem, PathObject},
@@ -149,6 +149,26 @@ pub enum ProxyRequest {
     /// Asks what of the work that is done can be deleted, by what git and the disk have now.
     WhatCanGo {
         of: WhatCanGo,
+    },
+    /// Deletes these, by the answers of [`Self::WhatCanGo`] that a person was shown. It is answered
+    /// once that has begun, and [`crate::core::CoreNotification::CleanedUp`] tells how it goes on.
+    CleanUp {
+        of: WhatCanGo,
+        to_go: Vec<ToGo>,
+    },
+    /// Makes all again that one of them has deleted.
+    UndoCleanUp {
+        number: u64,
+    },
+    /// Ends the undo: what git had left out goes to the trash.
+    CloseCleanUp {
+        number: u64,
+    },
+    /// Asks for those that are not closed. What was not brought to an end is, by then.
+    CleanUps {},
+    /// Whether the worktree is deleted just now, so that nobody is to open it.
+    IsBeingCleanedUp {
+        folder: PathBuf,
     },
     /// The program that a terminal's keys go to.
     TerminalInFront {
@@ -419,6 +439,10 @@ pub enum ProxyNotification {
     LookSeldom {
         is_seldom: bool,
     },
+    /// What only the app knows has changed while work is deleted.
+    AppHas {
+        app: AppHas,
+    },
     /// Asks for a walk through each of these, in this order, and through no others any more. One
     /// that began less than `within` ago will do.
     WalkWorktrees {
@@ -511,6 +535,15 @@ pub enum ProxyResponse {
     },
     WhatCanGo {
         can_go: Vec<CanGo>,
+    },
+    CleanUp {
+        line: CleanedUp,
+    },
+    CleanUps {
+        open: Vec<CleanedUp>,
+    },
+    IsBeingCleanedUp {
+        is_it: bool,
     },
     OpenPullRequests {
         answer: Result<OpenPullRequests, GithubError>,
@@ -837,6 +870,10 @@ impl ProxyRpcHandler {
 
     pub fn ask_github(&self) {
         self.notification(ProxyNotification::AskGithub {});
+    }
+
+    pub fn app_has(&self, app: AppHas) {
+        self.notification(ProxyNotification::AppHas { app });
     }
 
     pub fn walk_worktrees(&self, folders: Vec<PathBuf>, within: Duration) {
@@ -1403,6 +1440,35 @@ impl ProxyRpcHandler {
 
     pub fn what_can_go(&self, of: WhatCanGo, f: impl ProxyCallback + 'static) {
         self.request_async(ProxyRequest::WhatCanGo { of }, f);
+    }
+
+    pub fn clean_up(
+        &self,
+        of: WhatCanGo,
+        to_go: Vec<ToGo>,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::CleanUp { of, to_go }, f);
+    }
+
+    pub fn undo_clean_up(&self, number: u64, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::UndoCleanUp { number }, f);
+    }
+
+    pub fn close_clean_up(&self, number: u64, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::CloseCleanUp { number }, f);
+    }
+
+    pub fn clean_ups(&self, f: impl ProxyCallback + 'static) {
+        self.request_async(ProxyRequest::CleanUps {}, f);
+    }
+
+    pub fn is_being_cleaned_up(
+        &self,
+        folder: PathBuf,
+        f: impl ProxyCallback + 'static,
+    ) {
+        self.request_async(ProxyRequest::IsBeingCleanedUp { folder }, f);
     }
 
     pub fn open_pull_requests(
