@@ -903,13 +903,14 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
     let cannot_yet = each(&|piece| match &piece.how {
         How::CannotComeBack(why) => {
             let first = why.lines().next().unwrap_or_default();
-            let words = match &piece.waits_in {
-                Some(folder) => {
-                    shown(&format!("{first}\nIt waits in {}", folder.display()))
-                }
-                None => shown(first),
+            let Some(folder) = &piece.waits_in else {
+                return Some(Text::from(shown(first)).whole(shown(why)));
             };
-            Some(Text::from(words).whole(shown(why)))
+            let folder = folder.display().to_string();
+            let words = format!("{first}\nIt waits in {folder}");
+            let rest = why.lines().skip(1).filter(|line| !line.ends_with(&folder));
+            let whole = rest.fold(words.clone(), |all, line| all + "\n" + line);
+            Some(Text::from(shown(&words)).whole(shown(&whole)))
         }
         _ => None,
     });
@@ -1389,7 +1390,7 @@ mod tests {
         let cannot = piece("b", true, How::CannotComeBack(why.to_string()));
         let first = "b can't come back yet: ~/b is there again.";
         let whole = format!("{first} Its worktree waits in ~/x.");
-        let words = Text::from(first).whole(whole.clone());
+        let words = Text::from(first).whole(whole);
         let said = plain("1 branch is back.")
             .more(words.clone())
             .action("Undo");
@@ -1400,7 +1401,7 @@ mod tests {
         let mut waits = cannot.clone();
         waits.waits_in = Some("/home/ann/x".into());
         let both = format!("{first} It waits in ~/x.");
-        let words = Text::from(both).whole(whole);
+        let words = Text::from(both);
         let only = Said::new(Kind::Plain, words.clone());
         is_told(std::slice::from_ref(&waits), None, only, &[]);
         let gone = piece("a", false, How::Gone);

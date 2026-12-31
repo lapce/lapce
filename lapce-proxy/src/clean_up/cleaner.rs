@@ -408,8 +408,10 @@ impl<'a> Cleaner<'a> {
             return false;
         };
         if self.is_away(&tree) {
+            // Of one that git had removed, what waits is only what it had left out.
             let cannot = matches!(noted.piece.how, How::CannotComeBack(_));
-            if !(cannot && noted.waits && noted.piece.waits_in.is_none()) {
+            let is_told = noted.piece.waits_in.is_some() || noted.is_removed;
+            if !cannot || !noted.waits || is_told {
                 return false;
             }
             noted.piece.waits_in = Some(tree.aside);
@@ -435,8 +437,7 @@ impl<'a> Cleaner<'a> {
         // What is left out of a worktree that waits as well is not for the trash.
         let left_out = (!is_aside && has_left_out).then_some(tree.left_out);
         let waits = has_left_out || is_aside;
-        let cannot = matches!(noted.piece.how, How::CannotComeBack(_));
-        let waits_in = (is_aside && cannot).then_some(tree.aside);
+        let waits_in = is_aside.then_some(tree.aside);
         let now = (waits, left_out, waits_in);
         let piece = &mut noted.piece;
         let is_other = (noted.waits, &piece.left_out, &piece.waits_in)
@@ -1135,6 +1136,9 @@ impl Cleaner<'_> {
 
     fn make_again(&self, noted: &Noted) -> Result<()> {
         let short = short_of(&noted.branch);
+        if noted.tree.as_ref().is_some_and(|tree| self.is_away(tree)) {
+            bail!(NO_DISK);
+        }
         let is_moved = self.is_moved(noted);
         match self.commit_of(&noted.branch)? {
             None => {
@@ -1330,6 +1334,13 @@ impl Cleaner<'_> {
             let is_away = noted.tree.as_ref().is_some_and(|tree| self.is_away(tree));
             let how = match self.is_moved(noted) {
                 _ if is_away && noted.waits => How::CannotComeBack(NO_DISK.into()),
+                // Its disk is there again, and only an undo makes it.
+                false if before == NO_DISK && !is_away => {
+                    match self.commit_of(&noted.branch) {
+                        Ok(None) => How::Gone,
+                        _ => How::CannotComeBack(IS_REMOVED.into()),
+                    }
+                }
                 false => continue,
                 true => match self.go_back(noted) {
                     Ok(()) if !self.is_back(noted) => continue,
@@ -1548,6 +1559,7 @@ fn set_up(own: &Path, tree: &Tree) -> Result<()> {
 }
 
 const NO_DISK: &str = "its disk is not there";
+const IS_REMOVED: &str = "its worktree is deleted already";
 
 fn on_no_disk(tree: &Tree) -> String {
     format!(
@@ -3454,7 +3466,7 @@ mod tests {
             fs::rename(&disk, &away).unwrap();
             if is_undone {
                 let undone = test.undo(&line);
-                assert!(cannot_come_back(&undone, 0).ends_with("is not there now"));
+                assert_eq!(cannot_come_back(&undone, 0), super::NO_DISK);
                 assert_eq!(undone.pieces[0].left_out, left_out);
             }
             let closed = test.cleaner().close(line.number);
@@ -3500,11 +3512,7 @@ mod tests {
             if let Some(line) = &line {
                 assert_eq!(told.pieces[0].left_out, line.pieces[0].left_out);
                 let undone = test.undo(line);
-                let words = cannot_come_back(&undone, 0);
-                assert!(
-                    words.ends_with("on a disk that is not there now"),
-                    "{words}"
-                );
+                assert_eq!(cannot_come_back(&undone, 0), super::NO_DISK);
                 assert_eq!(undone.pieces[0].left_out, line.pieces[0].left_out);
             }
             assert!(test.cleaner().close(told.number).is_err());
@@ -3586,6 +3594,70 @@ mod tests {
         test.git("worktree move ../in ../disk/in");
         test.rig.disk = Some(real(&disk));
         test
+    }
+
+    #[test]
+    fn a_deleted_one_is_gone_again_once_its_disk_is_there() {
+        let mut test = one_on_a_disk();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        let (mut files, refs) = (test.files(), test.refs());
+        let gone = test.delete(&["in"]);
+        assert_eq!(hows(&gone), [&How::Gone]);
+        assert!(gone.pieces[0].left_out.is_some());
+        fs::rename(&disk, &away).unwrap();
+        let undone = test.undo(&gone);
+        for line in [undone, test.start().remove(0)] {
+            assert_eq!(cannot_come_back(&line, 0), super::NO_DISK);
+            assert_eq!(line.pieces[0].waits_in, None, "git had removed it");
+        }
+        fs::rename(&away, &disk).unwrap();
+        let line = test.start().remove(0);
+        assert_eq!(hows(&line), [&How::Gone]);
+        assert_eq!(line.pieces[0].left_out, gone.pieces[0].left_out);
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        files.retain(|name, _| !name.starts_with("disk/in/target"));
+        assert_eq!((test.files(), test.refs()), (files, refs));
+    }
+
+    /// One whose branch could not be deleted, and has no worktree by then.
+    #[test]
+    fn what_only_an_undo_makes_again_is_told_once_its_disk_is_there() {
+        let mut test = one_on_a_disk();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        let (mut files, refs) = (test.files(), test.refs());
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::Unnames, |rig| {
+            fs::rename(rig.beside("disk"), rig.beside("away")).unwrap();
+            let lock = rig.root.join(".git/refs/heads/in.lock");
+            fs::write(lock, "").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        cannot_come_back(&line, 0);
+        assert_eq!(cannot_come_back(&test.start()[0], 0), super::NO_DISK);
+        fs::rename(&away, &disk).unwrap();
+        let line = test.start().remove(0);
+        assert_eq!(cannot_come_back(&line, 0), super::IS_REMOVED);
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        let lock = test.setup.repo.root.join(".git/refs/heads/in.lock");
+        fs::remove_file(lock).unwrap();
+        assert_eq!(hows(&test.undo(&line)), [&How::CameBack]);
+        files.retain(|name, _| !name.starts_with("disk/in/target"));
+        assert_eq!((test.files(), test.refs()), (files, refs));
+    }
+
+    #[test]
+    fn why_it_did_not_go_stays_under_what_is_in_the_way() {
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::LookedAgain, |rig| {
+            // No folder can be made for what git leaves out.
+            fs::write(rig.moved().unwrap().join("1-in"), "").unwrap();
+            fs::create_dir(rig.beside("in")).unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        let words = cannot_come_back(&line, 0);
+        assert!(words.contains(" is there again\n"), "{words}");
+        assert_eq!(test.start(), std::slice::from_ref(&line));
     }
 
     #[test]
