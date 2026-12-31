@@ -1795,7 +1795,11 @@ mod tests {
 
         fn git(&self, args: &[&str]) {
             let mut git = git_without_upkeep();
-            git.current_dir(&self.root).args(args);
+            // As each other git of the tests, or one ends lines otherwise than the next.
+            git.env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "none")
+                .current_dir(&self.root)
+                .args(args);
             let done = git.start_for_output().unwrap();
             assert!(done.status.success(), "{args:?}: {done:?}");
         }
@@ -1906,8 +1910,17 @@ mod tests {
             self.cleaner().undo(line.number).unwrap()
         }
 
+        #[track_caller]
         fn git(&mut self, words: &str) -> String {
-            self.setup.repo.git(words)
+            let root = self.setup.repo.root.clone();
+            let (is_ok, told) = self.setup.repo.run(&root, words);
+            if !is_ok {
+                let place = self.setup.beside("in");
+                let is = ["status --porcelain=v2", "diff --stat"]
+                    .map(|words| self.setup.repo.run(&place, words).1);
+                panic!("git {words}: {told}\nat {}: {is:?}", place.display());
+            }
+            told
         }
 
         /// All but what git writes for itself and Lapce for the notes.
@@ -3847,6 +3860,52 @@ mod tests {
         let line = test.start().remove(0);
         assert_eq!(hows(&line), [&How::CameBack, &How::Stays(Why::Ended)]);
         assert_eq!((test.files(), test.refs()), (files, refs));
+    }
+
+    /// As git for Windows ends them unless it is told otherwise.
+    #[test]
+    fn the_ends_of_the_lines_come_back_as_git_had_written_them() {
+        let steps = EACH.iter().map(Some).chain([None]);
+        for (n, step) in steps.enumerate() {
+            let about = format!("{step:?}");
+            let mut test = two();
+            let folder = test.setup.beside("in");
+            test.git("config core.autocrlf true");
+            for name in test.setup.repo.git_in(&folder, "ls-files").lines() {
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+            test.setup.repo.git_in(&folder, "checkout -q .");
+            let its = PathBuf::from("in/in.txt");
+            let (mut files, refs) = (test.files(), test.refs());
+            assert!(files[&its].contains(&b'\r'), "{:?}", files[&its]);
+            files.retain(|name, _| !name.starts_with("in/target"));
+            let shown = test.shown(&["in"]);
+            let line = match step {
+                Some(step) if n < OF_UNDO => {
+                    test.rig.kill_at(*step);
+                    let line = test.delete_shown(&shown);
+                    line.or_else(|| test.start().pop())
+                }
+                _ => test.delete_shown(&shown),
+            };
+            if let Some(step) = step.filter(|_| n >= OF_UNDO) {
+                test.rig.kill_at(*step);
+                let line = line.as_ref().unwrap();
+                let undo = AssertUnwindSafe(|| test.undo(line));
+                let _ = catch_unwind(undo);
+            }
+            if let Some(line) = &line
+                && hows(line) == [&How::Gone]
+            {
+                test.undo(line);
+            }
+            let mut now = test.files();
+            now.retain(|name, _| !name.starts_with("in/target"));
+            assert_eq!(now, files, "{about}");
+            assert_eq!(test.refs(), refs, "{about}");
+            let status = test.setup.repo.git_in(&folder, "status --porcelain=v2");
+            assert_eq!(status, "", "{about}");
+        }
     }
 
     #[test]
