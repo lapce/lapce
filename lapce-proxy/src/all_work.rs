@@ -3183,7 +3183,7 @@ mod tests {
         assert_ne!(staged.state, first.state);
         repo.git("commit -q -m tree");
         assert_eq!(content_of(&repo, "work").lines, staged.lines);
-        repo.git("rm -q --cached tree");
+        repo.git("update-index --force-remove tree");
         assert_eq!(content_of(&repo, "work").lines, first.lines, "taken out");
         repo.git("reset -q --hard");
         repo.git("checkout -q main");
@@ -3194,7 +3194,7 @@ mod tests {
         repo.git("checkout -q work");
         repo.add("newer", 1);
         let before = content_of(&repo, "work");
-        repo.git("rm -q --cached tree");
+        repo.git("update-index --force-remove tree");
         let taken_out = content_of(&repo, "work");
         assert_eq!(taken_out.state, before.state, "it is there");
         let tree = repo.root.join("tree");
