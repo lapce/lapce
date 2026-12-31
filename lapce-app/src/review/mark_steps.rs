@@ -566,18 +566,18 @@ impl ReviewData {
     /// Shows the first file that is not reviewed as soon as that is known, with the keys on its row,
     /// unless a person does something before.
     pub fn show_first_open(&self) {
-        self.shows_first.set(true);
+        self.shows_first.set(Some(self.acts.begin()));
     }
 
     pub fn follow_first_open(&self, cx: Scope) {
         let review = self.clone();
         cx.create_effect(move |_| {
-            if !review.shows_first.get() {
+            let Some(act) = review.shows_first.get() else {
                 return;
-            }
+            };
             let focus = review.main_split.common.focus.get();
-            if focus != Focus::Panel(PanelKind::Review) {
-                return review.shows_first.set(false);
+            if focus != Focus::Panel(PanelKind::Review) || !act.is_last() {
+                return review.shows_first.set(None);
             }
             let Some(files) = review.main_split.common.marking.files.get() else {
                 return;
@@ -592,7 +592,7 @@ impl ReviewData {
             {
                 return;
             }
-            review.shows_first.set(false);
+            review.shows_first.set(None);
             if let Some(path) = first {
                 Effect::untrack(|| review.go_to_file(path));
             }

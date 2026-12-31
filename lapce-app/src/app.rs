@@ -1025,6 +1025,7 @@ impl AppData {
                     typing.act(key_event.repeat);
                     let tab = capture_window_data.active_window_tab();
                     let taken = tab.is_some_and(|tab| {
+                        tab.begin_act_by_key(key_event);
                         let holder =
                             tab.common.focus_targets.holding_focus(|view| {
                                 cx.window_state.is_focus_within(view.element_id())

@@ -3576,12 +3576,22 @@ impl WindowTabData {
         self.leave_caret_note();
     }
 
-    /// Takes the note under the caret away, and that in the list.
+    /// As [`Self::begin_act`] for a key, before a list or a field takes it. A note under the caret
+    /// goes as Lapce hears the key, which can ask what it was.
+    pub fn begin_act_by_key<'a>(&self, event: impl Into<EventRef<'a>> + Copy) {
+        // Shift is held for the key that comes.
+        if KeyPressData::keypress(event).is_none_or(|key| !key.is_modifier()) {
+            self.review.begin_act();
+            self.review.leave_note_in_panel();
+        }
+    }
+
+    /// Takes the note under the caret away, and that in the panel.
     pub fn leave_caret_note(&self) {
         if self.common.caret_note.with_untracked(Option::is_some) {
             self.common.caret_note.set(None);
         }
-        self.review.leave_note_in_list();
+        self.review.leave_note_in_panel();
     }
 
     /// From the last change of a file, or the first: tells so, and the next time goes on.

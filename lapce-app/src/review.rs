@@ -115,7 +115,7 @@ pub struct ReviewData {
     /// How many times something was copied in the last moment.
     has_copied: RwSignal<usize>,
     /// Why nothing was sent, while the list tells it.
-    note_in_list: RwSignal<Option<Why>>,
+    note_in_panel: RwSignal<Option<Why>>,
     /// What waits for a person to choose a terminal.
     to_send: RwSignal<Option<ToSend>>,
     /// Whether an answer has come since there is a review.
@@ -132,7 +132,7 @@ pub struct ReviewData {
     /// Has the list of comments take the keys, once it has the row that they are to be at.
     keys_to_comments: RwSignal<Option<OneAct>>,
     /// Whether the first file that is not reviewed is to be shown, once it is known which that is.
-    shows_first: RwSignal<bool>,
+    shows_first: RwSignal<Option<OneAct>>,
     /// The names of the files that the last step of a person has gone through by itself.
     passed: Rc<RefCell<Vec<String>>>,
     active_file: Memo<Option<PathBuf>>,
@@ -225,7 +225,7 @@ impl ReviewData {
             is_list_open: cx
                 .create_rw_signal(LapceDb::global().is_comment_list_open()),
             has_copied: cx.create_rw_signal(0),
-            note_in_list: cx.create_rw_signal(None),
+            note_in_panel: cx.create_rw_signal(None),
             to_send: cx.create_rw_signal(None),
             review,
             is_answered: cx.create_rw_signal(false),
@@ -235,7 +235,7 @@ impl ReviewData {
             at_comment: cx.create_rw_signal(None),
             acts: Acts::default(),
             keys_to_comments: cx.create_rw_signal(None),
-            shows_first: cx.create_rw_signal(false),
+            shows_first: cx.create_rw_signal(None),
             passed: Rc::default(),
             active_file,
             proxy: main_split.common.proxy.clone(),

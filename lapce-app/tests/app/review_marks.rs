@@ -29,7 +29,7 @@ use crate::{
     changes::make_tree,
     comment_box::{kept, point_of, press, put, texts, wait_for_the_work},
     comment_list::{caret, press_together},
-    driver::{Fixture, Lapce, find_node},
+    driver::{Fixture, Lapce, bounds, find_node, has_node},
     review_files::{
         files, go_to, kinds, line_height, open_changes, path_of, text, turn_off,
         wait_for_kind, wait_for_the_answer,
@@ -567,6 +567,37 @@ pub fn u_goes_to_the_change_whose_mark_it_takes_back() {
         is_reviewed(&mut lapce, &[Open; 3]);
         press(&mut lapce, "j");
         assert_ne!(place(&lapce), at, "{view:?}: the keys are the text's");
+    }
+}
+
+/// It comes before the marks of that file are known.
+pub fn a_key_behind_the_file_that_u_opens_leaves_the_caret() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    for has_a_key in [false, true] {
+        put(&mut lapce, DiffView::Unified, Right, 150);
+        press(&mut lapce, "r");
+        // It goes on to the next file.
+        wait_for_kind(&mut lapce, "b.txt", true);
+        open(&mut lapce, "a.txt");
+        is_reviewed(&mut lapce, &[Open, All]);
+        put(&mut lapce, DiffView::Unified, Right, 20);
+        open(&mut lapce, "b.txt");
+        with_first_tab(&mut lapce, move |tab| {
+            let of = tab.clone();
+            tab.scope.create_effect(move |was_a: Option<bool>| {
+                let path = of.review.active_file().get();
+                let is_a = path.is_some_and(|path| path.ends_with("a.txt"));
+                if has_a_key && is_a && was_a == Some(false) {
+                    of.begin_act();
+                }
+                is_a
+            });
+        });
+        press(&mut lapce, "u");
+        wait_for_kind(&mut lapce, "a.txt", true);
+        is_reviewed(&mut lapce, &[Open, Open]);
+        lapce.settle();
+        assert_eq!(caret(&lapce).1 >= 150, !has_a_key, "{:?}", caret(&lapce));
     }
 }
 
@@ -1371,6 +1402,42 @@ pub fn u_tells_of_a_mark_in_a_file_that_has_left_the_list() {
     let words = "Undone in a.txt, which is not in the list now.";
     lapce.wait_until_app(words, move |lapce| note(lapce).as_deref() == Some(words));
     assert_eq!(name(&lapce), "b.txt");
+}
+
+/// With and without comments, whose list is over that of the files.
+pub fn u_in_the_list_tells_of_a_file_that_has_left_it() {
+    let mut lapce = reading_a(files(&["a.txt", "b.txt"], &[]), DiffView::Unified);
+    let words = "Undone in a.txt, which is not in the list now.";
+    let list = "ListBox \"Changed files\"";
+    let path = path_of(&lapce, "a.txt");
+    let changed = std::fs::read_to_string(&path).unwrap();
+    for has_comments in [false, true] {
+        open(&mut lapce, "a.txt");
+        press(&mut lapce, "r");
+        is_reviewed(&mut lapce, &[All, Open]);
+        open(&mut lapce, "b.txt");
+        if has_comments {
+            crate::comment_list::write(&mut lapce, Side::Right, 20, "on b");
+        }
+        std::fs::write(&path, text("a.txt", false)).unwrap();
+        lapce.wait_for("it has left", |o| !o.contains("ListBoxOption \"a.txt\""));
+        read_first_tab(&lapce, |tab| {
+            tab.common.focus.set(Focus::Panel(PanelKind::Review));
+        });
+        lapce.wait_for("the list has the keys", |o| {
+            has_node(o, &format!("{list} focused"))
+        });
+        press(&mut lapce, "u");
+        let o = lapce.wait_for(words, |o| has_words(o, words));
+        let of = |node: &str| bounds(find_node(&o, node).unwrap()).unwrap();
+        let (_, top, _, height) = of(&format!("Label value=\"{words}\""));
+        let under = of(list).1;
+        assert!((under - top - height).abs() < 1.0, "{o}");
+        press(&mut lapce, "ArrowDown");
+        lapce.wait_for("a key takes it away", |o| !has_words(o, words));
+        std::fs::write(&path, &changed).unwrap();
+        lapce.wait_for("it is back", |o| o.contains("ListBoxOption \"a.txt\""));
+    }
 }
 
 pub fn r_from_the_panel_opens_a_file_and_goes_into_it() {

@@ -450,14 +450,14 @@ impl ReviewData {
         self.main_split.common.window_common.sending.clone()
     }
 
-    /// Why nothing was sent, tracked.
-    pub fn note_in_list(&self) -> Option<Why> {
-        self.note_in_list.get()
+    /// What is told in the panel, tracked.
+    pub fn note_in_panel(&self) -> Option<Why> {
+        self.note_in_panel.get()
     }
 
-    pub fn leave_note_in_list(&self) {
-        if self.note_in_list.with_untracked(Option::is_some) {
-            self.note_in_list.set(None);
+    pub fn leave_note_in_panel(&self) {
+        if self.note_in_panel.with_untracked(Option::is_some) {
+            self.note_in_panel.set(None);
         }
     }
 

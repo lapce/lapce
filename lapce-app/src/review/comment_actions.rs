@@ -248,11 +248,11 @@ impl ReviewData {
         }
     }
 
-    /// Says it there, or else in the list of comments.
+    /// Says it there, or else in the panel.
     pub(super) fn tell_here(&self, why: Why) {
         match self.editor_with_keys() {
             Some(editor) => editor.show_note(why),
-            None => self.note_in_list.set(Some(why)),
+            None => self.note_in_panel.set(Some(why)),
         }
     }
 
@@ -356,8 +356,10 @@ impl ReviewData {
         let of = id.clone();
         self.once_listed(
             move |listed| listed.is_placed(&of),
-            move |listed, _| {
-                if let Some(comment) = listed.one(&id).filter(|_| act.is_last()) {
+            move |listed, is_known| {
+                let is_there = |of: &ListedComment| is_known || of.in_list.is_some();
+                let comment = listed.one(&id).filter(is_there);
+                if let Some(comment) = comment.filter(|_| act.is_last()) {
                     review.go_to_comment(&comment);
                 }
             },

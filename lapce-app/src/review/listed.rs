@@ -68,7 +68,7 @@ pub struct ListedComment {
     /// From the root of the repository, by the name it has now.
     pub file: String,
     /// The place of its file in the list of the review.
-    in_list: Option<usize>,
+    pub(super) in_list: Option<usize>,
     /// Those of the old side first.
     pub places: Vec<ListedPlace>,
     /// Its file had changes as it was written, and has none now.
@@ -423,6 +423,21 @@ impl ListedComments {
 
     /// Whether it is known where one of them is, tracked.
     pub fn is_placed(&self, id: &str) -> bool {
+        self.is_told(id) && self.is_looked_for(id)
+    }
+
+    /// Whether it is told that the file of one of them is there or gone, tracked. Its text is not read
+    /// either way, and that can be known before.
+    fn is_told(&self, id: &str) -> bool {
+        let is_told = |of: &ListedComment| {
+            let texts = self.review.commented.texts;
+            of.in_list.is_some() || texts.with(|texts| texts.contains_key(&of.file))
+        };
+        let one = self.one(id);
+        self.review.base().is_none() || one.as_ref().is_some_and(is_told)
+    }
+
+    fn is_looked_for(&self, id: &str) -> bool {
         let is_found = |(n, at): (usize, &Option<TextAt>)| {
             let Some(at) = at else {
                 return true;

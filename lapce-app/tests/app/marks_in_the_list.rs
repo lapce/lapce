@@ -177,10 +177,28 @@ pub fn the_first_file_waits_till_it_is_known_and_for_no_person() {
     });
     lapce.settle();
     wait_for(&mut lapce, &of(None));
+    // Also with Review begun again, and the keys back in its list.
+    crate::review_on::turn_on(&mut lapce);
+    lapce.settle();
+    with_first_tab(&mut lapce, |tab| {
+        tab.common.focus.set(Focus::Panel(PanelKind::Review));
+    });
+    with_first_tab(&mut lapce, |tab| {
+        let files = tab.common.marking.files;
+        let known = files.get_untracked();
+        files.set(None);
+        tab.review.show_first_open();
+        tab.begin_act();
+        files.set(known);
+    });
+    lapce.settle();
+    wait_for(&mut lapce, &of(None));
+    crate::review_files::turn_off(&mut lapce);
     let last = path_of(&lapce, "c.txt");
     with_first_tab(&mut lapce, move |tab| {
         Effect::batch(|| {
             tab.review.show_first_open();
+            tab.begin_act();
             tab.review.go_to_file(last);
         });
     });
