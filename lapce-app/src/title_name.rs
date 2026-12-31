@@ -137,6 +137,9 @@ impl TitleName {
 /// Between the parts.
 const GAP: f64 = 5.0;
 
+/// Before the sign of the pull request, which belongs to its number.
+const BEFORE_SIGN: f64 = 8.0;
+
 /// At both ends.
 const EDGE: f64 = 6.0;
 
@@ -195,7 +198,7 @@ impl IntoView for TitleNameView {
         });
         let shown = Memo::new(move |_| {
             let config = config.get();
-            let of_pr = pr.with(Option::is_some).then(|| GAP + of_pr.get());
+            let of_pr = pr.with(Option::is_some).then(|| BEFORE_SIGN + of_pr.get());
             let others =
                 2.0 * EDGE + icon_size() + AFTER_SEARCH + GAP + of_folders.get();
             // Before it is laid out there is no width.
@@ -237,7 +240,7 @@ impl IntoView for TitleNameView {
         let number = measure(number, of_pr).style(move |s| {
             s.items_center()
                 .flex_shrink(0.0f32)
-                .margin_left(GAP)
+                .margin_left(BEFORE_SIGN)
                 .apply_if(pr.with(Option::is_none), |s| s.hide())
         });
         let words = Stack::horizontal()
