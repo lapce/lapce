@@ -168,6 +168,30 @@ pub fn each_way_into_the_search_and_out_of_it() {
     has_the_keys(&mut lapce, FIELD, "Up from the first row");
     assert_eq!(at(&mut lapce).as_deref(), Some("loose"));
 
+    back(&mut lapce);
+    lapce.press_key("End", &[]);
+    for _ in 0..6 {
+        lapce.press_key("k", &[]);
+    }
+    has_the_keys(&mut lapce, LIST, "K from the first row");
+    assert_eq!(at(&mut lapce).as_deref(), Some("loose"));
+    assert_eq!(text(&lapce), "");
+    // Only the first of two.
+    for (key, modifiers) in [("/", &[][..]), ("Tab", &["shift"])] {
+        lapce.press_key("End", &[]);
+        lapce.press_key("g", &[]);
+        lapce.press_key(key, modifiers);
+        back(&mut lapce);
+        lapce.press_key("g", &[]);
+        lapce.settle();
+        assert_eq!(at(&mut lapce).as_deref(), Some("1 merged"), "after {key}");
+        lapce.press_key("g", &[]);
+        lapce.settle();
+        assert_eq!(at(&mut lapce).as_deref(), Some("loose"), "after {key}");
+    }
+    lapce.press_key("/", &[]);
+    has_the_keys(&mut lapce, FIELD, "a slash");
+
     lapce.type_text("panel /f");
     lapce.settle();
     assert_eq!(text(&lapce), "panel /f", "all of it is the field's");

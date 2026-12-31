@@ -522,6 +522,8 @@ impl WorkList {
         items: &[Item],
         now: Option<(usize, Item)>,
     ) -> EventPropagation {
+        // Told each key, or a "g" from before the search would count.
+        let of_list = list_key(key, modifiers, had_g);
         let Some((at, item)) = now else {
             return EventPropagation::Continue;
         };
@@ -548,12 +550,15 @@ impl WorkList {
             }
             return EventPropagation::Stop;
         }
-        match list_key(key, modifiers, had_g) {
+        match of_list {
             ListKey::Step(Step::Next) => go((at + 1).min(items.len() - 1)),
-            ListKey::Step(Step::Previous) if at == 0 => {
+            // K would type itself there as it is held.
+            ListKey::Step(Step::Previous)
+                if at == 0 && matches!(key, Key::Named(_)) =>
+            {
                 self.tab.all_work.search.has_keys.set(true);
             }
-            ListKey::Step(Step::Previous) => go(at - 1),
+            ListKey::Step(Step::Previous) => go(at.saturating_sub(1)),
             ListKey::End { is_first: true } => go(0),
             ListKey::End { is_first: false } => go(items.len() - 1),
             ListKey::Enter => {
