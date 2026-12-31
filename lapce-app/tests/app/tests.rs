@@ -1442,6 +1442,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("comments_go_to_an_agent_and_ctrl_backtick_leads_back", crate::send_comments::comments_go_to_an_agent_and_ctrl_backtick_leads_back),
     #[cfg(unix)]
     Test::headless_only("a_shell_gets_none_of_the_comments", crate::send_comments::a_shell_gets_none_of_the_comments),
+    #[cfg(unix)]
     Test::headless_only("the_way_back_ends_a_maximized_terminal", crate::send_comments::the_way_back_ends_a_maximized_terminal),
     #[cfg(unix)]
     Test::headless_only("a_terminal_that_gets_none_is_dim_and_last_and_passed_over", crate::send_comments::a_terminal_that_gets_none_is_dim_and_last_and_passed_over),
