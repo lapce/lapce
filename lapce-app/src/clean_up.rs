@@ -1084,7 +1084,6 @@ impl CleanUpData {
         }
     }
 
-    /// Those that are ticked, tracked.
     pub fn delete(&self, to_go: Vec<ToGo>) {
         let what = self.what_now();
         if to_go.is_empty() || self.is_asked.get_untracked() {

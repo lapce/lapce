@@ -1442,7 +1442,7 @@ mod tests {
                 }
                 let mut told = told.clone();
                 let at = usize::from(told.0 == Tick::Never);
-                told.1.insert(at, "changed in the last day".to_string());
+                told.1.insert(at, "changed recently".to_string());
                 assert_eq!(setup.told("in", None), told);
             }
         }
@@ -1477,7 +1477,7 @@ mod tests {
         fs::create_dir(folder.join("target")).unwrap();
         tag(&folder.join("target"));
         let hours = |hours: u64| Duration::from_secs(hours * 60 * 60);
-        let new = not_at_first("changed in the last day");
+        let new = not_at_first("changed recently");
         let written = SystemTime::now();
         setup.now = written + hours(23);
         assert_eq!(setup.told("in", None), new);
