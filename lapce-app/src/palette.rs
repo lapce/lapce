@@ -1957,10 +1957,25 @@ impl PaletteData {
             }
         }
 
+        let is_split_query = input.trim().eq_ignore_ascii_case("split");
+        let is_split_close = |item: &PaletteItem| {
+            matches!(
+                &item.content,
+                PaletteItemContent::Command { cmd }
+                    if matches!(&cmd.kind, CommandKind::Focus(FocusCommand::SplitClose))
+            )
+        };
         filtered_items.sort_by(|a, b| {
             // What cannot be chosen is last, whatever is typed.
             let order = a.is_out().cmp(&b.is_out());
             let order = order.then(b.score.cmp(&a.score));
+            let order = order.then_with(|| {
+                if is_split_query {
+                    is_split_close(a).cmp(&is_split_close(b))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
             match order {
                 std::cmp::Ordering::Equal => a.filter_text.cmp(&b.filter_text),
                 _ => order,
