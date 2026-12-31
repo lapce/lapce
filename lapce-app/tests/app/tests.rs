@@ -1481,6 +1481,10 @@ pub const ALL: &[Test] = &[
     Test::headless_only("space_in_a_newer_row_marks_no_lines_of_before", crate::work_signs::space_in_a_newer_row_marks_no_lines_of_before),
     Test::headless_only("what_one_saves_and_leaves_at_once_has_no_dot", crate::work_signs::what_one_saves_and_leaves_at_once_has_no_dot),
     #[cfg(unix)]
+    Test::headless_only("space_says_that_a_file_of_git_cannot_be_read", crate::work_signs::space_says_that_a_file_of_git_cannot_be_read),
+    #[cfg(unix)]
+    Test::headless_only("space_says_that_what_was_never_counted_cannot_be_read", crate::work_signs::space_says_that_what_was_never_counted_cannot_be_read),
+    #[cfg(unix)]
     Test::headless_only("space_says_which_file_cannot_be_read", crate::work_signs::space_says_which_file_cannot_be_read),
     Test::headless_only("tab_stops_at_the_buttons_between_the_search_and_the_list", crate::branch_search::tab_stops_at_the_buttons_between_the_search_and_the_list),
     Test::headless_only("the_search_tells_its_key_under_the_pointer", crate::branch_search::the_search_tells_its_key_under_the_pointer),

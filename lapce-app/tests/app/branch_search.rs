@@ -602,6 +602,17 @@ pub fn the_row_of_the_search_is_brought_in_sight() {
     lapce.wait_for("some", |o| head(o, "30 of 77 by others"));
     let first = at(&mut lapce);
     assert!(first.is_some(), "a text brings the first one in sight");
+    // Emptied before the next page is asked for, whose rows would come in sight too.
+    lapce.press_key("Escape", &[]);
+    lapce.send_ime(Ime::Commit("#110".to_string()));
+    lapce.wait_for("the one", |o| numbers(o) == [110]);
+    lapce.press_key("Escape", &[]);
+    lapce.wait_for("all", |o| numbers(o).len() > 1);
+    lapce.settle();
+    let its = at(&mut lapce);
+    assert!(its.is_some_and(|name| name.starts_with("Pull request 110,")));
+    lapce.send_ime(Ime::Commit("of-1".to_string()));
+    lapce.wait_for("some", |o| head(o, "30 of 77 by others"));
 
     for _ in 0..40 {
         lapce.press_key("ArrowDown", &[]);

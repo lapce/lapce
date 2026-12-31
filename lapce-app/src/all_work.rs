@@ -2206,6 +2206,8 @@ mod tests {
         assert_eq!(gives("a", read(10, 20)), "|", "at first");
         looks("a", read(21, 22));
         assert_eq!(asked(), 0, "it has what one looked at");
+        let content = with_lines(1, "a", "other").content.unwrap();
+        data.receive_content(&id, content, read(23, 24));
         looks("b", read(30, 35));
         assert_eq!(asked(), 0, "nobody sees the list");
         data.ask(Vec::new());

@@ -380,13 +380,17 @@ fn open_agent_in(
     tabs: usize,
     count: usize,
 ) {
-    // Its lines can be told before its worktree, and a click would ask to make one then.
+    // Its lines can be told before its worktree, and a click would ask to make one then. The window
+    // can have been at it before.
     lapce.wait_until_app("its worktree", |lapce| {
         lapce.with_app(|app| {
             let rows = app.active_window_tab().unwrap().all_work.rows;
             let rows = rows.get_untracked();
             let mut works = rows.iter().filter_map(|row| row.git.as_ref());
-            works.any(|work| work.short == "agent" && work.worktree.is_some())
+            works.any(|work| {
+                let is_beside = work.worktree.is_some() && !work.is_this_windows;
+                work.short == "agent" && is_beside
+            })
         })
     });
     lapce.click_node("ListBoxOption \"agent\"");
@@ -705,18 +709,82 @@ pub fn space_marks_pictures_that_are_not_committed() {
     wait_for_box(&mut lapce, "it stays", true);
 }
 
+#[cfg(unix)]
+fn may_be_read(path: &Path, is: bool) {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    let mode = if is { 0o644 } else { 0 };
+    std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+}
+
+/// Root reads all files.
+#[cfg(unix)]
+fn is_root() -> bool {
+    // SAFETY: it has no conditions.
+    unsafe { libc::getuid() == 0 }
+}
+
+#[cfg(unix)]
+const CANNOT_BE_READ: &str =
+    "Label value=\"Its changes can't be read, so nothing is marked.\"";
+
+/// Git compares nothing of the work then, where it has to read it as the size is the same.
+#[cfg(unix)]
+pub fn space_says_that_a_file_of_git_cannot_be_read() {
+    if is_root() {
+        return;
+    }
+    let (fixture, tree) = three_files(true);
+    let closed = tree.join("b.txt");
+    let mut lapce = listed(fixture);
+    write(&closed, "wen\n");
+    may_be_read(&closed, false);
+    lapce.press_key(" ", &[]);
+    lapce.wait_for("it says so", |o| has_node(o, CANNOT_BE_READ));
+    wait_for_box(&mut lapce, "nothing is kept", false);
+    may_be_read(&closed, true);
+    write(&closed, "new\nand\nmore\n");
+    wait_for_words(&mut lapce, "agent", "5 added");
+    wait_for_contents(&mut lapce);
+    lapce.press_key(" ", &[]);
+    wait_for_box(&mut lapce, "with all files", true);
+}
+
+#[cfg(unix)]
+pub fn space_says_that_what_was_never_counted_cannot_be_read() {
+    if is_root() {
+        return;
+    }
+    let (fixture, tree) = three_files(true);
+    let closed = tree.join("b.txt");
+    write(&closed, "wen\n");
+    may_be_read(&closed, false);
+    let mut lapce = start(fixture);
+    open_panel(&mut lapce);
+    lapce.wait_for("the row", |o| !rows(o).is_empty());
+    go_to(&mut lapce, "agent");
+    let git = row_of(&lapce, "agent").git.unwrap();
+    assert!(
+        git.lines.is_none(),
+        "PROBE {:?} {:?} {:?}",
+        git.lines,
+        git.content,
+        rows(&lapce.snapshot())
+    );
+    lapce.press_key(" ", &[]);
+    lapce.wait_for("it says so", |o| has_node(o, CANNOT_BE_READ));
+    wait_for_box(&mut lapce, "nothing is kept", false);
+}
+
 /// No row is reviewed with it.
 #[cfg(unix)]
 pub fn space_says_which_file_cannot_be_read() {
-    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    if is_root() {
+        return;
+    }
     let (fixture, tree) = three_files(true);
     let closed = tree.join("closed.rs");
     write(&closed, "nobody may read this\n");
-    let may_be_read = |is: bool| {
-        let mode = if is { 0o644 } else { 0 };
-        std::fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
-    };
-    may_be_read(false);
+    may_be_read(&closed, false);
     let mut lapce = start(fixture);
     open_panel(&mut lapce);
     let is_counted = |row: &String| row.contains("agent") && row.contains("added");
@@ -727,7 +795,7 @@ pub fn space_says_which_file_cannot_be_read() {
                 its other files.\"";
     lapce.wait_for("it says so", |o| has_node(o, note));
     wait_for_box(&mut lapce, "nothing is kept", false);
-    may_be_read(true);
+    may_be_read(&closed, true);
     write(&closed, "all may\nread this\n");
     wait_for_words(&mut lapce, "agent", "5 added");
     wait_for_contents(&mut lapce);
@@ -1222,8 +1290,9 @@ pub fn the_signs_stay_whole_at_their_places() {
     assert_eq!((w, h), (8.0, 8.0));
     let [_, top, _, height] = within(&o, keys, "Label value=\"The title").unwrap();
     assert!((y + h / 2.0 - (top + height / 2.0)).abs() <= 1.0, "{o}");
-    // It was a minute ago as it was made.
-    let times = ["1m", "2m", "3m"].map(|time| format!("Label value=\"{time}\""));
+    // It was a minute ago as it was made, and the list has the time from right before.
+    let times =
+        ["now", "1m", "2m", "3m"].map(|time| format!("Label value=\"{time}\""));
     let time = times.iter().find_map(|time| within(&o, keys, time));
     let [time, ..] = time.unwrap();
     assert!((time - (x + w) - 4.0).abs() < 0.1, "{o}");

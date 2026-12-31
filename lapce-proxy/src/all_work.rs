@@ -3743,8 +3743,10 @@ mod tests {
             before.commit != after.commit,
             "GitHub has said another base"
         );
+        // SAFETY: it has no conditions.
         #[cfg(unix)]
-        {
+        if unsafe { libc::getuid() } != 0 {
+            // Root reads all files.
             use std::os::unix::fs::PermissionsExt;
             fs::write(repo.root.join("closed"), "closed\n").unwrap();
             let none = fs::Permissions::from_mode(0o0);
