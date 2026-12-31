@@ -850,17 +850,13 @@ mod tests {
     #[cfg(windows)]
     fn left_of(processes: &str) -> Vec<String> {
         assert_eq!(processes.lines().count(), 2, "{processes}");
-        let all = Command::new("tasklist")
-            .args(["/FO", "CSV"])
-            .start_for_output()
-            .unwrap();
+        let all = Command::new("tasklist").start_for_output().unwrap();
         let all = String::from_utf8_lossy(&all.stdout).into_owned();
-        let own = format!("\"{}\"", std::process::id());
-        assert!(all.contains(&own), "it tells of all: {all}");
-        let runs = |line: &&str| {
-            let mut left = processes.lines();
-            left.any(|id| line.contains(&format!("\"{}\"", id.trim())))
-        };
+        let is_of =
+            |line: &str, id: &str| line.split_whitespace().any(|it| it == id);
+        let own = std::process::id().to_string();
+        assert!(all.lines().any(|line| is_of(line, &own)), "of all: {all}");
+        let runs = |line: &&str| processes.lines().any(|id| is_of(line, id.trim()));
         all.lines().filter(runs).map(str::to_string).collect()
     }
 
