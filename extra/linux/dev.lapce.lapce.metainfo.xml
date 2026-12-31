@@ -8,7 +8,7 @@
     <project_license>Apache-2.0</project_license>
     <url type="homepage">https://lapce.dev/</url>
     <url type="bugtracker">https://github.com/lapce/lapce/issues</url>
-    <url type="help">https://docs.lapce.dev/</url>
+    <url type="help">https://lap.dev/lapce/docs/</url>
     <categories>
         <category>IDE</category>
         <category>Development</category>
