@@ -74,6 +74,7 @@ use tracing_subscriber::{filter::Targets, reload::Handle};
 use crate::{
     about, alert,
     caret_note::CaretNoteView,
+    clean_up::AllCleanUps,
     code_action::CodeActionStatus,
     command::{
         CommandKind, InternalCommand, LapceCommand, LapceWorkbenchCommand,
@@ -243,6 +244,7 @@ pub struct AppData {
     pub comments: AllComments,
     pub marks: AllMarks,
     pub sending: Sending,
+    pub clean_ups: AllCleanUps,
     pub folds: AllFolds,
 }
 
@@ -319,6 +321,7 @@ impl AppData {
                 active_window.read_only(),
                 app_command,
             ),
+            clean_ups: AllCleanUps::new(scope, windows),
             folds: AllFolds::new(db.comments_folder()),
         };
         let app = app_data.create_windows(app, db.clone(), paths);
@@ -383,6 +386,16 @@ impl AppData {
         files: Vec<PathObject>,
         is_reviewing: bool,
     ) {
+        let going = workspaces.iter().find(|of| self.clean_ups.has(of)).cloned();
+        if let Some(going) = going {
+            if let Some(tab) = self.active_window_tab() {
+                tab.say_is_cleaned_up(&going);
+            }
+            workspaces.retain(|of| *of != going && !self.clean_ups.has(of));
+            if workspaces.is_empty() && files.is_empty() {
+                return;
+            }
+        }
         let place = self
             .active_window()
             .map(|window| {
@@ -537,6 +550,12 @@ impl AppData {
         workspace: LapceWorkspace,
         from: Option<WindowId>,
     ) -> Option<Rc<WindowTabData>> {
+        if self.clean_ups.has(&workspace) {
+            if let Some(tab) = self.active_window_tab() {
+                tab.say_is_cleaned_up(&workspace);
+            }
+            return None;
+        }
         let Some(from) = from else {
             self.new_window_with(vec![workspace], Vec::new(), true);
             return None;
@@ -802,6 +821,7 @@ impl AppData {
             self.comments.clone(),
             self.marks.clone(),
             self.sending.clone(),
+            self.clean_ups.clone(),
             self.folds.clone(),
         );
 
