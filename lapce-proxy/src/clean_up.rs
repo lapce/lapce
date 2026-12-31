@@ -1441,7 +1441,8 @@ mod tests {
                     write(name, text);
                 }
                 let mut told = told.clone();
-                told.1.push("changed in the last day".to_string());
+                let at = usize::from(told.0 == Tick::Never);
+                told.1.insert(at, "changed in the last day".to_string());
                 assert_eq!(setup.told("in", None), told);
             }
         }

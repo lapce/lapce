@@ -14,7 +14,7 @@ use floem::{
     reactive::{
         Effect, Memo, ReadSignal, RwSignal, SignalGet, SignalUpdate, SignalWith,
     },
-    style::{CursorStyle, Style},
+    style::{CursorStyle, FlexWrap, Style},
     text::{Attrs, AttrsList, TextLayout},
     ui_events::keyboard::{Code, Key, Modifiers, NamedKey},
     views::{
@@ -570,6 +570,8 @@ pub(super) struct Message {
     closes: &'static str,
     /// What the button does, if that is more than its name.
     does: Option<&'static str>,
+    /// A second button beside it.
+    also: AnyView,
     /// Stands over the button.
     between: AnyView,
     config: Config,
@@ -587,6 +589,7 @@ impl Message {
             can_be_closed: Rc::new(|| false),
             closes: CLOSES,
             does: None,
+            also: Empty::new().into_any(),
             between: Empty::new().into_any(),
             config,
         }
@@ -594,6 +597,11 @@ impl Message {
 
     pub(super) fn does(mut self, does: &'static str) -> Self {
         self.does = Some(does);
+        self
+    }
+
+    pub(super) fn also(mut self, also: impl IntoView + 'static) -> Self {
+        self.also = also.into_any();
         self
     }
 
@@ -721,6 +729,7 @@ impl IntoView for Message {
             can_be_closed,
             closes,
             does,
+            also,
             between,
             config,
         } = self;
@@ -764,6 +773,9 @@ impl IntoView for Message {
             s.max_width_full()
                 .apply_if(action().is_none(), |s| s.hide())
         });
+        let buttons = Stack::horizontal()
+            .children((button, also))
+            .style(|s| s.max_width_full().flex_wrap(FlexWrap::Wrap).column_gap(8.0));
         let cross = clickable_icon_base(
             || LapceIcons::CLOSE,
             Some(move || on_close()),
@@ -799,7 +811,7 @@ impl IntoView for Message {
                         .margin_right(8.0)
                         .color(config.color(color))
                 }),
-                Stack::new().children((texts, between, button)).style(|s| {
+                Stack::new().children((texts, between, buttons)).style(|s| {
                     s.flex_col()
                         .items_start()
                         .flex_grow(1.0f32)

@@ -34,8 +34,8 @@ use crate::{
     panel::{
         kind::PanelKind,
         review_view::{
-            GAP, Kind, ListKey, Message, PADDING, Paragraph, RowParts, Said, Text,
-            list_key, text_width,
+            GAP, Kind, ListKey, Message, MessageButton, PADDING, Paragraph,
+            RowParts, Said, Text, list_key, text_width,
         },
     },
     review::{Step, comment_list::bar_of_keys},
@@ -62,6 +62,8 @@ struct HeadButton {
     told: Rc<dyn Fn() -> String>,
     is_enabled: Rc<dyn Fn() -> bool>,
     on_press: Box<dyn Fn()>,
+    /// Whether it has the keys or the pointer is on it, so that it can be pressed next.
+    is_held: Option<RwSignal<bool>>,
     config: Config,
 }
 
@@ -74,8 +76,14 @@ impl HeadButton {
             key: "",
             is_enabled: Rc::new(|| true),
             on_press: Box::new(|| {}),
+            is_held: None,
             config,
         }
+    }
+
+    fn held(mut self, is_held: RwSignal<bool>) -> Self {
+        self.is_held = Some(is_held);
+        self
     }
 
     fn key(mut self, key: &'static str) -> Self {
@@ -110,9 +118,26 @@ impl IntoView for HeadButton {
             told,
             is_enabled,
             on_press,
+            is_held,
             config,
         } = self;
         let (of_press, of_style) = (is_enabled.clone(), is_enabled.clone());
+        let by = Rc::new(Cell::new((false, false)));
+        let holds = move |change: fn(&mut (bool, bool))| {
+            let by = by.clone();
+            move || {
+                let mut now = by.get();
+                change(&mut now);
+                by.set(now);
+                if let Some(is_held) = is_held {
+                    is_held.set(now.0 || now.1);
+                }
+            }
+        };
+        let on_keys = holds(|by| by.0 = true);
+        let off_keys = holds(|by| by.0 = false);
+        let on_pointer = holds(|by| by.1 = true);
+        let off_pointer = holds(|by| by.1 = false);
         Stack::horizontal()
             .children((
                 Label::new(move || name()),
@@ -127,6 +152,10 @@ impl IntoView for HeadButton {
                     on_press();
                 }
             })
+            .on_event_cont(listener::FocusGained, move |_, _| on_keys())
+            .on_event_cont(listener::FocusLost, move |_, _| off_keys())
+            .on_event_cont(listener::PointerEnter, move |_, _| on_pointer())
+            .on_event_cont(listener::PointerLeave, move |_, _| off_pointer())
             .semantics(move |node| {
                 node.set_role(Role::Button);
                 node.set_label(told());
@@ -277,6 +306,9 @@ impl IntoView for CleanUpList {
             )
             .told(move || {
                 head.with(|head| {
+                    if head.sum.branches == 0 {
+                        return "Delete".to_string();
+                    }
                     let words = format!("Delete {}", head.sum.words_with_size());
                     match head.of_trash() {
                         Some(trash) => format!("{words}. {trash}"),
@@ -288,6 +320,7 @@ impl IntoView for CleanUpList {
                 !is_asked.get() && head.with(|head| head.sum.branches > 0)
             })
             .on_press(move || of_press.delete())
+            .held(data.is_held)
             .into_view()
         };
         let delete_id = delete.id();
@@ -584,7 +617,10 @@ impl IntoView for GoRowView {
                 let row = row?;
                 let all: Vec<_> = row.against().into_iter().cloned().collect();
                 let has_worktree = row.can_go.worktree.is_some();
-                let size = row.walked.as_ref().filter(|_| has_worktree);
+                // It would be that of nothing.
+                let has_folder = !all.contains(&Reason::NoFolder);
+                let size =
+                    row.walked.as_ref().filter(|_| has_worktree && has_folder);
                 Some((all, size.map(|walked| size_words(walked.size))))
             })
         });
@@ -593,12 +629,20 @@ impl IntoView for GoRowView {
             tick.is_some_and(|tick| tick != Tick::Never)
         };
         let never = move || tick.get() == Some(Tick::Never);
+        let more = Memo::new(move |_| {
+            told.with(|told| {
+                let more = told.as_ref()?.0.len().checked_sub(2)? + 1;
+                Some(format!("+{more}"))
+            })
+        });
         let first_reason = Memo::new(move |_| {
             let config = config.get();
             let icon = config.ui.icon_size() as f64 + AFTER_ICON;
             let before = BEFORE_BOX + config.ui.font_size() as f64 + AFTER_BOX;
             let room = panel_width.get() - before - 2.0 * icon - PADDING;
             let width = |text: &str| text_width(text, &config);
+            let of_more = more.with(|more| Some(width(more.as_ref()?) + GAP));
+            let room = room - of_more.unwrap_or(0.0);
             told.with(|told| {
                 let (all, _) = told.as_ref()?;
                 Some(words_that_fit(all.first()?, room, width))
@@ -652,8 +696,15 @@ impl IntoView for GoRowView {
             .style(move |s| icon_style(s, &config.get(), LapceColor::LAPCE_WARN));
         let reason = Label::new(move || first_reason.get().unwrap_or_default())
             .style(|s| s.min_width(0.0).text_ellipsis());
+        let more =
+            Label::new(move || more.get().unwrap_or_default()).style(move |s| {
+                s.margin_left(GAP)
+                    .flex_shrink(0.0f32)
+                    .color(config.get().color(LapceColor::PANEL_FOREGROUND_DIM))
+                    .apply_if(more.with(Option::is_none), |s| s.hide())
+            });
         let reason = Stack::horizontal()
-            .children((sign, reason))
+            .children((sign, reason, more))
             .style(|s| s.items_center().width_full().min_width(0.0));
         let reason = tooltip_label(config, reason, hover).style(move |s| {
             s.flex_grow(1.0f32)
@@ -748,6 +799,8 @@ struct Group {
 struct Told {
     said: Said,
     groups: Vec<Group>,
+    /// Whether anything waits beside its place, so that the line cannot be closed.
+    waits: bool,
 }
 
 /// `shown` makes of words from elsewhere what can be shown.
@@ -765,10 +818,12 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
     let gone = sum(|how| *how == How::Gone);
     let back = sum(|how| *how == How::CameBack);
     let cannot = sum(|how| matches!(how, How::CannotComeBack(_)));
+    let waits = of.pieces.iter().any(|piece| piece.waits_in.is_some());
     let plain = |text: String| Said::new(Kind::Plain, text);
     let only = |said: Said| Told {
         said,
         groups: Vec::new(),
+        waits,
     };
     let of_all =
         |ended: usize, all: usize| format!("{} of {all}...", (ended + 1).min(all));
@@ -783,25 +838,35 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
         let words = of_all(back.branches, all);
         return only(plain(format!("Bringing back {words}")));
     }
+    if *asked == Some(Asked::TryAgain) {
+        return only(plain("Trying again...".to_string()));
+    }
 
-    let each = |why: &dyn Fn(&How) -> Option<Text>| -> Vec<(String, Text)> {
+    let each = |why: &dyn Fn(&Piece) -> Option<Text>| -> Vec<(String, Text)> {
         let pieces = of.pieces.iter();
         pieces
-            .filter_map(|piece| Some((short(piece), why(&piece.how)?)))
+            .filter_map(|piece| Some((short(piece), why(piece)?)))
             .collect()
     };
-    let stays = each(&|how| match how {
+    let stays = each(&|piece| match &piece.how {
         // All is as it was after an undo.
         _ if back.branches > 0 => None,
         How::Stays(Why::ChangedSince) => Some("changed since.".into()),
         How::Stays(Why::Ended) => Some("Lapce ended meanwhile.".into()),
+        How::Stays(Why::IsBack) => Some("it is at its place again.".into()),
         How::Stays(Why::Failed(why)) => Some(shown(why).into()),
         _ => None,
     });
-    let cannot_yet = each(&|how| match how {
+    let cannot_yet = each(&|piece| match &piece.how {
         How::CannotComeBack(why) => {
             let first = why.lines().next().unwrap_or_default();
-            Some(Text::from(shown(first)).whole(shown(why)))
+            let words = match &piece.waits_in {
+                Some(folder) => {
+                    shown(&format!("{first}\nIt waits in {}", folder.display()))
+                }
+                None => shown(first),
+            };
+            Some(Text::from(words).whole(shown(why)))
         }
         _ => None,
     });
@@ -872,10 +937,20 @@ fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
     for text in texts {
         said = said.more(text);
     }
-    if asked.is_none() && gone.branches + cannot.branches > 0 {
+    let for_undo = of.pieces.iter().any(|piece| match piece.how {
+        How::Gone => true,
+        // The other button is for one that waits.
+        How::CannotComeBack(_) => piece.waits_in.is_none(),
+        _ => false,
+    });
+    if asked.is_none() && for_undo {
         said = said.action("Undo");
     }
-    Told { said, groups }
+    Told {
+        said,
+        groups,
+        waits,
+    }
 }
 
 /// A row that opens on those of a [`Group`].
@@ -991,16 +1066,33 @@ impl IntoView for CleanUpLines {
                     config,
                 })
                 .style(|s| s.flex_col().width_full());
+            let waits =
+                move || told.with(|told| told.as_ref().is_some_and(|of| of.waits));
             let line = data.all.lines.by_key(id.clone());
-            let can_be_closed = move || {
+            let is_at_rest = Memo::new(move |_| {
                 line.try_with(|line| {
                     line.is_some_and(|line| {
                         !line.of.is_going_on() && line.asked.is_none()
                     })
                 })
-            };
-            let ([of_undo, of_close], of_id) =
-                ([data.clone(), data.clone()], id.clone());
+            });
+            let ([of_undo, of_close, again], [of_id, of_again]) = (
+                [data.clone(), data.clone(), data.clone()],
+                [id.clone(), id.clone()],
+            );
+            // A cross would end the line that alone tells where the worktree is.
+            let again = MessageButton::new(
+                || "Try Again".to_string(),
+                move || {
+                    again.try_again(&of_again);
+                    to_list();
+                },
+                config,
+            )
+            .into_view()
+            .style(move |s| {
+                s.apply_if(!(waits() && is_at_rest.get()), |s| s.hide())
+            });
             Message::new(said, config)
                 .on_action(move || {
                     of_undo.undo(&id);
@@ -1011,8 +1103,9 @@ impl IntoView for CleanUpLines {
                         of_close.close(&of_id);
                         to_list();
                     },
-                    can_be_closed,
+                    move || is_at_rest.get() && !waits(),
                 )
+                .also(again)
                 .closes("Close")
                 .does(UNDOES)
                 .between(groups)
@@ -1128,6 +1221,7 @@ mod tests {
             how,
             left_out: None,
             left_out_names: Vec::new(),
+            waits_in: None,
             left_over: None,
         }
     }
@@ -1159,7 +1253,13 @@ mod tests {
             format!("{}.", words.replace('\n', ". "))
         });
         let groups = groups.to_vec();
-        assert_eq!(told, Told { said, groups });
+        let waits = pieces.iter().any(|piece| piece.waits_in.is_some());
+        let expected = Told {
+            said,
+            groups,
+            waits,
+        };
+        assert_eq!(told, expected);
     }
 
     fn plain(text: &str) -> Said {
@@ -1246,13 +1346,33 @@ mod tests {
         let cannot = piece("b", true, How::CannotComeBack(why.to_string()));
         let first = "b can't come back yet: ~/b is there again.";
         let whole = format!("{first} Its worktree waits in ~/x.");
-        let words = Text::from(first).whole(whole);
+        let words = Text::from(first).whole(whole.clone());
         let said = plain("1 branch is back.")
             .more(words.clone())
             .action("Undo");
         is_told(&[one, cannot.clone()], None, said, &[]);
         let only = Said::new(Kind::Plain, words).action("Undo");
         is_told(std::slice::from_ref(&cannot), None, only, &[]);
+        // One that waits is not for an undo.
+        let mut waits = cannot.clone();
+        waits.waits_in = Some("/home/ann/x".into());
+        let both = format!("{first} It waits in ~/x.");
+        let words = Text::from(both).whole(whole);
+        let only = Said::new(Kind::Plain, words.clone());
+        is_told(std::slice::from_ref(&waits), None, only, &[]);
+        let gone = piece("a", false, How::Gone);
+        let said = plain("Deleted 1 branch.").more(words).action("Undo");
+        is_told(&[gone, waits.clone()], None, said, &[]);
+        is_told(
+            &[waits],
+            Some(Asked::TryAgain),
+            plain("Trying again..."),
+            &[],
+        );
+        let is_back = piece("a", true, How::Stays(Why::IsBack));
+        let said =
+            plain("Nothing was deleted.").more("a stays: it is at its place again.");
+        is_told(&[is_back], None, said, &[]);
         let why = Text::from("~/b is there again")
             .whole("~/b is there again. Its worktree waits in ~/x".to_string());
         let group = Group {

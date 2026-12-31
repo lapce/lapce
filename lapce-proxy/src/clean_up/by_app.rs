@@ -279,6 +279,7 @@ mod tests {
                 how: How::Waits,
                 left_out: None,
                 left_out_names: Vec::new(),
+                waits_in: None,
                 left_over: None,
             },
             branch: "refs/heads/in".to_string(),

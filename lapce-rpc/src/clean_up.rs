@@ -115,6 +115,9 @@ pub struct Piece {
     pub left_out: Option<PathBuf>,
     /// By what names git leaves out what is in there.
     pub left_out_names: Vec<String>,
+    /// Where its worktree waits as long as it cannot come back. Nothing but the line tells of that, so
+    /// the line cannot be closed before it is back or a person has deleted it.
+    pub waits_in: Option<PathBuf>,
     /// What could not be deleted of the worktree. It has nothing that is not in a commit, or that is
     /// no build file.
     pub left_over: Option<PathBuf>,
@@ -137,6 +140,8 @@ pub enum Why {
     ChangedSince,
     /// Lapce ended before its turn, or in it.
     Ended,
+    /// It could not come back at first, and is at its place again.
+    IsBack,
     /// Something failed, by its words.
     Failed(String),
 }
@@ -153,7 +158,10 @@ impl CanGo {
     pub fn against<'a>(&'a self, walked: Option<&'a Walked>) -> Vec<&'a Reason> {
         let of_walk = walked.into_iter().flat_map(|walked| &walked.reasons);
         let mut all: Vec<_> = self.reasons.iter().chain(of_walk).collect();
-        all.sort_by_key(|reason| Reverse(reason.tick()));
+        // An agent can be at work where something has just changed.
+        all.sort_by_key(|reason| {
+            (Reverse(reason.tick()), **reason != Reason::ChangedToday)
+        });
         all
     }
 
@@ -482,6 +490,9 @@ mod tests {
         walked.reasons.push(Reason::NoAccess("b".to_string()));
         assert_eq!(work.tick(Some(&walked)), Some(Tick::Never));
         let all = [&walked.reasons[0], &Reason::Closed];
+        assert_eq!(work.against(Some(&walked)), all);
+        walked.reasons.push(Reason::ChangedToday);
+        let all = [&walked.reasons[0], &Reason::ChangedToday, &Reason::Closed];
         assert_eq!(work.against(Some(&walked)), all);
     }
 

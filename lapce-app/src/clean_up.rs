@@ -67,6 +67,8 @@ pub struct LineId {
 pub enum Asked {
     Undo,
     Close,
+    /// To bring back what could not be.
+    TryAgain,
 }
 
 /// What came of one Clean Up, till a person closes it.
@@ -269,12 +271,17 @@ pub struct GoRow {
     /// What is in its worktree, once that was walked through.
     pub walked: Option<Walked>,
     pub is_ticked: bool,
-    /// What stood against it as it was last known whether it can go.
+    /// What stood against it as it was last known whether it can go, and a tick could come.
     known: Option<Vec<Reason>>,
 }
 
 impl GoRow {
+    #[cfg(test)]
     pub(crate) fn new(can_go: CanGo, walked: Option<Walked>) -> Self {
+        Self::looked_at(can_go, walked, false)
+    }
+
+    fn looked_at(can_go: CanGo, walked: Option<Walked>, is_held: bool) -> Self {
         let mut row = Self {
             id: can_go.id.clone(),
             can_go,
@@ -282,7 +289,7 @@ impl GoRow {
             is_ticked: false,
             known: None,
         };
-        row.look();
+        row.look(is_held);
         row
     }
 
@@ -304,11 +311,15 @@ impl GoRow {
     }
 
     /// Has the tick go by what stands against it now. It gets one only as that is known for the first
-    /// time, and loses it by whatever a person was not shown as they left it there.
-    fn look(&mut self) {
+    /// time, and loses it by whatever a person was not shown as they left it there. None comes while it
+    /// `is_held`.
+    fn look(&mut self, is_held: bool) {
         let Some(tick) = self.tick() else {
             return;
         };
+        if self.known.is_none() && is_held {
+            return;
+        }
         let against: Vec<_> = self.against().into_iter().cloned().collect();
         self.is_ticked = match &self.known {
             None => tick == Tick::Ticked,
@@ -472,6 +483,8 @@ pub struct CleanUpData {
     pub is_asked: RwSignal<bool>,
     /// Why nothing was deleted.
     pub failed: RwSignal<Option<String>>,
+    /// Whether a person is about to press Delete: what that says is what goes.
+    pub is_held: RwSignal<bool>,
     pub all: AllCleanUps,
     /// Every row that was in the list since it was opened, as it was last there. One can be out of it
     /// for a while, as when its worktree opens in a window tab.
@@ -508,6 +521,7 @@ impl CleanUpData {
             told: cx.create_rw_signal(None),
             is_asked: cx.create_rw_signal(false),
             failed: cx.create_rw_signal(None),
+            is_held: cx.create_rw_signal(false),
             all,
             known: Rc::default(),
             asks: Rc::default(),
@@ -560,6 +574,7 @@ impl CleanUpData {
         self.known.borrow_mut().clear();
         self.told.set(None);
         self.failed.set(None);
+        self.is_held.set(false);
         self.to_walk.borrow_mut().clear();
         self.is_open.set(true);
     }
@@ -703,6 +718,12 @@ impl CleanUpData {
         });
         let data = self.clone();
         cx.create_effect(move |_| data.take_over());
+        let data = self.clone();
+        cx.create_effect(move |_| {
+            if !data.is_held.get() {
+                Effect::untrack(|| data.let_go());
+            }
+        });
     }
 
     /// Has another window tab ask for what this one, which ends, gets no answer to.
@@ -742,6 +763,7 @@ impl CleanUpData {
             match asked {
                 Asked::Undo => self.undo(&id),
                 Asked::Close => self.close(&id),
+                Asked::TryAgain => self.try_again(&id),
             }
         }
     }
@@ -774,17 +796,37 @@ impl CleanUpData {
 
     /// Asks what came of each one that is not closed, which has one go on that was left halfway.
     pub fn ask_for_lines(&self) {
-        self.ask_for_lines_after(None);
+        self.ask_for_lines_after(None, None);
     }
 
-    /// `undo` is one that could not be undone, with why.
-    fn ask_for_lines_after(&self, undo: Option<(LineId, String)>) {
+    /// Asks for them, and with that brings back what waits if there is room for it.
+    pub fn try_again(&self, id: &LineId) {
+        if self.has_asked(id, Asked::TryAgain) {
+            self.ask_for_lines_after(None, Some(id.clone()));
+        }
+    }
+
+    /// `undo` is one that could not be undone, with why, and `tried` the one that it is for.
+    fn ask_for_lines_after(
+        &self,
+        undo: Option<(LineId, String)>,
+        tried: Option<LineId>,
+    ) {
         // Those that an answer has to have if they are open still.
         let before = Effect::untrack(|| self.lines());
         let data = self.clone();
         let send =
             self.cx
                 .create_sender(move |answer: Result<ProxyResponse, RpcError>| {
+                    if let Some(id) = &tried {
+                        data.asks.borrow_mut().retain(|(of, _)| of != id);
+                        let line = data.all.lines.by_key(id.clone());
+                        if line.try_with_untracked(|line| line.is_some()) {
+                            line.asked().set(None);
+                            let why = answer.as_ref().err();
+                            line.failed().set(why.map(|err| err.message.clone()));
+                        }
+                    }
                     match answer {
                         Ok(ProxyResponse::CleanUps { open }) => {
                             let is_open = |id: &LineId| {
@@ -891,6 +933,7 @@ impl CleanUpData {
             return;
         }
         let shown = self.rows.get_untracked();
+        let is_held = self.is_held.get_untracked();
         let mut known = self.known.borrow_mut();
         for row in &shown {
             match known.iter_mut().find(|known| known.id == row.id) {
@@ -913,10 +956,10 @@ impl CleanUpData {
                         row.walked = None;
                     }
                     row.can_go = can_go;
-                    row.look();
+                    row.look(is_held);
                     row
                 }
-                None => GoRow::new(can_go, None),
+                None => GoRow::looked_at(can_go, None, is_held),
             }
         });
         let rows: Vec<_> = rows.collect();
@@ -948,7 +991,7 @@ impl CleanUpData {
             .with_untracked(|rows| rows.iter().find(is_its).cloned());
         if let Some(mut row) = row {
             row.walked = Some(walked.clone());
-            row.look();
+            row.look(self.is_held.get_untracked());
             self.rows.by_key(row.id.clone()).patch(row);
         }
     }
@@ -995,11 +1038,24 @@ impl CleanUpData {
         if self.is_asked.get_untracked() {
             return;
         }
-        let row = self.rows.by_key(id.clone());
-        let can_be =
-            row.try_with_untracked(|row| row.is_some_and(GoRow::can_be_ticked));
-        if can_be {
-            row.is_ticked().update(|is| *is = !*is);
+        let of_id = self.rows.by_key(id.clone());
+        let row = of_id.try_with_untracked(|row| row.cloned());
+        if let Some(mut row) = row.filter(GoRow::can_be_ticked) {
+            // None comes by itself after that.
+            row.look(false);
+            let was_ticked = of_id.is_ticked().get_untracked();
+            row.is_ticked = !was_ticked;
+            of_id.patch(row);
+        }
+    }
+
+    /// Gives those their tick that got none while a person was about to press Delete.
+    fn let_go(&self) {
+        for mut row in self.rows.get_untracked() {
+            if row.known.is_none() {
+                row.look(false);
+                self.rows.by_key(row.id.clone()).patch(row);
+            }
         }
     }
 
@@ -1042,19 +1098,27 @@ impl CleanUpData {
         self.proxy.clean_up(what, to_go, send);
     }
 
+    /// Whether it can be asked for now, and then it is.
+    fn has_asked(&self, id: &LineId, asked: Asked) -> bool {
+        let line = self.all.lines.by_key(id.clone());
+        if line.asked().try_get_untracked() != Some(None) {
+            return false;
+        }
+        line.asked().set(Some(asked));
+        line.failed().set(None);
+        self.asks.borrow_mut().push((id.clone(), asked));
+        true
+    }
+
     fn ask_of_line(
         &self,
         id: &LineId,
         asked: Asked,
         ask: impl FnOnce(&ProxyRpcHandler, u64, Box<dyn ProxyCallback>),
     ) {
-        let line = self.all.lines.by_key(id.clone());
-        if line.asked().try_get_untracked() != Some(None) {
+        if !self.has_asked(id, asked) {
             return;
         }
-        line.asked().set(Some(asked));
-        line.failed().set(None);
-        self.asks.borrow_mut().push((id.clone(), asked));
         let number = id.number;
         let (lines, id) = (self.all.lines, id.clone());
         let data = self.clone();
@@ -1073,14 +1137,16 @@ impl CleanUpData {
                                 lines.remove_by_key(&id);
                                 data.say_is_left(&of);
                             }
-                            Asked::Undo => data.all.put(id.clone(), of),
+                            Asked::Undo | Asked::TryAgain => {
+                                data.all.put(id.clone(), of);
+                            }
                         },
                         Ok(_) => {}
                         Err(err) => {
                             line.failed().set(Some(err.message.clone()));
                             let undo = (asked == Asked::Undo)
                                 .then(|| (id.clone(), err.message));
-                            data.ask_for_lines_after(undo);
+                            data.ask_for_lines_after(undo, None);
                         }
                     }
                 });
@@ -1171,26 +1237,32 @@ mod tests {
         assert!(!is_ticked(false, vec![Reason::Closed]));
         assert!(!is_ticked(false, vec![Reason::NotCommitted(1)]));
         assert!(!is_ticked(true, vec![]), "nobody has looked through it yet");
+        let mut held = GoRow::looked_at(can_go(false, vec![]), None, true);
+        assert!(!held.is_ticked);
+        held.look(false);
+        assert!(held.is_ticked);
+        held.look(true);
+        assert!(held.is_ticked, "it stays as it is");
 
         let mut row = GoRow::new(can_go(true, vec![]), None);
         row.walked = Some(Walked::default());
-        row.look();
+        row.look(false);
         assert!(row.is_ticked);
         // The size alone is no reason.
         row.walked = Some(Walked {
             size: 7,
             ..Walked::default()
         });
-        row.look();
+        row.look(false);
         assert!(row.is_ticked);
         for reason in [Reason::NotCommitted(1), Reason::ChangedToday] {
             let mut row = row.clone();
             row.can_go.reasons = vec![reason.clone()];
-            row.look();
+            row.look(false);
             assert!(!row.is_ticked, "{reason:?}");
             // It does not come back.
             row.can_go.reasons.clear();
-            row.look();
+            row.look(false);
             assert!(!row.is_ticked, "{reason:?}");
         }
 
@@ -1200,19 +1272,19 @@ mod tests {
         };
         let mut row = GoRow::new(can_go(false, vec![Reason::Closed]), None);
         row.is_ticked = true;
-        row.look();
+        row.look(false);
         assert!(row.is_ticked);
         row.can_go.reasons.push(left_out(&[".env"]));
-        row.look();
+        row.look(false);
         assert!(!row.is_ticked);
         row.is_ticked = true;
         row.can_go.reasons[1] = left_out(&[".env", "key"]);
-        row.look();
+        row.look(false);
         assert!(!row.is_ticked);
         // And one less.
         row.is_ticked = true;
         row.can_go.reasons.pop();
-        row.look();
+        row.look(false);
         assert!(row.is_ticked);
     }
 

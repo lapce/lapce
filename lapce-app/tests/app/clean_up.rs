@@ -371,6 +371,98 @@ pub fn a_start_goes_on_with_what_was_left_halfway() {
     lapce.wait_for("the line", |o| o.contains("Deleted 2 branches"));
 }
 
+/// A cross would end the one line that tells where the worktree is.
+pub fn a_line_of_a_worktree_that_waits_has_try_again_and_no_cross() {
+    let (merged, place) = two();
+    let repo = merged.repo();
+    let commit = git_in(&repo, &["rev-parse", "in"]).trim().to_string();
+    let mut lapce = start(merged.fixture);
+    delete_both(&mut lapce);
+    let note = note_of(&lapce);
+    let fixture = lapce.fixture.clone();
+    drop(lapce);
+    // As if it had been killed when it had just moved the worktree, and git has forgotten that since.
+    let text = std::fs::read_to_string(&note).unwrap();
+    let mut json: Value = serde_json::from_str(&text).unwrap();
+    let pieces = json["pieces"].as_array_mut().unwrap();
+    let is_in = |of: &&mut Value| of["branch"] == "refs/heads/in";
+    let piece = pieces.iter_mut().find(is_in).unwrap();
+    piece["step"] = "Moves".into();
+    piece["piece"]["how"] = "IsGoing".into();
+    let aside = PathBuf::from(piece["tree"]["aside"].as_str().unwrap());
+    std::fs::write(&note, json.to_string()).unwrap();
+    git_in(&repo, &["branch", "in", &commit]);
+    let to = aside.to_str().unwrap();
+    git_in(&repo, &["worktree", "add", "-q", to, "in"]);
+    let name = aside.file_name().unwrap();
+    std::fs::remove_dir_all(repo.join(".git/worktrees").join(name)).unwrap();
+    std::fs::create_dir(&place).unwrap();
+
+    // The panel is open still.
+    let mut lapce = Lapce::start(fixture);
+    let first = "in can't come back yet: ";
+    let again = "Button \"Try Again\"";
+    let o = lapce.wait_for("why", |o| o.contains(first));
+    let line = o.lines().find(|line| line.contains(first)).unwrap();
+    let said = line.split("value=\"").nth(1).unwrap();
+    let said = said.split('"').next().unwrap();
+    assert!(said.contains(" is there again. It waits in "), "{line}");
+    let beside = aside.parent().unwrap().file_name().unwrap();
+    let ends = Path::new(beside).join(name).display().to_string();
+    assert!(said.ends_with(&format!("{ends}.")), "{line}");
+    let undo = "Button \"Undo. ";
+    let has = |o: &str| {
+        // The tab of the terminal has a cross too.
+        let crosses = o.matches("Button \"Close\" ").count();
+        [crosses == 2, has_node(o, again), has_node(o, undo)]
+    };
+    assert_eq!(has(&o), [false, true, true], "{o}");
+
+    lapce.click_node(again);
+    lapce.settle();
+    let o = lapce.wait_for("why again", |o| o.contains(first));
+    assert_eq!(has(&o), [false, true, true], "{o}");
+    std::fs::remove_dir(&place).unwrap();
+    lapce.click_node(again);
+    let is_back = "Label value=\"in stays: it is at its place again.\"";
+    let o = lapce.wait_for("it is back", |o| has_node(o, is_back));
+    assert_eq!(has(&o), [true, false, true], "{o}");
+    let env = std::fs::read_to_string(place.join(".env")).unwrap();
+    assert_eq!(env, "KEY=1\n");
+    assert_eq!(git_in(&place, &["status", "--porcelain"]), "");
+}
+
+/// What the button says is what goes.
+pub fn no_tick_comes_by_itself_while_delete_has_the_keys() {
+    let (merged, _) = two();
+    let repo = merged.repo();
+    let mut lapce = start(merged.fixture);
+    open_clean_up(&mut lapce, "2 merged");
+    let bare = with_box("[x]", BARE);
+    let with_env = with_box("[ ]", &in_with_env());
+    wait_for_boxes(&mut lapce, "what can go", &[&with_env, &bare]);
+    lapce.press_key("Tab", &[]);
+    lapce.settle();
+    let git = |args: &[&str]| git_in(&repo, args).trim().to_string();
+    let of_main = ["commit-tree", "main^{tree}", "-p", "main"];
+    let late = git(&[&of_main[..], &["-m", "Late"]].concat());
+    git(&["branch", "late", &late]);
+    let merge = git(&[&of_main[..], &["-p", &late, "-m", "Merge"]].concat());
+    git(&["update-ref", "refs/heads/main", &merge]);
+    // It has nothing told of it, so it is none of `boxes`.
+    let late = "ListBoxOption \"late\"";
+    let is_ticked = |o: &str| {
+        let row = o.lines().find(|line| line.contains(late));
+        row.map(|row| row.contains(" checked "))
+    };
+    let o = lapce.wait_for("one more", |o| is_ticked(o).is_some());
+    assert_eq!(is_ticked(&o), Some(false), "{o}");
+    assert!(has_node(&o, "Label value=\"Delete 1\""), "{o}");
+    lapce.press_key("Tab", &[]);
+    let o = lapce.wait_for("its tick", |o| is_ticked(o) == Some(true));
+    assert!(has_node(&o, "Label value=\"Delete 2\""), "{o}");
+}
+
 pub fn what_git_left_out_goes_to_the_trash_as_the_line_is_closed() {
     let (merged, place) = two();
     let mut lapce = start(merged.fixture);
@@ -641,6 +733,7 @@ pub fn a_folder_that_is_deleted_opens_in_no_window_tab() {
             how: How::IsGoing,
             left_out: None,
             left_out_names: Vec::new(),
+            waits_in: None,
             left_over: None,
         }],
     };
@@ -804,6 +897,7 @@ pub fn a_line_that_nobody_knows_any_more_goes() {
             how: How::IsGoing,
             left_out: None,
             left_out_names: Vec::new(),
+            waits_in: None,
             left_over: None,
         }],
     };

@@ -312,6 +312,7 @@ impl<'a> Cleaner<'a> {
                     how,
                     left_out: None,
                     left_out_names: Vec::new(),
+                    waits_in: None,
                     left_over: None,
                 },
                 branch: branch.clone(),
@@ -403,10 +404,17 @@ impl<'a> Cleaner<'a> {
     /// Writes down what waits beside its place, and gives whether that is another than was known. What
     /// was known of a disk stays while that is away.
     fn looks_beside(&self, noted: &mut Noted) -> bool {
-        let Some(tree) = noted.tree.clone().filter(|tree| !self.is_away(tree))
-        else {
+        let Some(tree) = noted.tree.clone() else {
             return false;
         };
+        if self.is_away(&tree) {
+            let cannot = matches!(noted.piece.how, How::CannotComeBack(_));
+            if !(cannot && noted.waits && noted.piece.waits_in.is_none()) {
+                return false;
+            }
+            noted.piece.waits_in = Some(tree.aside);
+            return true;
+        }
         let is_aside = noted.is_aside();
         let has_left_out = has_more(&tree.left_out);
         // It can have gone away as it was looked at.
@@ -427,8 +435,13 @@ impl<'a> Cleaner<'a> {
         // What is left out of a worktree that waits as well is not for the trash.
         let left_out = (!is_aside && has_left_out).then_some(tree.left_out);
         let waits = has_left_out || is_aside;
-        let is_other = noted.waits != waits || noted.piece.left_out != left_out;
-        (noted.waits, noted.piece.left_out) = (waits, left_out);
+        let cannot = matches!(noted.piece.how, How::CannotComeBack(_));
+        let waits_in = (is_aside && cannot).then_some(tree.aside);
+        let now = (waits, left_out, waits_in);
+        let piece = &mut noted.piece;
+        let is_other = (noted.waits, &piece.left_out, &piece.waits_in)
+            != (now.0, &now.1, &now.2);
+        (noted.waits, piece.left_out, piece.waits_in) = now;
         is_other
     }
 
@@ -1302,17 +1315,38 @@ impl Cleaner<'_> {
         open
     }
 
-    /// What could not at its time, as something was in the way.
+    /// What could not at its time, as something was in the way. If that still is, the line says what it
+    /// is by now.
     fn go_back_at_last(&self, note: &mut Note) {
+        if note.is_closed {
+            return;
+        }
+        let is_undone = note.pieces.iter().any(|of| of.piece.how == How::CameBack);
         for n in 0..note.pieces.len() {
             let noted = &note.pieces[n];
-            if !note.is_closed
-                && matches!(noted.piece.how, How::CannotComeBack(_))
-                && self.is_moved(noted)
-                && self.go_back(noted).is_ok()
-                && self.is_back(noted)
-            {
-                self.has_ended(note, n, How::Stays(Why::Ended));
+            let How::CannotComeBack(before) = &noted.piece.how else {
+                continue;
+            };
+            let is_away = noted.tree.as_ref().is_some_and(|tree| self.is_away(tree));
+            let how = match self.is_moved(noted) {
+                _ if is_away && noted.waits => How::CannotComeBack(NO_DISK.into()),
+                false => continue,
+                true => match self.go_back(noted) {
+                    Ok(()) if !self.is_back(noted) => continue,
+                    Ok(()) if is_undone => How::CameBack,
+                    Ok(()) => How::Stays(Why::IsBack),
+                    Err(err) => {
+                        let words = git_message(&err);
+                        // What had failed first can stand under it.
+                        if before.starts_with(&words) {
+                            continue;
+                        }
+                        How::CannotComeBack(words)
+                    }
+                },
+            };
+            if noted.piece.how != how {
+                self.has_ended(note, n, how);
             }
         }
     }
@@ -1512,6 +1546,8 @@ fn set_up(own: &Path, tree: &Tree) -> Result<()> {
     }
     Ok(())
 }
+
+const NO_DISK: &str = "its disk is not there";
 
 fn on_no_disk(tree: &Tree) -> String {
     format!(
@@ -3590,10 +3626,63 @@ mod tests {
             fs::rename(&disk, &away).unwrap();
             assert!(test.cleaner().close(line.number).is_err());
             *test.rig.now.borrow_mut() += DAY * 31;
-            assert_eq!(test.start().len(), 1);
+            let without = test.start();
+            assert_eq!(without.len(), 1);
+            assert_eq!(cannot_come_back(&without[0], 0), super::NO_DISK);
+            let waits_in = &line.pieces[0].waits_in;
+            assert!(waits_in.is_some());
+            assert_eq!(&without[0].pieces[0].waits_in, waits_in);
+            assert_eq!(test.start(), without, "it is no news");
             fs::rename(&away, &disk).unwrap();
+            let with = test.start().remove(0);
+            assert_ne!(cannot_come_back(&with, 0), super::NO_DISK);
+            assert_eq!(&with.pieces[0].waits_in, waits_in);
             assert!(test.cleaner().close(line.number).is_err());
             test.nothing_waits_untold("");
+        }
+    }
+
+    /// A person who does not need it deletes it, and can close the line.
+    #[test]
+    fn what_waited_and_was_deleted_holds_no_line() {
+        let mut test = two();
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::TookOut, |rig| {
+            fs::create_dir(rig.beside("in")).unwrap();
+            fs::write(rig.moved().unwrap().join("1/new.txt"), "new\n").unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert!(line.pieces[0].waits_in.is_some());
+        fs::remove_dir_all(test.rig.moved().unwrap()).unwrap();
+        let line = test.start().remove(0);
+        assert_eq!(line.pieces[0].waits_in, None);
+        test.cleaner().close(line.number).unwrap();
+        assert!(test.start().is_empty());
+    }
+
+    /// After an undo it comes back too, and does not only stay.
+    #[test]
+    fn one_that_waits_comes_back_with_the_others_once_there_is_room() {
+        for is_undone in [false, true] {
+            let mut test = two();
+            let shown = test.shown(&["bare", "in"]);
+            test.rig.at(At::TookOut, |rig| {
+                fs::create_dir(rig.beside("in")).unwrap();
+                fs::write(rig.moved().unwrap().join("2/new.txt"), "new\n").unwrap();
+            });
+            let line = test.delete_shown(&shown).unwrap();
+            if is_undone {
+                test.undo(&line);
+            }
+            fs::remove_dir(test.setup.beside("in")).unwrap();
+            let line = test.start().remove(0);
+            let expected = match is_undone {
+                false => [&How::Gone, &How::Stays(Why::IsBack)],
+                true => [&How::CameBack, &How::CameBack],
+            };
+            assert_eq!(hows(&line), expected);
+            assert!(test.setup.beside("in/new.txt").exists());
+            test.cleaner().close(line.number).unwrap();
         }
     }
 
@@ -3617,6 +3706,8 @@ mod tests {
             assert_eq!(real(Path::new(at)), real(&place), "{words}");
             let at = second.strip_prefix("Its worktree waits in ").unwrap();
             assert_eq!(real(Path::new(at)), real(&aside), "{words}");
+            let waits_in = line.pieces[0].waits_in.as_ref().unwrap();
+            assert_eq!(real(waits_in), real(&aside));
         };
         said(&line);
         said(&test.undo(&line));
@@ -3626,7 +3717,8 @@ mod tests {
         said(&test.start()[0]);
         fs::remove_dir(&place).unwrap();
         let closed = test.cleaner().close(line.number).unwrap();
-        assert_eq!(hows(&closed), [&How::Stays(Why::Ended)]);
+        assert_eq!(hows(&closed), [&How::Stays(Why::IsBack)]);
+        assert_eq!(closed.pieces[0].waits_in, None);
         test.nothing_waits_untold("");
         fs::remove_file(place.join("new.txt")).unwrap();
         assert_eq!(test.files(), files);
@@ -4055,7 +4147,7 @@ mod tests {
                 }
                 let (line, how) = match is_by_undo {
                     true => (test.cleaner().undo(number).unwrap(), How::CameBack),
-                    false => (test.start().remove(0), How::Stays(Why::Ended)),
+                    false => (test.start().remove(0), How::Stays(Why::IsBack)),
                 };
                 assert_eq!(hows(&line), [&how], "{about}");
                 assert_eq!((test.files(), test.refs()), (files, refs), "{about}");
