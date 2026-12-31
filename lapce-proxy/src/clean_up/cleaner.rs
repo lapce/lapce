@@ -399,6 +399,13 @@ impl<'a> Cleaner<'a> {
         if self.is_away(&tree) {
             return false;
         }
+        if has_left_out {
+            // Some can be back, and one can have been moved out twice.
+            let names = &mut noted.piece.left_out_names;
+            names.sort();
+            names.dedup();
+            names.retain(|name| is_there(&tree.left_out.join(name)));
+        }
         // What is left out of a worktree that waits as well is not for the trash.
         let left_out = (!is_aside && has_left_out).then_some(tree.left_out);
         let waits = has_left_out || is_aside;
@@ -658,10 +665,10 @@ impl<'a> Cleaner<'a> {
                 make_private_folder(&tree.left_out)
                     .map_err(|err| failed(err.into()))?;
                 note.pieces[n].has_left_out = true;
-                self.notes.write(note).map_err(failed)?;
             }
             let names = files.left_out.iter().map(|of| of.display().to_string());
             note.pieces[n].piece.left_out_names.extend(names);
+            self.notes.write(note).map_err(failed)?;
             for path in files.left_out.into_iter().chain(files.finders) {
                 let to = tree.left_out.join(&path);
                 // One that has come by the same name since.
@@ -1698,6 +1705,8 @@ mod tests {
         /// Where a disk is mounted while that is there. None is known of all else.
         disk: Option<PathBuf>,
         is_off: Cell<bool>,
+        /// Whether that disk goes away as something is moved to the trash.
+        goes_at_trash: Cell<bool>,
     }
 
     impl Outside for Rig {
@@ -1714,7 +1723,10 @@ mod tests {
         }
 
         fn trash(&self, folder: &Path) -> Result<()> {
-            if !*self.has_trash.borrow() {
+            if self.goes_at_trash.get() {
+                fs::rename(self.beside("disk"), self.beside("away"))?;
+            }
+            if !*self.has_trash.borrow() || self.goes_at_trash.get() {
                 bail!("There is no trash");
             }
             let trash = self.beside("trash");
@@ -1765,6 +1777,7 @@ mod tests {
                 told: RefCell::new(Vec::new()),
                 disk: None,
                 is_off: Cell::new(false),
+                goes_at_trash: Cell::new(false),
             }
         }
 
@@ -3454,6 +3467,74 @@ mod tests {
         test.nothing_waits_untold(&about);
     }
 
+    /// "in" as the only one on a disk.
+    fn one_on_a_disk() -> Test {
+        let mut test = two();
+        let disk = test.setup.beside("disk");
+        fs::create_dir(&disk).unwrap();
+        test.git("worktree move ../in ../disk/in");
+        test.rig.disk = Some(real(&disk));
+        test
+    }
+
+    #[test]
+    fn what_a_disk_had_is_known_as_it_goes_away_again() {
+        let mut test = one_on_a_disk();
+        let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+        let shown = test.shown(&["in"]);
+        test.rig.at(At::HasUnnamed, |rig| {
+            fs::rename(rig.beside("disk"), rig.beside("away")).unwrap();
+        });
+        let line = test.delete_shown(&shown).unwrap();
+        assert_eq!(line.pieces[0].left_out, None);
+        fs::rename(&away, &disk).unwrap();
+        let line = test.start().remove(0);
+        assert!(line.pieces[0].left_out.is_some());
+        fs::rename(&disk, &away).unwrap();
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        fs::rename(&away, &disk).unwrap();
+        test.rig.goes_at_trash.set(true);
+        assert!(test.cleaner().close(line.number).is_err());
+        test.rig.goes_at_trash.set(false);
+        assert_eq!(test.start(), std::slice::from_ref(&line));
+        fs::rename(&away, &disk).unwrap();
+        test.cleaner().close(line.number).unwrap();
+        assert!(test.setup.beside("trash/1-in/.env").exists());
+    }
+
+    #[test]
+    fn a_worktree_that_waits_on_a_disk_keeps_its_line_without_it() {
+        for has_left_out in [false, true] {
+            let mut test = one_on_a_disk();
+            let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
+            let shown = test.shown(&["in"]);
+            test.rig.at(At::TookOut, move |rig| {
+                fs::write(rig.beside("disk/in"), "").unwrap();
+                let entries = fs::read_dir(rig.beside("disk")).unwrap();
+                for entry in entries.map(|entry| entry.unwrap().path()) {
+                    if entry.join("1").is_dir() {
+                        fs::write(entry.join("1/new.txt"), "new\n").unwrap();
+                    }
+                }
+                if has_left_out {
+                    // git forgets it, and has its branch in another one.
+                    fs::remove_dir_all(rig.root.join(".git/worktrees/in")).unwrap();
+                    rig.git(&["worktree", "add", "-q", "../other", "in"]);
+                }
+            });
+            let line = test.delete_shown(&shown).unwrap();
+            cannot_come_back(&line, 0);
+            assert_eq!(line.pieces[0].left_out, None, "that is not for the trash");
+            fs::rename(&disk, &away).unwrap();
+            assert!(test.cleaner().close(line.number).is_err());
+            *test.rig.now.borrow_mut() += DAY * 31;
+            assert_eq!(test.start().len(), 1);
+            fs::rename(&away, &disk).unwrap();
+            assert!(test.cleaner().close(line.number).is_err());
+            test.nothing_waits_untold("");
+        }
+    }
+
     /// The line says where the worktree waits, and once it is closed nothing says so.
     #[test]
     fn a_worktree_that_waits_is_told_once_and_keeps_its_line() {
@@ -3610,6 +3691,8 @@ mod tests {
                 assert!(folder.join("target/debug/x").exists(), "{about}");
                 let status = test.setup.repo.git_in(&folder, "status --porcelain");
                 assert_eq!(status, "", "{about}");
+                let names = &line.pieces[0].left_out_names;
+                assert_eq!(*names, [".env"], "the others are back: {about}");
                 if is_closed {
                     test.cleaner().close(line.number).unwrap();
                     let trash = test.setup.beside("trash/1-in/.env");
