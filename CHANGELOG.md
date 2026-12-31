@@ -66,6 +66,7 @@
 
 ### Bug Fixes
 
+- A screen reader is told the right level for a row of the File Explorer. Each row was told as one level too deep
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from
 - On macOS a window that Lapce takes out of the Dock, as to ask about its unsaved text, comes to the front and has the keys. It stayed behind the app that was in front
