@@ -12,7 +12,6 @@ use super::{
     ReviewData, Step, beside,
     diff_marks::{DiffMarks, lines_of},
     done::Done,
-    file_tree::RowKey,
     mark::{Lines, Reviewed, ShownLines},
     mark_boxes::turned,
     reviewed::{AllReviewed, OnAll, Whole},
@@ -581,11 +580,19 @@ impl ReviewData {
             let Some(files) = review.main_split.common.marking.files.get() else {
                 return;
             };
-            if let Some(first) = files.first_open() {
-                review.shows_first.set(false);
-                if let Some(path) = first {
-                    Effect::untrack(|| review.go_to_row(&RowKey::File(path)));
-                }
+            let Some(first) = files.first_open() else {
+                return;
+            };
+            // The rows are there once it is read which folders are closed.
+            if first
+                .as_ref()
+                .is_some_and(|path| !review.rows().has_file(path))
+            {
+                return;
+            }
+            review.shows_first.set(false);
+            if let Some(path) = first {
+                Effect::untrack(|| review.go_to_file(path));
             }
         });
     }
@@ -636,7 +643,7 @@ impl ReviewData {
             return;
         };
         if is_in_the_panel {
-            return self.go_to_row(&RowKey::File(path));
+            return self.go_to_file(path);
         }
         if let Some(file) = self.file_in_review(&path)
             && let Some(diff) = self.open(&file)

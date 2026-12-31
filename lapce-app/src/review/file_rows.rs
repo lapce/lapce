@@ -294,6 +294,11 @@ impl FileRows {
         Some(key)
     }
 
+    /// Whether it is in the list, in a closed folder too, tracked.
+    pub(super) fn has_file(&self, path: &Path) -> bool {
+        self.read(|rows| rows.tree.file(path).is_some())
+    }
+
     fn set_closed(&self, folders: &[String], is_closed: bool) {
         if let Some(folds) = self.folds.get_untracked() {
             folds.set_closed(folders, is_closed);
@@ -343,6 +348,12 @@ impl ReviewData {
                 rows.known.replace(Some(front));
             }
         });
+    }
+
+    /// Goes to the row of a file, with the folders open that it is in, and opens it.
+    pub fn go_to_file(&self, path: PathBuf) {
+        self.rows.open_to(&path);
+        self.go_to_row(&RowKey::File(path));
     }
 
     /// Goes to a row of the list, and opens its file if it is one.

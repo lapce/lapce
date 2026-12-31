@@ -1569,6 +1569,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_click_closes_a_folder_and_brings_the_keys_there", crate::review_tree::a_click_closes_a_folder_and_brings_the_keys_there),
     Test::headless_only("space_marks_a_folder", crate::review_tree::space_marks_a_folder),
     Test::headless_only("space_on_a_folder_leaves_the_file_that_had_its_name", crate::review_tree::space_on_a_folder_leaves_the_file_that_had_its_name),
+    Test::headless_only("a_file_that_the_keys_are_brought_to_has_its_folder_open", crate::review_tree::a_file_that_the_keys_are_brought_to_has_its_folder_open),
     Test::headless_only("what_leads_into_a_closed_folder_opens_it", crate::review_tree::what_leads_into_a_closed_folder_opens_it),
     Test::headless_only("the_number_at_a_folder_goes_through_the_comments_in_it", crate::review_tree::the_number_at_a_folder_goes_through_the_comments_in_it),
     Test::headless_only("a_tab_that_comes_to_the_front_brings_the_keys_and_opens_no_folder", crate::review_tree::a_tab_that_comes_to_the_front_brings_the_keys_and_opens_no_folder),
