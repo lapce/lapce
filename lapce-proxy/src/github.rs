@@ -35,6 +35,8 @@ mod question;
 mod remotes;
 
 enum News {
+    /// The app has a window tab of the folder, and wants what is known already.
+    Opened,
     /// The app wants what is new at GitHub.
     Asked,
     /// Something in the repository is another.
@@ -53,9 +55,29 @@ impl AsksGithub {
         &self.bases
     }
 
-    /// The first one's `on_bases` is called each time that the branches stand on others.
+    /// Tells what is kept of GitHub's last answer, without asking for another.
+    pub fn opened(
+        &self,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+        on_bases: impl Fn() + Send + 'static,
+    ) {
+        self.send(News::Opened, workspace, core_rpc, on_bases);
+    }
+
     pub fn ask(
         &self,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+        on_bases: impl Fn() + Send + 'static,
+    ) {
+        self.send(News::Asked, workspace, core_rpc, on_bases);
+    }
+
+    /// The first one's `on_bases` is called each time that the branches stand on others.
+    fn send(
+        &self,
+        news_of: News,
         workspace: &Path,
         core_rpc: &CoreRpcHandler,
         on_bases: impl Fn() + Send + 'static,
@@ -74,7 +96,7 @@ impl AsksGithub {
             thread::spawn(move || run(&workspace, news, told));
             sender
         });
-        if let Err(err) = sender.send(News::Asked) {
+        if let Err(err) = sender.send(news_of) {
             tracing::error!("{err:?}");
         }
     }
@@ -124,7 +146,9 @@ fn run(workspace: &Path, news: Receiver<News>, mut told: Told) {
     while let Ok(first) = news.recv() {
         // Those that came while it was asking want one answer.
         let all: Vec<_> = [first].into_iter().chain(news.try_iter()).collect();
-        let is_asked = all.iter().any(|news| matches!(news, News::Asked));
+        let has = |of: fn(&News) -> bool| all.iter().any(of);
+        let is_asked = has(|news| matches!(news, News::Asked));
+        let is_opened = has(|news| matches!(news, News::Opened));
         let done = match is_asked {
             true => {
                 let before = told.repositories.clone();
@@ -134,12 +158,21 @@ fn run(workspace: &Path, news: Receiver<News>, mut told: Told) {
                 let ssh = SshHosts::default();
                 ask(&Gh::default(), &kept, workspace, ssh, before, &mut tell)
             }
+            false if is_opened => tell_kept(&kept, workspace, &mut told),
             false => matched_again(workspace, &mut told),
         };
         if let Err(err) = done {
             tracing::error!("{err:?}");
         }
     }
+}
+
+fn tell_kept(kept: &Kept, workspace: &Path, told: &mut Told) -> Result<()> {
+    let (repositories, branches) = bases::told_before(kept, workspace)?;
+    if !repositories.is_empty() {
+        told.tell(repositories, branches);
+    }
+    Ok(())
 }
 
 /// Without asking GitHub.

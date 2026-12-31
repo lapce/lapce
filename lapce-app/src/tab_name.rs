@@ -9,7 +9,6 @@ use floem::{
     unit::UnitExt,
     views::{Decorators, Label, Stack},
 };
-use lapce_rpc::source_control::WorkName;
 
 use crate::{
     app::tooltip_label,
@@ -17,6 +16,7 @@ use crate::{
     id::WindowTabId,
     panel::review_view::text_width,
     short_name::end_that_fits,
+    title_name::PrName,
     window_tab::WindowTabData,
     workspace::{LapceWorkspace, LapceWorkspaceType},
 };
@@ -28,6 +28,7 @@ pub struct TabName {
     is_branch: bool,
     /// The folder of a branch, where another tab has the same name.
     pub folder: Option<String>,
+    pr: Option<PrName>,
 }
 
 impl TabName {
@@ -35,20 +36,16 @@ impl TabName {
     pub fn all(tabs: &[Rc<WindowTabData>]) -> HashMap<WindowTabId, TabName> {
         let of = |tab: &Rc<WindowTabData>| {
             let folder = folder_of(&tab.workspace);
-            let branch = tab.review.work().flatten().and_then(|work| {
-                let WorkName::Branch(name) = work.name else {
-                    return None;
-                };
-                let name = name.strip_prefix("refs/heads/").unwrap_or(&name);
-                Some(with_machine(&tab.workspace, name))
-            });
+            let branch = tab.branch();
+            let branch = branch.map(|name| with_machine(&tab.workspace, &name));
             (folder.unwrap_or_else(|| "New Tab".to_string()), branch)
         };
         let names = Self::of_each(tabs.iter().map(of).collect());
-        tabs.iter()
-            .map(|tab| tab.window_tab_id)
-            .zip(names)
-            .collect()
+        let with_pr = |(tab, name): (&Rc<WindowTabData>, TabName)| {
+            let pr = tab.pull_request().as_ref().map(PrName::of);
+            (tab.window_tab_id, TabName { pr, ..name })
+        };
+        tabs.iter().zip(names).map(with_pr).collect()
     }
 
     fn of_each(tabs: Vec<(String, Option<String>)>) -> Vec<TabName> {
@@ -63,11 +60,13 @@ impl TabName {
                 folder: (times[&name] > 1).then_some(folder),
                 name,
                 is_branch: true,
+                pr: None,
             },
             None => TabName {
                 name: folder,
                 is_branch: false,
                 folder: None,
+                pr: None,
             },
         };
         tabs.into_iter().map(name).collect()
@@ -75,10 +74,10 @@ impl TabName {
 
     /// Under the pointer, for the folder at `path`.
     fn told(&self, path: &str) -> String {
-        match self.is_branch {
-            true => format!("{}\n{path}", self.name),
-            false => path.to_string(),
-        }
+        let name = self.is_branch.then(|| self.name.clone());
+        let pr = self.pr.as_ref().map(PrName::said);
+        let lines = [name, pr, Some(path.to_string())];
+        lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
     }
 
     /// For a screen reader.
@@ -195,6 +194,7 @@ impl IntoView for TabNameView {
 #[cfg(test)]
 mod tests {
     use super::{TabName, shown};
+    use crate::title_name::{PrName, PrState};
 
     #[test]
     fn a_long_branch_loses_its_front_and_the_folder_keeps_its_room() {
@@ -206,6 +206,7 @@ mod tests {
                 name,
                 is_branch: true,
                 folder,
+                pr: None,
             };
             shown(&name, room, |t| t.len() as f64 * 10.0)
         };
@@ -254,5 +255,15 @@ mod tests {
         };
         assert_eq!(told(Some("a/long/name")), "a/long/name\n/work/lapce");
         assert_eq!(told(None), "/work/lapce");
+        let mut name = TabName::of_each(vec![("lapce".into(), Some("fix".into()))]);
+        name[0].pr = Some(PrName {
+            number: 12,
+            state: PrState::Merged,
+            title: "Mend it".to_string(),
+        });
+        assert_eq!(
+            name[0].told("/work/lapce"),
+            "fix\n#12, merged: Mend it\n/work/lapce"
+        );
     }
 }

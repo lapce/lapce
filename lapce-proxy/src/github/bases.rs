@@ -115,13 +115,22 @@ fn bases_of(told: &[FromGithub], branches: &[OfBranch]) -> HashMap<String, Base>
     branches.iter().filter_map(of).collect()
 }
 
-/// Without a question to anybody, `ssh` neither.
 pub(super) fn kept(kept: &Kept, workspace: &Path) -> Result<Bases> {
+    let (told, matched) = told_before(kept, workspace)?;
+    Ok(Arc::new(bases_of(&told, &matched)))
+}
+
+/// What GitHub said last, and which branches it is of. Without a question to anybody, `ssh`
+/// neither.
+pub(super) fn told_before(
+    kept: &Kept,
+    workspace: &Path,
+) -> Result<(Vec<FromGithub>, Vec<OfBranch>)> {
     let files = WorkspaceRepository::of(workspace)?;
     let mut ssh = SshHosts::of_before(kept.hosts());
     let found = repositories(&files.repo, &mut ssh)?;
     let branches = branches(&files.repo, &found, &mut ssh)?;
     let told = with_parents(&found, &|found| kept.told(found, &branches));
     let matched = matched(&files.repo, &branches, &told);
-    Ok(Arc::new(bases_of(&told, &matched)))
+    Ok((told, matched))
 }
