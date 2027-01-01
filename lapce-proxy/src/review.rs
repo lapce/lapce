@@ -862,19 +862,21 @@ pub(crate) fn is_no_repository(err: &anyhow::Error) -> bool {
     git.is_some_and(|err| err.code() == ErrorCode::NotFound)
 }
 
+/// Its full name, its short one and its last commit.
+type DefaultBranch = (String, String, Oid);
+
 /// The branches that can be the default one: those that the remotes say are theirs, and those with a
-/// usual name. Each with its full name, its short one and its last commit, the one to take first
-/// where several are as near.
+/// usual name. The one to take first where several are as near comes first.
 pub(crate) fn all_default_branches(
     repo: &Repository,
-) -> Result<Vec<(String, String, Oid)>, git2::Error> {
+) -> Result<Vec<DefaultBranch>, git2::Error> {
     Ok(default_branches(repo)?.0)
 }
 
 /// With whether the commit of one is away.
 pub(crate) fn default_branches(
     repo: &Repository,
-) -> Result<(Vec<(String, String, Oid)>, bool), git2::Error> {
+) -> Result<(Vec<DefaultBranch>, bool), git2::Error> {
     let remotes = repo.remotes()?;
     let mut remotes: Vec<_> = remotes.iter().flatten().flatten().collect();
     remotes.sort_by_key(|name| *name != "origin");
@@ -892,7 +894,7 @@ pub(crate) fn default_branches(
         names.extend(remotes.iter().map(of));
         names.push(format!("refs/heads/{name}"));
     }
-    let mut found: Vec<(String, String, Oid)> = Vec::new();
+    let mut found: Vec<DefaultBranch> = Vec::new();
     let mut is_one_away = false;
     for name in names {
         let Ok(branch) = repo.find_reference(&name) else {
