@@ -85,7 +85,7 @@ pub fn work_of_each_kind() -> Fixture {
         &folder,
         "b.txt",
         "Go through the list by keys",
-        12 * MINUTE + 1,
+        2 * HOUR + 60,
     );
     branch(&folder, "work", "main");
     commit(&folder, "c.txt", "Work of the window", 50 * HOUR);
@@ -107,7 +107,7 @@ pub fn work_of_each_kind() -> Fixture {
 pub const LOOSE: &str =
     "loose: no branch, uncommitted changes, 1 added, 0 removed, now";
 pub const KEYS: &str = "review-keys: on review-panel, Go through the list by keys, \
-                    1 added, 0 removed, 12 minutes ago";
+                    1 added, 0 removed, 2 hours ago";
 pub const PANEL: &str =
     "review-panel: List the files, 1 added, 0 removed, 3 hours ago";
 pub const WORK: &str = "*work: Work of the window, This window, 1 added, 0 removed, \
@@ -180,7 +180,7 @@ pub fn the_panel_lists_branches_and_worktrees() {
     open_panel(&mut lapce);
     wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
     let o = lapce.wait_for("what is merged", |o| has_node(o, MERGED));
-    for text in ["12m", "3h", "2d", "on review-panel", "here", "no branch"] {
+    for text in ["2h", "3h", "2d", "on review-panel", "here", "no branch"] {
         let label = format!("Label value=\"{text}\"");
         assert!(has_node(&o, &label), "{text}: {o}");
     }
@@ -963,9 +963,18 @@ fn new_tab(lapce: &mut Lapce, folder: &Path) {
 }
 
 pub fn the_work_has_the_base_of_review_and_its_times_go_on() {
-    let mut lapce = start(work_of_each_kind());
+    let fixture = work_of_each_kind();
+    let folder = fixture.workspace().to_path_buf();
+    branch(&folder, "minutes", "main");
+    commit(&folder, "m.txt", "Minutes", 12 * MINUTE);
+    git_in(&folder, &["checkout", "-q", "work"]);
+    let mut lapce = start(fixture);
     open_panel(&mut lapce);
-    wait_for_rows(&mut lapce, "all", &[LOOSE, KEYS, PANEL, WORK]);
+    let minutes = |o: &str| {
+        let mut all = rows(o).into_iter();
+        all.find(|row| row.starts_with("minutes") && row.ends_with("minutes ago"))
+    };
+    lapce.wait_for("all", |o| minutes(o).is_some() && rows(o).len() == 5);
     assert_eq!(work_named(&lapce, "work").stands_on.short, "main");
     lapce.wait_until_app("the window's work", |lapce| {
         read_first_tab(lapce, |tab| tab.review.work().is_some())
@@ -982,12 +991,13 @@ pub fn the_work_has_the_base_of_review_and_its_times_go_on() {
         read_first_tab(lapce, |tab| tab.all_work.now.get_untracked())
     };
     let first = now(&lapce);
+    let as_it_was = minutes(&lapce.snapshot()).unwrap();
     for n in 1..=4 {
         pass_time(&mut lapce, 30_000);
         assert_eq!(now(&lapce), first + 30 * n);
     }
     let o = lapce.snapshot();
-    assert!(!o.contains("12 minutes ago"), "{o}");
+    assert!(minutes(&o).is_some_and(|row| row != as_it_was), "{o}");
     lapce.click_panel_switcher("File Explorer");
     lapce.settle();
     pass_time(&mut lapce, 90_000);

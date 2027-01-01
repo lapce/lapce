@@ -275,11 +275,11 @@ pub fn of_each_state() -> (Fixture, PathBuf) {
     std::fs::write(folder.join("heads"), heads.to_string()).unwrap();
 
     let mut elsewhere = pull_request(21, "elsewhere");
-    elsewhere["updatedAt"] = at(30 * 60 + 20).into();
+    elsewhere["updatedAt"] = at(60 * 60 + 120).into();
     elsewhere["baseRefName"] = "a-base".into();
     elsewhere["commits"] = checks("SUCCESS", 4);
     let mut theirs = pull_request(22, "theirs");
-    theirs["updatedAt"] = at(5 * 60 + 20).into();
+    theirs["updatedAt"] = at(60 * 60 + 60).into();
     theirs["author"]["login"] = "ann".into();
     theirs["headRepository"]["nameWithOwner"] = "ann/lapce".into();
     theirs["headRepositoryOwner"]["login"] = "ann".into();
@@ -293,17 +293,17 @@ pub fn of_each_state() -> (Fixture, PathBuf) {
 }
 
 const THEIRS: &str = "Pull request 22, The title of 22: by ann, theirs, \
-                      pull request only, 1 added, 2 removed, 5 minutes ago";
+                      pull request only, 1 added, 2 removed, 1 hour ago";
 const ELSEWHERE: &str = "Pull request 21, The title of 21: Checks passed, elsewhere, \
-                         on a-base, pull request only, 1 added, 2 removed, 30 minutes ago";
+                         on a-base, pull request only, 1 added, 2 removed, 1 hour ago";
 const KEYS_12: &str = "Pull request 12, The title of 12: Checks failed, \
                        1 commit not pushed, review-keys, on review-panel, \
-                       1 added, 0 removed, 12 minutes ago";
+                       1 added, 0 removed, 2 hours ago";
 const PANEL_13: &str = "Pull request 13, The title of 13: draft, Checks running, \
                         review-panel, 1 added, 0 removed, 3 hours ago";
 const SQUASHED_14: &str = "Pull request 14, The title of 14: merged, squashed, \
                            1 added, 0 removed, 1 day ago";
-pub const OF_ALL: [&str; 6] = [LOOSE, THEIRS, KEYS_12, ELSEWHERE, PANEL_13, WORK];
+pub const OF_ALL: [&str; 6] = [LOOSE, THEIRS, ELSEWHERE, KEYS_12, PANEL_13, WORK];
 
 pub fn a_pull_request_is_in_the_row_of_its_branch() {
     let (fixture, _) = of_each_state();

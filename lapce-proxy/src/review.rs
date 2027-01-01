@@ -412,7 +412,6 @@ impl Ids {
     }
 }
 
-/// The commit that the repository in `folder` is at.
 /// None without one, and for one that libgit2 never opens: another person's, or of a later kind.
 fn repository_in(folder: &Path) -> Result<Option<Repository>, git2::Error> {
     match Repository::open(folder) {

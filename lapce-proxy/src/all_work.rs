@@ -1416,17 +1416,18 @@ impl Looker {
         if !self.has_gaps {
             return;
         }
-        self.arrange_again(repo);
         for head in std::mem::take(&mut self.guessed) {
             self.begun.remove(&head);
         }
+        self.arrange_again(repo);
         self.find_begun(repo);
     }
 
     /// Without what cannot be read, if that is not all.
     fn arrange(&mut self, repo: &Repository, refs: &Refs) -> Result<()> {
         self.gaps.begin();
-        self.has_gaps = false;
+        // Where the work of one began is not found anew by this.
+        self.has_gaps = !self.guessed.is_empty();
         let Err(err) = self.arrange_all(repo, refs) else {
             return Ok(());
         };
@@ -3969,6 +3970,63 @@ mod tests {
         assert_eq!(all_of(&looker), all_of(&with_all));
     }
 
+    /// Where it began can be guessed, and then the rows are arranged for another reason.
+    #[test]
+    fn a_merged_branch_that_was_away_for_one_step_is_counted_from_where_it_began() {
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b picked");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        repo.add("more", 1);
+        repo.git(&format!("cherry-pick {picked}"));
+        repo.git("checkout -q -b merged");
+        repo.add("merged", 1);
+        repo.add("merged-more", 1);
+        repo.git("checkout -q main");
+        repo.add("between", 1);
+        repo.git("merge -q --no-ff --no-edit merged");
+        let all = repo.git("rev-list --all");
+        let other = repo.root.join(".git/refs/heads/other");
+        let mains =
+            ["main~1", "main~2"].map(|of| repo.git(&format!("rev-parse {of}")));
+        let set_other = |to: &str| fs::write(&other, format!("{to}\n")).unwrap();
+        set_other(&mains[1]);
+        let mut with_all = Looker::new(&repo.root);
+        with_all.see_all();
+        let expected = all_of(&with_all);
+        assert_eq!(expected.iter().filter(|work| work.is_merged).count(), 2);
+
+        for commit in all.lines() {
+            let [object, away] = object_of(&mut repo, commit);
+            for (step, moves) in (0..8).flat_map(|n| [(n, false), (n, true)]) {
+                set_other(&mains[0]);
+                let mut looker = Looker::new(&repo.root);
+                for n in 0..8 {
+                    if n == step {
+                        fs::rename(&object, &away).unwrap();
+                    }
+                    match n {
+                        0 => drop(looker.look_at_branches()),
+                        _ => drop(looker.go_on(&|| false)),
+                    }
+                    if n == step {
+                        fs::rename(&away, &object).unwrap();
+                    }
+                }
+                while looker.go_on(&|| false) != Done::All {}
+                if moves {
+                    set_other(&mains[1]);
+                }
+                for _ in 0..4 {
+                    look(&mut looker, false);
+                }
+                let about = format!("{commit} at {step}, {moves}");
+                assert_eq!(all_of(&looker), expected, "{about}");
+                assert!(!looker.has_gaps, "{about}");
+            }
+        }
+    }
+
     /// Its count is known by then, so nothing but the names needs the text.
     #[test]
     fn a_file_is_renamed_though_its_old_text_was_away_as_the_new_one_came() {
@@ -4252,7 +4310,8 @@ mod tests {
         repo.add("d", 1);
         repo.git("checkout -q main");
         repo.git("merge -q --no-ff --no-edit merged");
-        let from = format!("file://{}", repo.root.display());
+        let from = repo.root.display().to_string().replace('\\', "/");
+        let from = format!("file:///{}", from.trim_start_matches('/'));
         repo.git(&format!("clone -q --depth 2 {from} ../shallow"));
         let shallow = repo.root.with_file_name("shallow");
         repo.git_in(&shallow, "checkout -q -b in main^2");
