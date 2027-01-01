@@ -6,6 +6,7 @@ pub mod clean_up;
 pub mod cli;
 pub mod disk;
 pub mod dispatch;
+mod git_opens;
 mod github;
 #[cfg(windows)]
 mod job;

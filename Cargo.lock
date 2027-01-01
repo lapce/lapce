@@ -3357,6 +3357,7 @@ dependencies = [
  "lapce-core",
  "lapce-rpc",
  "libc",
+ "libgit2-sys",
  "locale_config",
  "lsp-types",
  "notify 5.2.0",
