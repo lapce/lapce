@@ -13,8 +13,8 @@ use lapce_rpc::source_control::WorkContent;
 use sha2::{Digest, Sha256};
 
 use super::{
-    COUNTED_AT_MOST, Change, Count, Kind, Stamp, commit_of, is_binary, is_converted,
-    without_cr,
+    COUNTED_AT_MOST, Change, Count, Kind, Stamp, commit_of, if_there, is_binary,
+    is_converted, repository_in, without_cr,
 };
 use crate::dispatch::{WorkspaceRepository, is_taken_as_unchanged};
 
@@ -96,7 +96,7 @@ fn id_on_disk(
     }
     if stamp.kind.is_dir() {
         // One without a commit has none.
-        return Ok(commit_of(&on_disk).unwrap_or(Oid::ZERO_SHA1));
+        return Ok(commit_of(&on_disk)?.unwrap_or(Oid::ZERO_SHA1));
     }
     anyhow::ensure!(stamp.kind.is_file(), "{} is no file", on_disk.display());
     if stamp.len > LARGEST_HASHED {
@@ -141,10 +141,12 @@ pub(super) fn id_from_patch(patch: &Patch) -> Result<Oid, git2::Error> {
 }
 
 /// Whether the folder at `path` is a worktree of the same repository, which is no part of this one.
-fn is_worktree_of_it(files: &WorkspaceRepository, path: &Path) -> bool {
-    let real = |repo: &Repository| repo.commondir().canonicalize().ok();
-    let other = Repository::open(files.path_of(path)).ok();
-    other.is_some_and(|other| real(&other) == real(&files.repo))
+fn is_worktree_of_it(files: &WorkspaceRepository, path: &Path) -> Result<bool> {
+    let real = |repo: &Repository| repo.commondir().canonicalize();
+    Ok(match repository_in(&files.path_of(path))? {
+        Some(other) => real(&other)? == real(&files.repo)?,
+        None => false,
+    })
 }
 
 /// The files that make up what a piece of work is known by.
@@ -180,7 +182,7 @@ impl<'a> Content<'a> {
         if change.is_repository
             && change.old.is_none()
             && !is_in_git
-            && is_worktree_of_it(self.files, path)
+            && is_worktree_of_it(self.files, path)?
         {
             return Ok(());
         }
@@ -271,7 +273,8 @@ impl<'a> Content<'a> {
             }
             let runs = repo.config()?.get_bool("core.fileMode").unwrap_or(true);
             for path in paths {
-                let was = tree.as_ref().and_then(|tree| tree.get_path(&path).ok());
+                let was = tree.as_ref().map(|tree| if_there(tree.get_path(&path)));
+                let was = was.transpose()?.flatten();
                 let was = was.map(|was| (was.filemode() as u32, was.id()));
                 let now = self.now(index, &path, was.is_some(), runs)?;
                 if was != now {
@@ -300,12 +303,15 @@ impl<'a> Content<'a> {
         };
         if stamp.kind.is_dir() {
             let on_disk = self.files.path_of(path);
-            let is_part = Repository::open(&on_disk).is_ok()
+            let is_part = repository_in(&on_disk)?.is_some()
                 && (is_in_head
                     || staged.is_some()
-                    || !is_worktree_of_it(self.files, path));
-            let commit = is_part.then(|| commit_of(&on_disk));
-            return Ok(commit.map(|of| (REPOSITORY, of.unwrap_or(Oid::ZERO_SHA1))));
+                    || !is_worktree_of_it(self.files, path)?);
+            if !is_part {
+                return Ok(None);
+            }
+            let commit = commit_of(&on_disk)?.unwrap_or(Oid::ZERO_SHA1);
+            return Ok(Some((REPOSITORY, commit)));
         }
         self.paths.insert(path.to_path_buf());
         let id = self.on_disk.id(self.files, path, stamp)?;

@@ -59,7 +59,7 @@ pub(crate) fn logging() -> (Handle<Targets>, Option<WorkerGuard>) {
 }
 
 /// What goes into the log file.
-fn log_file_targets() -> Targets {
+pub(crate) fn log_file_targets() -> Targets {
     Targets::new()
         .with_target("lapce_app", LevelFilter::DEBUG)
         .with_target("lapce_proxy", LevelFilter::DEBUG)

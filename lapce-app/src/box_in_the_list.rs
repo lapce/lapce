@@ -1,14 +1,17 @@
 //! The box of reviewed work in the list of all work, which Space sets and takes off.
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
+    path::PathBuf,
     rc::{Rc, Weak},
 };
 
 use floem::reactive::{SignalGet, SignalUpdate};
 use lapce_rpc::{
+    RpcError,
     proxy::ProxyResponse,
-    source_control::{ListedWork, ReadAt, WorkFiles, WorkId},
+    source_control::{ListedWork, ReadAt, WorkContent, WorkFiles, WorkId},
 };
 
 use crate::{
@@ -24,9 +27,23 @@ use crate::{
 const NOT_HERE: &str = "Its lines are not here yet. Open it first.";
 const HAS_CHANGED: &str =
     "It has changed. Press Space again to mark it as reviewed.";
+const CANNOT_BE_COMPARED: &str = "Its changes can't be read, so nothing is marked.";
 
-const CANNOT_BE_READ: &str =
-    "One of its files can't be read. Open it to review the others.";
+fn cannot_be_read(files: &[PathBuf], work: &WorkId) -> String {
+    let which = match files {
+        [file] => file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+        _ => format!("{} files", files.len()),
+    };
+    let what = match work {
+        WorkId::Branch(_) => "branch",
+        WorkId::Worktree(_) => "worktree",
+    };
+    format!("{which} can't be read. Open the {what} to review its other files.")
+}
 
 /// A Space in the list.
 struct Turned {
@@ -61,6 +78,22 @@ struct Asked {
     what: Whole,
     /// The lines that the person has seen, in the row or in a Review since.
     lines: Vec<String>,
+    /// Whether the row had any to see.
+    is_counted: bool,
+}
+
+impl Asked {
+    /// `looked` is what was read in a Review since the row was told.
+    fn new(what: Whole, work: &ListedWork, looked: Option<String>) -> Self {
+        let lines = work.content.iter().map(|of| of.lines.clone());
+        let lines: Vec<_> = lines.chain(looked).collect();
+        Self {
+            what,
+            // One without either can have a file that cannot be read.
+            is_counted: work.lines.is_some() || !lines.is_empty(),
+            lines,
+        }
+    }
 }
 
 /// Those of a list, the last one at the end.
@@ -120,10 +153,10 @@ impl TurnedBoxes {
     fn keep(
         &self,
         number: u64,
-        files: Option<WorkFiles>,
+        files: Result<Option<WorkFiles>, RpcError>,
         kept: Option<KeptOfRepository>,
         seen: Seen,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Cow<'static, str>> {
         let asked = self.0.borrow().boxes.iter().find_map(|of| match &of.did {
             Did::Asked(asked) if of.number == number => {
                 Some((of.work.clone(), asked.clone()))
@@ -133,23 +166,34 @@ impl TurnedBoxes {
         let Some((work, asked)) = asked else {
             return Ok(());
         };
+        let Ok(files) = files else {
+            self.remove(number);
+            return Err(CANNOT_BE_COMPARED.into());
+        };
         let (Some(files), Some(kept)) = (files, kept) else {
             self.remove(number);
             return Ok(());
         };
-        if !asked.lines.contains(&files.content.lines) {
+        let has_changed = |of: &WorkContent| !asked.lines.contains(&of.lines);
+        if files.content.as_ref().is_some_and(has_changed) {
             self.remove(number);
-            return Err(HAS_CHANGED);
+            return match asked.is_counted {
+                true => Err(HAS_CHANGED.into()),
+                false => Ok(()),
+            };
         }
-        let count = files.files.len();
-        let content = Content::from(&files.content);
+        let unread = FilesThen::left_out(&files);
+        if asked.what == Whole::Mark && !unread.is_empty() {
+            self.remove(number);
+            return Err(cannot_be_read(&unread, &work).into());
+        }
+        let Some(content) = &files.content else {
+            self.remove(number);
+            return Ok(());
+        };
+        let content = Content::from(content);
         let content = (asked.what == Whole::Mark).then_some(content);
-        let files = FilesThen::from_work(files);
-        if asked.what == Whole::Mark && files.0.files.len() < count {
-            self.remove(number);
-            return Err(CANNOT_BE_READ);
-        }
-        let before = kept.review(&work, content, Some(files));
+        let before = kept.review(&work, content, Some(FilesThen::from_work(files)));
         kept.look([seen]);
         let act = kept.has_acted(&work);
         let did = Did::Kept(Box::new(IsKept {
@@ -207,12 +251,10 @@ impl WindowTabData {
             return;
         }
         let Some(work) = &row.git else {
-            self.all_work.note.set(Some(NOT_HERE));
+            self.all_work.note.set(Some(NOT_HERE.into()));
             return;
         };
-        let (Some(content), Some(kept)) =
-            (&work.content, self.all_work.kept.get_untracked())
-        else {
+        let Some(kept) = self.all_work.kept.get_untracked() else {
             return;
         };
         let turned = &self.all_work.turned;
@@ -228,12 +270,7 @@ impl WindowTabData {
         let looked = kept.looked(&work.id);
         let looked = looked.filter(|looked| looked.is_after(work.read, now));
         let looked = looked.and_then(|looked| looked.content);
-        let lines = [content.lines.clone()].into_iter();
-        let lines = lines.chain(looked.map(|of| of.lines));
-        let asked = Asked {
-            what,
-            lines: lines.collect(),
-        };
+        let asked = Asked::new(what, work, looked.map(|of| of.lines));
         let open = self
             .open_review_of(work)
             .filter(|open| asked.lines.contains(&open.content.lines));
@@ -321,8 +358,12 @@ impl WindowTabData {
         let all_work = self.all_work.clone();
         let id = work.id.clone();
         let number = all_work.turned.push(row, id.clone(), Did::Asked(asked));
-        let send = self.scope.create_sender(move |files: Option<WorkFiles>| {
-            let now = files.as_ref().map(|of| (of.content.clone(), of.read));
+        let send = self.scope.create_sender(move |files: Result<_, RpcError>| {
+            let now = files.as_ref().ok().and_then(|of: &Option<WorkFiles>| {
+                let of = of.as_ref()?;
+                let content = of.content.clone()?;
+                Some((content, of.read))
+            });
             let seen = now.as_ref().map(|(of, read)| (Content::from(of), *read));
             let seen = all_work.seen(&id, seen);
             let kept = all_work.kept.get_untracked();
@@ -337,11 +378,11 @@ impl WindowTabData {
             .proxy
             .work_files(work.id.clone(), true, move |answer| {
                 send(match answer {
-                    Ok(ProxyResponse::WorkFiles { work }) => work,
-                    Ok(_) => None,
+                    Ok(ProxyResponse::WorkFiles { work }) => Ok(work),
+                    Ok(_) => Ok(None),
                     Err(err) => {
                         tracing::error!("{err:?}");
-                        None
+                        Err(err)
                     }
                 });
             });
@@ -399,11 +440,11 @@ impl WindowTabData {
 mod tests {
     use floem::reactive::{Scope, SignalWith};
     use lapce_rpc::source_control::{
-        FileDiff, ListedWork, ReadAt, ReviewBase, StandsOn, WorkContent, WorkFile,
-        WorkFiles, WorkId, WorkName,
+        ChangedLines, FileDiff, ListedWork, ReadAt, ReviewBase, StandsOn,
+        WorkContent, WorkFile, WorkFiles, WorkId, WorkName,
     };
 
-    use super::{Asked, CANNOT_BE_READ, Did, HAS_CHANGED, TurnedBoxes};
+    use super::{Asked, Did, HAS_CHANGED, TurnedBoxes, cannot_be_read};
     use crate::{
         all_work::RowId,
         review::{
@@ -441,10 +482,10 @@ mod tests {
 
     fn files(lines: &str) -> Option<WorkFiles> {
         Some(WorkFiles {
-            content: WorkContent {
+            content: Some(WorkContent {
                 lines: lines.to_string(),
                 state: String::new(),
-            },
+            }),
             read: ReadAt::default(),
             root: "/repo".into(),
             commit: None,
@@ -466,6 +507,32 @@ mod tests {
     }
 
     #[test]
+    fn a_row_without_lines_and_content_shows_nothing_that_can_be_another_since() {
+        let content = files("seen").unwrap().content;
+        let lines = Some(ChangedLines {
+            added: 1,
+            removed: 0,
+        });
+        let row = |lines, content| ListedWork {
+            lines,
+            content,
+            ..work("a")
+        };
+        for (row, looked, is_counted) in [
+            (row(None, None), None, false),
+            (row(lines, None), None, true),
+            (row(None, content), None, true),
+            (row(None, None), Some("seen".to_string()), true),
+        ] {
+            let has_content = row.content.is_some() || looked.is_some();
+            let asked = Asked::new(Whole::Mark, &row, looked);
+            assert_eq!(asked.is_counted, is_counted);
+            let seen = asked.lines.iter().any(|lines| lines == "seen");
+            assert_eq!(seen, has_content);
+        }
+    }
+
+    #[test]
     fn answers_can_come_in_another_order_than_the_questions() {
         let disk = tempfile::tempdir().unwrap();
         let cx = Scope::new();
@@ -481,6 +548,7 @@ mod tests {
             let asked = Asked {
                 what: Whole::Mark,
                 lines: lines.to_vec(),
+                is_counted: true,
             };
             turned.push(RowId::Work(id.clone()), id, Did::Asked(asked))
         };
@@ -492,7 +560,7 @@ mod tests {
                 pull_request: PullRequestThen::NotTold,
             };
             let files = lines.and_then(files);
-            turned.keep(number, files, Some(kept.clone()), seen)
+            turned.keep(number, Ok(files), Some(kept.clone()), seen)
         };
         let last = || turned.0.borrow().boxes.last().map(|of| of.row.clone());
 
@@ -527,35 +595,60 @@ mod tests {
 
         // Lines that nobody has seen.
         let other = ask("b");
-        assert_eq!(keep(other, Some("written since")), Err(HAS_CHANGED));
+        assert_eq!(keep(other, Some("written since")), Err(HAS_CHANGED.into()));
         assert_eq!(reviewed(&kept), ["a"]);
         assert_eq!(turned.0.borrow().boxes.len(), count + 1);
 
         // A file that cannot be read has no mark.
-        let of_file = |what: Whole| {
+        let of_files = |what: Whole, names: &[&str]| {
             let id = work("b").id;
             let lines = vec!["b".to_string()];
-            let asked = Did::Asked(Asked { what, lines });
+            let asked = Did::Asked(Asked {
+                what,
+                lines,
+                is_counted: true,
+            });
             let number = turned.push(RowId::Work(id.clone()), id, asked);
             let mut files = files("b").unwrap();
-            files.files.push(WorkFile {
-                diff: FileDiff::Added("/repo/closed".into()),
+            files.files.extend(names.iter().map(|name| WorkFile {
+                diff: FileDiff::Added(format!("/repo/src/{name}").into()),
                 texts: None,
                 not_committed: None,
-            });
+            }));
             let seen = Seen {
                 id: work("b").id,
                 content: None,
                 read_at: 0,
                 pull_request: PullRequestThen::NotTold,
             };
-            turned.keep(number, Some(files), Some(kept.clone()), seen)
+            turned.keep(number, Ok(Some(files)), Some(kept.clone()), seen)
         };
-        assert_eq!(of_file(Whole::Mark), Err(CANNOT_BE_READ));
+        let rest = "can't be read. Open the branch to review its other files.";
+        for (names, which) in [
+            (&["closed.rs"][..], "closed.rs"),
+            (&["a", "b", "c"], "3 files"),
+        ] {
+            let why = format!("{which} {rest}");
+            assert_eq!(of_files(Whole::Mark, names), Err(why.into()));
+        }
+        let id = WorkId::Worktree("/tree".into());
+        let why = "a can't be read. Open the worktree to review its other files.";
+        assert_eq!(cannot_be_read(&["/tree/a".into()], &id), why);
         assert_eq!(reviewed(&kept), ["a"]);
         assert_eq!(turned.0.borrow().boxes.len(), count + 1);
-        assert_eq!(of_file(Whole::TakeOff), Ok(()));
+        assert_eq!(of_files(Whole::TakeOff, &["closed.rs"]), Ok(()));
         assert_eq!(turned.0.borrow().boxes.len(), count + 2);
+
+        // Nothing was counted yet, and is now.
+        let asked = Asked {
+            what: Whole::Mark,
+            lines: Vec::new(),
+            is_counted: false,
+        };
+        let id = work("b").id;
+        let number = turned.push(RowId::Work(id.clone()), id, Did::Asked(asked));
+        assert_eq!(keep(number, Some("b")), Ok(()));
+        assert_eq!(reviewed(&kept), ["a"]);
 
         // One that brings nothing leaves nothing to take back.
         let gone = ask("b");

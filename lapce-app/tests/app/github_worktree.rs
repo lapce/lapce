@@ -11,8 +11,10 @@ use std::{
 };
 
 use crate::{
+    branch_search::FIELD,
     branches_panel::{
-        beside, commit, folders, give_keys_to_the_panel, open_panel, wait_for_rows,
+        at, beside, commit, folders, give_keys_to_the_panel, open_panel,
+        wait_for_rows,
     },
     driver::{Fixture, Lapce, has_node},
     github::{OF_ALL, of_each_state, pull_request, push},
@@ -254,7 +256,17 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     // One's own, from the tab that is there now.
     open_panel(&mut lapce);
     lapce.wait_for("21", |o| rows(o).iter().any(|row| row.contains(" 21,")));
-    go_to(&mut lapce, "Pull request 21,");
+    lapce.click_node(FIELD);
+    lapce.type_text("title");
+    lapce.settle();
+    let is_21 = |name: &str| name.starts_with("Pull request 21,");
+    for _ in 0..5 {
+        if at(&mut lapce).is_some_and(|name| is_21(&name)) {
+            break;
+        }
+        lapce.press_key("ArrowDown", &[]);
+        lapce.settle();
+    }
     lapce.press_key("Enter", &[]);
     let asked = "Label value=\"Make a worktree for #21?\"";
     lapce.wait_for("the question", |o| has_node(o, asked));
@@ -264,6 +276,19 @@ pub fn a_pull_request_gets_a_worktree_once_a_person_says_yes() {
     assert_eq!(git_in(&place, &["rev-parse", "HEAD"]).trim(), ours);
     let follows = git_in(&folder, &["config", "branch.elsewhere.merge"]);
     assert_eq!(follows.trim(), "refs/heads/elsewhere");
+
+    // The keys of that tab are at the same work still.
+    send(&mut lapce, LapceWorkbenchCommand::PreviousWindowTab);
+    lapce.wait_for("the row of its branch", |o| {
+        let rows = rows(o);
+        let its = rows.iter().find(|row| is_21(row));
+        its.is_some_and(|its| !its.contains("pull request only"))
+    });
+    lapce.click_node(FIELD);
+    lapce.press_key("Escape", &[]);
+    lapce.settle();
+    let at = at(&mut lapce).unwrap();
+    assert!(is_21(&at), "{at}");
 }
 
 pub fn a_pull_request_whose_branch_is_here_gets_a_worktree_of_that() {

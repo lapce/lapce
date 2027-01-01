@@ -219,8 +219,8 @@ pub struct WorkContent {
 /// A piece of work as it is at one moment, against the base that it has by itself.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkFiles {
-    /// The one of [`ListedWork`].
-    pub content: WorkContent,
+    /// The one of [`ListedWork`], None too where one of `files` cannot be read.
+    pub content: Option<WorkContent>,
     pub read: ReadAt,
     /// The folder that the paths of `files` are in.
     pub root: PathBuf,

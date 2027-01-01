@@ -368,6 +368,17 @@ enum Begins<'a> {
     AtMatch,
 }
 
+/// `item`, or what it is now if it was a pull request that has a branch here since.
+fn followed(item: &Item, items: &[Item], all_work: &AllWorkData) -> Item {
+    let its_work = match item {
+        Item::Work(RowId::PullRequest(id)) if !items.contains(item) => {
+            all_work.work_with(id)
+        }
+        _ => None,
+    };
+    its_work.map_or_else(|| item.clone(), |id| Item::Work(RowId::Work(id)))
+}
+
 /// Where the keys are: at `wanted`, or where that was if it has gone.
 fn at(
     items: &[Item],
@@ -378,10 +389,12 @@ fn at(
     let place = |of: &Item| items.iter().position(|item| item == of);
     let last = items.len().checked_sub(1)?;
     let is_work = |item: &Item| matches!(item, Item::Work(_));
+    let own = || match begins_at {
+        Begins::AtOwn(own) => place(&Item::Work(own?.clone())),
+        Begins::AtMatch => None,
+    };
     let at = match (wanted, begins_at) {
-        (None, Begins::AtOwn(own)) => own
-            .and_then(|own| place(&Item::Work(own.clone())))
-            .unwrap_or(0),
+        (None, Begins::AtOwn(_)) => own().unwrap_or(0),
         (None, Begins::AtMatch) if before.is_none_or(|(_, of)| !is_work(of)) => {
             items.iter().position(is_work).unwrap_or(0)
         }
@@ -389,6 +402,7 @@ fn at(
             .and_then(place)
             .or_else(|| before.and_then(|(_, item)| place(item)))
             .or(before.map(|(at, _)| *at))
+            .or_else(own)
             .unwrap_or(0),
     }
     .min(last);
@@ -769,6 +783,7 @@ impl IntoView for WorkList {
         let clean_up = self.tab.clean_up.clone();
         let can_clean_up = Memo::new(move |_| clean_up.has_any());
         let wanted = self.wanted;
+        let all_work = self.tab.all_work.clone();
         let used_keys = RwSignal::new(0_usize);
         type At = (Option<Query>, Option<(usize, Item)>);
         let at = Memo::new(move |before: Option<&At>| {
@@ -776,11 +791,15 @@ impl IntoView for WorkList {
             items.with(|(query, items)| {
                 let before = before.filter(|(of, _)| of == query);
                 let before = before.and_then(|(_, at)| at.as_ref());
+                let now = |item: &Item| followed(item, items, &all_work);
+                let before = before.map(|(at, item)| (*at, now(item)));
+                let wanted = wanted.as_ref().map(now);
                 let begins_at = match query {
                     Some(_) => Begins::AtMatch,
                     None => Begins::AtOwn(own.as_ref()),
                 };
-                (query.clone(), at(items, before, wanted.as_ref(), begins_at))
+                let at = at(items, before.as_ref(), wanted.as_ref(), begins_at);
+                (query.clone(), at)
             })
         });
         let focus = self.tab.common.focus;
@@ -941,6 +960,15 @@ impl IntoView for WorkList {
         let it = self.clone();
         self.moves.on(move |to| {
             let step = match to {
+                Move::Stay => {
+                    let (query, at) = at.get_untracked();
+                    // It may begin at the window's own row, wherever that goes.
+                    if let (Some(_), Some((_, item))) = (query, at) {
+                        it.wanted.set(Some(item));
+                        used_keys.update(|used| *used += 1);
+                    }
+                    return;
+                }
                 Move::Anew => {
                     it.wanted.set(None);
                     // For a list that was scrolled away from what is the first match still.
@@ -2727,6 +2755,10 @@ mod tests {
         assert_eq!(gone, Some((1, of("b"))), "the last there is");
         let later = at(&items("n b a"), gone.as_ref(), Some(&of("c")), first);
         assert_eq!(later, Some((1, of("b"))), "it stays with that one");
+        // As a search is emptied that has found what is not shown without it.
+        let hidden = at(&all, None, Some(&of("x")), own_b);
+        assert_eq!(hidden, Some((1, of("b"))));
+        assert_eq!(at(&all, None, Some(&of("x")), first), Some((0, of("a"))));
 
         let with_more = |names: &str| {
             let shown = Shown {

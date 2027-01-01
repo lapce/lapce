@@ -19,7 +19,7 @@ use crate::{
     review::Step,
     text_field::{Composed, TextField},
     window_tab::{Focus, WindowTabData},
-    work_search,
+    work_search::{self, Query},
 };
 
 /// What the field does to the list under it.
@@ -29,6 +29,8 @@ pub(super) enum Move {
     Enter,
     /// To where a list begins that is searched for something else.
     Anew,
+    /// Nowhere, as the list is about to be searched for nothing.
+    Stay,
 }
 
 /// What the button of the cross has beside its icon, and what stands between it and the field's end.
@@ -122,8 +124,12 @@ impl IntoView for SearchField {
         let change = {
             let moves = moves.clone();
             Rc::new(move |now: String| {
+                let is_emptied = Query::from_text(&now).is_none();
                 Effect::batch(|| {
-                    if work_search::write(search, now) {
+                    if is_emptied {
+                        moves.go(Move::Stay);
+                    }
+                    if work_search::write(search, now) && !is_emptied {
                         moves.go(Move::Anew);
                     }
                 });

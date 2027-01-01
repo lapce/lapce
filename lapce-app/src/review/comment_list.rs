@@ -139,11 +139,11 @@ impl NoteInPanel {
 
     /// Over another list than those of Review.
     pub fn over(
-        note: impl Fn() -> Option<&'static str> + 'static,
+        note: impl Fn() -> Option<Cow<'static, str>> + 'static,
         config: ReadSignal<Arc<LapceConfig>>,
     ) -> Self {
         Self {
-            note: Memo::new(move |_| note().map(Cow::Borrowed)),
+            note: Memo::new(move |_| note()),
             is_of_files: true,
             config,
         }

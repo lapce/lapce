@@ -15,6 +15,7 @@ use floem::{
 };
 use lapce_core::directory::Directory;
 use lapce_rpc::file::PathObject;
+use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{filter::Targets, reload::Handle};
 
@@ -115,6 +116,10 @@ impl HeadlessLapce {
         crate::app::register_vendored_fonts();
         let tracing_handle =
             LOGGING.get_or_init(crate::app::logging::logging).0.clone();
+        // Each look of the list, which a test that fails tells of.
+        let targets = crate::app::logging::log_file_targets()
+            .with_target("lapce_proxy::all_work", LevelFilter::TRACE);
+        tracing_handle.reload(targets).expect("the log's filter");
         let db = Arc::new(
             LapceDb::new().expect("Lapce's database in the profile folder"),
         );

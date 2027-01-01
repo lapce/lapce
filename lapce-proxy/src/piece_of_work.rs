@@ -73,13 +73,18 @@ pub(crate) struct Entry {
 
 /// The entries of a log, the last one first. A branch can have none.
 pub(crate) fn log_of(repo: &Repository, name: &str) -> Vec<Entry> {
+    read_log(repo, name).unwrap_or_default()
+}
+
+pub(crate) fn read_log(
+    repo: &Repository,
+    name: &str,
+) -> Result<Vec<Entry>, git2::Error> {
     // To read a log that is not there makes it, and git then writes one that nobody wants.
-    if !repo.reference_has_log(name).unwrap_or(false) {
-        return Vec::new();
+    if !repo.reference_has_log(name)? {
+        return Ok(Vec::new());
     }
-    let Ok(log) = repo.reflog(name) else {
-        return Vec::new();
-    };
+    let log = repo.reflog(name)?;
     let entry = |entry: git2::ReflogEntry| Entry {
         old: entry.id_old(),
         new: entry.id_new(),
@@ -87,7 +92,7 @@ pub(crate) fn log_of(repo: &Repository, name: &str) -> Vec<Entry> {
         words: String::from_utf8_lossy(entry.message_bytes().unwrap_or_default())
             .into_owned(),
     };
-    log.iter().map(entry).collect()
+    Ok(log.iter().map(entry).collect())
 }
 
 fn before(

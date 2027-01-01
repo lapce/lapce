@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-const FIELD: &str = "TextInput \"Search branches and pull requests\"";
+pub const FIELD: &str = "TextInput \"Search branches and pull requests\"";
 const LIST: &str = "ListBox \"Branches and Pull Requests\"";
 const CROSS: &str = "Button \"Clear Search\"";
 
@@ -276,6 +276,43 @@ pub fn each_way_into_the_search_and_out_of_it() {
     assert!(!has_node(&lapce.snapshot(), FIELD), "the panel is closed");
 }
 
+pub fn the_keys_stay_at_their_row_as_the_search_is_emptied() {
+    let mut lapce = start(work_of_each_kind());
+    open_panel(&mut lapce);
+    let all = [LOOSE, KEYS, PANEL, WORK];
+    wait_for_rows(&mut lapce, "all", &all);
+    move_pointer(&lapce, 700.0, 600.0);
+    lapce.press_key("/", &[]);
+    for way in ["Escape", "the cross", "Backspace"] {
+        lapce.type_text("w");
+        wait_for_rows(&mut lapce, way, &[KEYS, PANEL, WORK, WENT_IN]);
+        lapce.press_key("ArrowDown", &[]);
+        lapce.settle();
+        assert_eq!(at(&mut lapce).as_deref(), Some("review-panel"));
+        match way {
+            "the cross" => lapce.click_node(CROSS),
+            key => lapce.press_key(key, &[]),
+        }
+        wait_for_rows(&mut lapce, way, &all);
+        has_the_keys(&mut lapce, FIELD, way);
+        assert_eq!(at(&mut lapce).as_deref(), Some("review-panel"), "{way}");
+    }
+    // Also at the first match, which no key went to.
+    lapce.type_text("w");
+    wait_for_rows(&mut lapce, "with a w", &[KEYS, PANEL, WORK, WENT_IN]);
+    assert_eq!(at(&mut lapce).as_deref(), Some("review-keys"));
+    lapce.press_key("Escape", &[]);
+    wait_for_rows(&mut lapce, "all", &all);
+    assert_eq!(at(&mut lapce).as_deref(), Some("review-keys"));
+    // It is under a head that is closed again.
+    lapce.type_text("went");
+    wait_for_rows(&mut lapce, "what is merged", &[WENT_IN]);
+    assert_eq!(at(&mut lapce).as_deref(), Some("went-in"));
+    lapce.press_key("Escape", &[]);
+    wait_for_rows(&mut lapce, "all", &all);
+    assert_eq!(at(&mut lapce).as_deref(), Some("work"));
+}
+
 pub fn the_heads_are_open_and_counted_under_a_search() {
     let pages = json!({ "first": page(100, 12, None) });
     let (fixture, _) = with_pages(&pages, 12);
@@ -379,13 +416,13 @@ pub fn a_search_asks_for_nothing_that_nobody_waits_for() {
         lapce.settle();
         assert!(!asked("b"), "{why}");
     };
-    // One of the first page. The row that asks as it comes in sight is not under it.
+    // The first of the first page, where the keys stay. The row that asks as it comes in sight is not under it.
     lapce.click_node("ListBoxOption \"77 pull requests by others\"");
     lapce.wait_until_app("the first page", |lapce| known(lapce) == 30);
     lapce.settle();
     lapce.click_node(FIELD);
-    lapce.type_text("#100");
-    lapce.wait_for("the one", |o| numbers(o) == [100]);
+    lapce.type_text("#129");
+    lapce.wait_for("the one", |o| numbers(o) == [129]);
     pass_time(&mut lapce, 400);
     lapce.settle();
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -619,7 +656,7 @@ pub fn the_order_stands_still_under_a_search() {
         let name = |row: String| row.split(':').next().unwrap().to_string();
         rows(o).into_iter().map(name).collect()
     };
-    commit(&panel, "a.txt", "More files", -20);
+    commit(&panel, "a.txt", "More files", -1200);
     let o = lapce.wait_for("its title", |o| o.contains("More files"));
     assert_eq!(names(&o), ["review-keys", "review-panel"]);
     lapce.press_key("Escape", &[]);
@@ -649,6 +686,17 @@ pub fn the_row_of_the_search_is_brought_in_sight() {
     lapce.wait_for("some", |o| head(o, "30 of 77 by others"));
     let first = at(&mut lapce);
     assert!(first.is_some(), "a text brings the first one in sight");
+    // Emptied before the next page is asked for, whose rows would come in sight too.
+    lapce.press_key("Escape", &[]);
+    lapce.send_ime(Ime::Commit("#110".to_string()));
+    lapce.wait_for("the one", |o| numbers(o) == [110]);
+    lapce.press_key("Escape", &[]);
+    lapce.wait_for("all", |o| numbers(o).len() > 1);
+    lapce.settle();
+    let its = at(&mut lapce);
+    assert!(its.is_some_and(|name| name.starts_with("Pull request 110,")));
+    lapce.send_ime(Ime::Commit("of-1".to_string()));
+    lapce.wait_for("some", |o| head(o, "30 of 77 by others"));
 
     for _ in 0..40 {
         lapce.press_key("ArrowDown", &[]);

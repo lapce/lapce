@@ -3,14 +3,14 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use floem::reactive::SignalWith;
 use floem_store::Store;
 use lapce_rpc::source_control::{
-    PieceOfWork, ReadAt, TextIds, WorkBefore, WorkContent, WorkFiles, WorkId,
-    WorkName, text_id,
+    FileDiff, PieceOfWork, ReadAt, TextIds, WorkBefore, WorkContent, WorkFile,
+    WorkFiles, WorkId, WorkName, text_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -128,17 +128,21 @@ pub struct FilesThen {
 }
 
 impl FilesThen {
-    /// With the texts that are not committed. What cannot be read or has a name that is no text is
-    /// left out, as it can have no mark.
+    /// The files that can have no mark, as they cannot be read or have a name that is no text.
+    pub fn left_out(work: &WorkFiles) -> Vec<PathBuf> {
+        let is_out = |file: &&WorkFile| {
+            file.texts.is_none() || names_of(&work.root, &file.diff).is_none()
+        };
+        let files = work.files.iter().filter(is_out);
+        files.map(|file| file.diff.path().clone()).collect()
+    }
+
+    /// With the texts that are not committed, but without what is [`Self::left_out`].
     pub fn from_work(work: WorkFiles) -> (Self, HashMap<String, String>) {
         let mut not_committed = HashMap::new();
         let files = work.files.into_iter().filter_map(|file| {
             let texts = file.texts?;
-            let path = name_in(&work.root, file.diff.path())?;
-            let base_path = match old_path(&file.diff) {
-                old if old == file.diff.path() => None,
-                old => Some(name_in(&work.root, old)?),
-            };
+            let (path, base_path) = names_of(&work.root, &file.diff)?;
             let uncommitted = file.not_committed.and_then(|text| {
                 let id = texts[NEW].clone()?;
                 not_committed.insert(id.clone(), text);
@@ -158,6 +162,16 @@ impl FilesThen {
         };
         (then, not_committed)
     }
+}
+
+/// The name of a file, and the one that it has in the base if that is another.
+fn names_of(root: &Path, diff: &FileDiff) -> Option<(String, Option<String>)> {
+    let path = name_in(root, diff.path())?;
+    let base_path = match old_path(diff) {
+        old if old == diff.path() => None,
+        old => Some(name_in(root, old)?),
+    };
+    Some((path, base_path))
 }
 
 /// A changed file as it was reviewed.

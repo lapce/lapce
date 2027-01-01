@@ -20,8 +20,8 @@ use std::{
 use anyhow::{Context, Result};
 use git2::{
     AttrCheckFlags, AttrValue, Delta, Diff, DiffDelta, DiffFile, DiffFindOptions,
-    DiffOptions, ErrorCode, FileMode, Index, IndexEntryExtendedFlag, IndexEntryFlag,
-    ObjectType, Oid, Patch, Repository, Tree,
+    DiffOptions, ErrorClass, ErrorCode, FileMode, Index, IndexEntryExtendedFlag,
+    IndexEntryFlag, ObjectType, Oid, Patch, Repository, Tree,
 };
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
@@ -40,7 +40,7 @@ use crate::dispatch::{
     index_entry, is_taken_as_unchanged,
 };
 use crate::{
-    all_work::{Looker, Settled, commit_named, fork_point},
+    all_work::{Looker, Reads, Settled, commit_named, fork_point},
     github::{Bases, LastBases},
     piece_of_work::{name_of, piece_of_work},
 };
@@ -403,7 +403,7 @@ impl Ids {
             (Some(new), None) => {
                 let path = files.path_of(new);
                 Some(match path.symlink_metadata().ok()?.is_dir() {
-                    true => commit_of(&path)?.to_string(),
+                    true => commit_of(&path).ok()??.to_string(),
                     false => self.of_file(&path)?,
                 })
             }
@@ -412,11 +412,27 @@ impl Ids {
     }
 }
 
-/// The commit that the repository in `folder` is at.
-fn commit_of(folder: &Path) -> Option<Oid> {
-    let head = Repository::open(folder).ok()?;
-    let head = head.head().ok()?;
-    Some(head.peel_to_commit().ok()?.id())
+/// None without one, and for one that libgit2 never opens: another person's, or of a later kind.
+fn repository_in(folder: &Path) -> Result<Option<Repository>, git2::Error> {
+    match Repository::open(folder) {
+        Err(err)
+            if err.code() == ErrorCode::Owner
+                || err.class() == ErrorClass::Repository =>
+        {
+            Ok(None)
+        }
+        found => if_there(found),
+    }
+}
+
+/// That of the repository in `folder`. None without a repository or a commit.
+fn commit_of(folder: &Path) -> Result<Option<Oid>, git2::Error> {
+    let Some(repo) = repository_in(folder)? else {
+        return Ok(None);
+    };
+    let head = if_there(repo.head())?;
+    let commit = head.map(|head| head.peel_to_commit()).transpose()?;
+    Ok(commit.map(|commit| commit.id()))
 }
 
 fn id_of_blob(repo: &Repository, blob: Oid) -> Result<String> {
@@ -730,6 +746,7 @@ fn find_named(
         return Ok(Ok(found(Some(tip), false)));
     };
     let key = (head, full, tip);
+    let mut is_certain = true;
     let parting = match partings.known.get(&key) {
         Some(parting) => *parting,
         None => {
@@ -737,10 +754,16 @@ fn find_named(
             {
                 partings.found += 1;
             }
-            fork_point(repo, head, &key.1, tip)?
+            let repo = Reads::new(repo);
+            let parting = fork_point(&repo, head, &key.1, tip)?;
+            is_certain = !repo.has_failed();
+            parting
         }
     };
-    partings.known = HashMap::from([(key, parting)]);
+    partings.known = match is_certain {
+        true => HashMap::from([(key, parting)]),
+        false => HashMap::new(),
+    };
     Ok(Ok(found(Some(parting.unwrap_or(tip)), parting.is_some())))
 }
 
@@ -833,6 +856,45 @@ pub(crate) fn name_of_default(full: &str) -> &str {
     }
 }
 
+/// The lines in the log of what fails. Each is there once, and not again while it fails in the same way.
+#[derive(Default)]
+pub(crate) struct Failing {
+    before: HashSet<String>,
+    now: HashSet<String>,
+}
+
+impl Failing {
+    /// The next time begins. What does not fail in it is told again if it fails after that.
+    pub(crate) fn begin(&mut self) {
+        self.before = std::mem::take(&mut self.now);
+    }
+
+    pub(crate) fn says(&mut self, line: String) {
+        if !self.before.contains(&line) && !self.now.contains(&line) {
+            tracing::debug!("{line}");
+        }
+        self.now.insert(line);
+    }
+}
+
+/// None for what is not there, as a branch or a path. An object that git does not find is an error: it
+/// can be there the next time.
+pub(crate) fn if_there<T>(
+    found: Result<T, git2::Error>,
+) -> Result<Option<T>, git2::Error> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(err)
+            if [ErrorCode::NotFound, ErrorCode::UnbornBranch]
+                .contains(&err.code())
+                && err.class() != ErrorClass::Odb =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// What earlier looks found of files that are the same since.
 #[derive(Default)]
 pub(crate) struct Seen {
@@ -844,6 +906,9 @@ pub(crate) struct Seen {
     /// By the path that a file has now, or had.
     counts: HashMap<PathBuf, (Sides, Count)>,
     on_disk: OnDisk,
+    /// Whether the last look could not read something, so that the next can find more.
+    pub(crate) has_failed: bool,
+    pub(crate) failing: Failing,
     #[cfg(test)]
     counted: usize,
 }
@@ -1035,6 +1100,8 @@ fn compare(
     };
 
     let counts = std::mem::take(&mut seen.counts);
+    seen.has_failed = false;
+    seen.failing.begin();
     let sides_of =
         |old: Option<Oid>, new: Option<&Path>, kept: Option<Oid>| -> Sides {
             let kept = kept.or_else(|| staged_id(new?));
@@ -1078,7 +1145,31 @@ fn compare(
         pair(&mut changes, renamed.map(|pair| (pair, None)).collect());
     } else {
         let texts = std::mem::take(&mut seen.texts);
-        seen.texts = texts_of_the_new(files, &unpaired, texts);
+        let odb = repo.odb()?;
+        let mut sizes = BTreeSet::new();
+        for side in &unpaired {
+            let (Side::Old(path, id, mode) | Side::Kept(path, id, mode)) = side
+            else {
+                continue;
+            };
+            if *mode == FileMode::Commit {
+                continue;
+            }
+            // Too many are paired by their texts alone.
+            match odb.read_header(*id) {
+                Ok((size, _)) if matches!(side, Side::Old(..)) => {
+                    sizes.insert(size as u64);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    seen.failing.says(format!("{}: {err}", path.display()));
+                    seen.has_failed = true;
+                }
+            }
+        }
+        let has_all;
+        (seen.texts, has_all) = texts_of_the_new(files, &unpaired, &sizes, texts);
+        seen.has_failed |= !has_all;
         let same = same_texts(&unpaired, &seen.texts);
         let mut renamed: Vec<_> = same
             .into_iter()
@@ -1101,7 +1192,8 @@ fn compare(
             };
             let diff = diff_of_those_alike(repo, tree.as_ref(), news, &left)
                 .unwrap_or_else(|err| {
-                    tracing::debug!("no renames: {err}");
+                    seen.failing.says(format!("no renames: {err}"));
+                    seen.has_failed = true;
                     None
                 });
             let place = |at| Place::Alike { is_kept, at };
@@ -1134,6 +1226,7 @@ fn compare(
         let is_counted = n < COUNTED_AT_MOST;
         let known = count_of(change.path(), sides)
             .filter(|count| count.is_counted || !is_counted);
+        let mut has_failed = false;
         let count = match known {
             Some(count) => count,
             None => {
@@ -1167,12 +1260,16 @@ fn compare(
                     None => count_texts(files, change),
                 }
                 .unwrap_or_else(|err| {
-                    tracing::debug!("{}: {err}", change.path().display());
+                    let path = change.path().display();
+                    seen.failing.says(format!("{path}: {err}"));
+                    has_failed = true;
                     NOT_COUNTED
                 })
             }
         };
-        if !sides.1.is_some_and(|stamp| stamp.can_mislead()) {
+        seen.has_failed |= has_failed;
+        // git moves its objects now and then, and the next look can find the same one.
+        if !has_failed && !sides.1.is_some_and(|stamp| stamp.can_mislead()) {
             seen.counts
                 .insert(change.path().to_path_buf(), (sides, count));
         }
@@ -1182,7 +1279,9 @@ fn compare(
             if let Some(of) = &mut content
                 && let Err(err) = of.add(change, &count, is_in_git)
             {
-                tracing::debug!("{}: {err}", change.path().display());
+                let path = change.path().display();
+                seen.failing.says(format!("{path}: {err}"));
+                seen.has_failed = true;
                 content = None;
             }
             // What is on disk is no part of another commit.
@@ -1205,17 +1304,24 @@ fn compare(
     changed.sort_by(|a, b| a.diff.path().cmp(b.diff.path()));
     let content = content.and_then(|mut content| {
         let head = match now {
-            Now::Disk => repo.head().ok().and_then(|head| head.target()),
-            Now::Commit(commit) => Some(commit),
+            Now::Disk => if_there(repo.head()).map(|head| head?.target()),
+            Now::Commit(commit) => Ok(Some(commit)),
         };
         let on_disk = on_disk.as_ref().map(|on_disk| (&index, on_disk));
-        let state = content.state(head, on_disk).unwrap_or_else(|err| {
-            tracing::debug!("{err}");
+        let state = head.map_err(anyhow::Error::from);
+        let state = state.and_then(|head| content.state(head, on_disk));
+        let state = state.unwrap_or_else(|err| {
+            seen.failing.says(err.to_string());
+            seen.has_failed = true;
             None
         });
         Some(content.done(state?))
     });
     seen.on_disk = on_disk_ids;
+    if seen.has_failed {
+        seen.unpaired.clear();
+        seen.renamed.clear();
+    }
     if to.is_none() {
         // The next one with the same `files` finds it as git has it.
         index.read(true)?;
@@ -1417,10 +1523,9 @@ fn count_lines(
     let is_repository = change.kind == Kind::Renamed || new == FileMode::Commit;
     if change.kept.is_none() && was_repository && is_repository {
         // git has the commit alone, whatever else is changed in there.
-        let commit = Repository::open(files.path_of(change.path()))
-            .and_then(|repo| repo.head()?.peel_to_commit().map(|head| head.id()));
+        let commit = commit_of(&files.path_of(change.path()))?;
         let old = change.old.as_ref().map(|(_, id)| *id);
-        let is_same = commit.ok() == old;
+        let is_same = commit == old;
         let changed = usize::from(!is_same);
         return Ok(Count {
             id_of_lines: None,
@@ -1777,49 +1882,44 @@ fn unpaired(files: &WorkspaceRepository, changes: &[Change]) -> Vec<Side> {
 }
 
 /// The text of each new file that can be one of the deleted ones by its size. Those that nobody
-/// ignored can be many, and are not to be read.
+/// ignored can be many, and are not to be read. Gives too whether all could be read.
 fn texts_of_the_new(
     files: &WorkspaceRepository,
     unpaired: &[Side],
+    sizes: &BTreeSet<u64>,
     mut seen: HashMap<PathBuf, (Stamp, Oid)>,
-) -> HashMap<PathBuf, (Stamp, Oid)> {
-    let Ok(odb) = files.repo.odb() else {
-        return HashMap::new();
-    };
-    let sizes: BTreeSet<u64> = unpaired
-        .iter()
-        .filter_map(|side| match side {
-            Side::Old(_, id, _) => Some(odb.read_header(*id).ok()?.0 as u64),
-            _ => None,
-        })
-        .collect();
+) -> (HashMap<PathBuf, (Stamp, Oid)>, bool) {
     let config = files.repo.config();
     // On Windows by default. The text in git is shorter by a byte for each line.
     let has_crlf = config
         .and_then(|config| config.get_string("core.autocrlf"))
         .is_ok_and(|value| value == "input" || value == "true");
-    let read = |path: &Path, stamp: Stamp| -> Option<Oid> {
+    let read = |path: &Path, stamp: Stamp| -> Result<Option<Oid>> {
         let on_disk = files.path_of(path);
+        let id_from = |text: &[u8]| Oid::hash_object(ObjectType::Blob, text);
         if stamp.kind.is_symlink() {
-            let to = fs::read_link(on_disk).ok()?.into_os_string();
-            return Oid::hash_object(ObjectType::Blob, to.as_encoded_bytes()).ok();
+            let to = fs::read_link(on_disk)?.into_os_string();
+            return Ok(Some(id_from(to.as_encoded_bytes())?));
         }
         if !stamp.kind.is_file() {
-            return None;
+            return Ok(None);
         }
         let can_be_shorter = has_crlf
             && stamp.len <= LARGEST_COUNTED as u64
             && sizes.range(stamp.len / 2..stamp.len).next().is_some();
         if can_be_shorter {
-            let text = fs::read(&on_disk).ok()?;
+            let text = fs::read(&on_disk)?;
             if !is_binary(&text) {
-                return Oid::hash_object(ObjectType::Blob, &without_cr(&text)).ok();
+                return Ok(Some(id_from(&without_cr(&text))?));
             }
         }
-        let has_a_size = sizes.contains(&stamp.len);
-        has_a_size.then(|| Oid::hash_file(ObjectType::Blob, on_disk).ok())?
+        if !sizes.contains(&stamp.len) {
+            return Ok(None);
+        }
+        Ok(Some(Oid::hash_file(ObjectType::Blob, on_disk)?))
     };
-    unpaired
+    let mut has_all = true;
+    let texts = unpaired
         .iter()
         .filter_map(|side| {
             let Side::New(path, Some(stamp)) = side else {
@@ -1828,11 +1928,15 @@ fn texts_of_the_new(
             let known = seen.remove(path).filter(|(seen, _)| seen == stamp);
             let id = match known {
                 Some((_, id)) if !stamp.can_mislead() => id,
-                _ => read(path, *stamp)?,
+                _ => read(path, *stamp).unwrap_or_else(|_| {
+                    has_all = false;
+                    None
+                })?,
             };
             Some((path.clone(), (*stamp, id)))
         })
-        .collect()
+        .collect();
+    (texts, has_all)
 }
 
 /// `text` with the line ends that git keeps.

@@ -882,7 +882,8 @@ impl Lapce {
                 self.snapshot()
             ),
             Waited::NeverHeld => panic!(
-                "{what} did not happen in {bound:?}; last settled outline:\n{last}"
+                "{what} did not happen in {bound:?}; last settled outline:\n{last}{}",
+                self.looks_of_the_proxy()
             ),
         }
     }
@@ -897,7 +898,10 @@ impl Lapce {
             Waited::NeverSettled(pending) => {
                 panic!("{what}: Lapce did not settle in {bound:?}; {pending}")
             }
-            Waited::NeverHeld => panic!("{what} did not happen in {bound:?}"),
+            Waited::NeverHeld => panic!(
+                "{what} did not happen in {bound:?}{}",
+                self.looks_of_the_proxy()
+            ),
         }
     }
 
@@ -924,7 +928,8 @@ impl Lapce {
             }
             Waited::NeverHeld => {
                 let tell = tell(self);
-                panic!("{what} did not happen in {bound:?}{tell}")
+                let looks = self.looks_of_the_proxy();
+                panic!("{what} did not happen in {bound:?}{tell}{looks}")
             }
         }
     }
@@ -941,6 +946,34 @@ impl Lapce {
                 )
             }
             Waited::NeverHeld => {}
+        }
+    }
+
+    /// The last lines of the log on how the proxy has read the repository.
+    fn looks_of_the_proxy(&self) -> String {
+        const OF: [&str; 2] = ["lapce_proxy::all_work", "lapce_proxy::review"];
+        const AT_MOST: usize = 50;
+        // Another thread writes them.
+        std::thread::sleep(Duration::from_millis(200));
+        let logs = std::fs::read_dir(self.fixture.profile().join("data/logs"));
+        let mut logs: Vec<_> = logs
+            .into_iter()
+            .flatten()
+            .filter_map(|log| Some(log.ok()?.path()))
+            .collect();
+        logs.sort();
+        let texts = logs.iter().filter_map(|log| std::fs::read(log).ok());
+        let text: String = texts
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .collect();
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| OF.iter().any(|of| line.contains(of)))
+            .collect();
+        let last = &lines[lines.len().saturating_sub(AT_MOST)..];
+        match last.is_empty() {
+            true => String::new(),
+            false => format!("\nlast of the proxy's log:\n{}", last.join("\n")),
         }
     }
 
