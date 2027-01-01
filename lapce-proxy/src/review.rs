@@ -247,7 +247,12 @@ impl Reviews {
         loop {
             // Who waits can be not at the lock yet as it is let go of, and each step reads something.
             if !is_waited_for() {
-                match work.settle(&is_waited_for) {
+                let settled = work.settle(&is_waited_for).unwrap_or_else(|err| {
+                    has_failed = true;
+                    work.lines.says(format!("{err:?}"));
+                    Some(false)
+                });
+                match settled {
                     Some(false) => {
                         let looker = work.looker.as_ref();
                         if has_failed || looker.is_some_and(Looker::has_failed) {
@@ -735,23 +740,19 @@ impl Work {
 
     /// Whether the work stands on something else than it was taken to. None if it stopped before that
     /// was found out.
-    fn settle(&mut self, is_to_stop: &dyn Fn() -> bool) -> Option<bool> {
+    fn settle(&mut self, is_to_stop: &dyn Fn() -> bool) -> Result<Option<bool>> {
         let (Some(looker), Some(found)) = (&mut self.looker, &mut self.stands_on)
         else {
-            return Some(false);
+            return Ok(Some(false));
         };
-        Some(match looker.settle(is_to_stop) {
-            Ok(Settled::Stopped) => return None,
-            Ok(Settled::On(Some(now))) if now != found.on => {
+        Ok(match looker.settle(is_to_stop)? {
+            Settled::Stopped => None,
+            Settled::On(Some(now)) if now != found.on => {
                 found.on = now;
                 found.head = None;
-                true
+                Some(true)
             }
-            Ok(_) => false,
-            Err(err) => {
-                self.lines.says(format!("{err:?}"));
-                false
-            }
+            Settled::On(_) => Some(false),
         })
     }
 }
@@ -2247,7 +2248,7 @@ pub(crate) fn settled(workspace: &Path) -> Review {
     let mut work = Work::default();
     let automatic = ReviewBase::Automatic;
     let first = review(workspace, &automatic, &mut work).unwrap();
-    let has_changed = work.settle(&|| false).unwrap();
+    let has_changed = work.settle(&|| false).unwrap().unwrap();
     let last = review(workspace, &automatic, &mut work).unwrap();
     assert!(has_changed || first == last, "{first:?} {last:?}");
     last
@@ -2391,7 +2392,7 @@ mod tests {
         fn review(&mut self, base: &ReviewBase) -> Result<Review, ReviewError> {
             let first = review(self.folder.path(), base, &mut self.work);
             match *base == ReviewBase::Automatic
-                && self.work.settle(&|| false).unwrap()
+                && self.work.settle(&|| false).unwrap().unwrap()
             {
                 true => review(self.folder.path(), base, &mut self.work),
                 false => first,
@@ -4542,6 +4543,26 @@ mod tests {
         assert!(super::is_on_a_branch_of_its_own(&git));
     }
 
+    /// The review itself does not read it again.
+    #[test]
+    fn a_branch_that_cannot_be_read_is_looked_at_again_and_logged_once() {
+        let repo = Repo::with(&["a.txt"]);
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Arc::new(Reviews::default());
+        reviews.want(Some(ReviewBase::Automatic));
+        let look = || reviews.look(repo.folder.path(), &core_rpc);
+        look();
+        let (_log, lines) = lines_in_the_log();
+        repo.write(".git/packed-refs", "no refs\n");
+        assert!(!reviews.is_to_look_again.load(Ordering::SeqCst));
+        look();
+        assert!(last_review(&core_rpc).unwrap().is_ok());
+        assert_eq!(lines(), 1);
+        assert!(reviews.is_to_look_again.load(Ordering::SeqCst));
+        (0..3).for_each(|_| look());
+        assert_eq!(lines(), 1);
+    }
+
     #[test]
     fn the_piece_of_work_is_told_once_it_can_be_read() {
         let repo = Repo::with(&["a.txt"]);
@@ -4569,8 +4590,16 @@ mod tests {
     #[test]
     fn a_guess_about_a_chosen_base_is_looked_at_again_by_time() {
         let repo = Repo::with(&["a.txt"]);
-        let middle: Vec<_> =
-            (0..30).map(|n| repo.commit(&format!("main {n}"))).collect();
+        // In the same second git walks them in any order.
+        let began = super::seconds_since_1970() - 3600;
+        let middle = (0..30).map(|n| {
+            let args = ["commit", "-q", "--allow-empty", "-m", "main"];
+            let mut commit = repo.command(&args, None);
+            commit.env("GIT_COMMITTER_DATE", format!("{} +0000", began + n * 60));
+            assert!(commit.start_for_output().unwrap().status.success());
+            repo.git(&["rev-parse", "HEAD"])
+        });
+        let middle: Vec<_> = middle.collect();
         repo.git(&["checkout", "-q", "-b", "base"]);
         repo.write("x.txt", lines("x.txt"));
         let x = repo.commit("x");
