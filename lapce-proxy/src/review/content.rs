@@ -16,7 +16,9 @@ use super::{
     COUNTED_AT_MOST, Change, Count, Kind, Stamp, commit_of, if_there, is_binary,
     is_converted, repository_in, without_cr,
 };
-use crate::dispatch::{WorkspaceRepository, is_taken_as_unchanged};
+use crate::dispatch::{
+    WorkspaceRepository, is_taken_as_unchanged, is_worktree_of_it,
+};
 
 /// Stands in each id of lines. Another way to make one takes another.
 const VERSION: &str = "2";
@@ -140,15 +142,6 @@ pub(super) fn id_from_patch(patch: &Patch) -> Result<Oid, git2::Error> {
     Oid::hash_object(ObjectType::Blob, &lines)
 }
 
-/// Whether the folder at `path` is a worktree of the same repository, which is no part of this one.
-fn is_worktree_of_it(files: &WorkspaceRepository, path: &Path) -> Result<bool> {
-    let real = |repo: &Repository| repo.commondir().canonicalize();
-    Ok(match repository_in(&files.path_of(path))? {
-        Some(other) => real(&other)? == real(&files.repo)?,
-        None => false,
-    })
-}
-
 /// The files that make up what a piece of work is known by.
 pub(super) struct Content<'a> {
     files: &'a WorkspaceRepository,
@@ -171,21 +164,8 @@ impl<'a> Content<'a> {
         }
     }
 
-    /// `is_in_git` says whether the index, or the commit that is looked at, has a file at its path.
-    pub(super) fn add(
-        &mut self,
-        change: &Change,
-        count: &Count,
-        is_in_git: bool,
-    ) -> Result<()> {
+    pub(super) fn add(&mut self, change: &Change, count: &Count) -> Result<()> {
         let path = change.path();
-        if change.is_repository
-            && change.old.is_none()
-            && !is_in_git
-            && is_worktree_of_it(self.files, path)?
-        {
-            return Ok(());
-        }
         let kind = match change.kind {
             Kind::Added => "new",
             Kind::Deleted => "deleted",
@@ -306,7 +286,7 @@ impl<'a> Content<'a> {
             let is_part = repository_in(&on_disk)?.is_some()
                 && (is_in_head
                     || staged.is_some()
-                    || !is_worktree_of_it(self.files, path)?);
+                    || !is_worktree_of_it(self.files, path));
             if !is_part {
                 return Ok(None);
             }
