@@ -1214,18 +1214,8 @@ impl Looker {
         self.fill_gaps(&files.repo);
         // One that could not be compared is tried once more.
         let mut is_tried = false;
-        while let Some(n) = self.own_row() {
-            let lower = self.row_below(n);
-            let lowest = lower.and_then(|lower| self.row_below(lower));
-            let all = [Some(n), lower, lowest];
-            let all = all.into_iter().flatten().filter_map(|n| {
-                let row = &self.rows[n];
-                match (row.merged, row.head) {
-                    (Merged::ByContentOf(tip), Some(head)) => Some((head, tip)),
-                    _ => None,
-                }
-            });
-            let all: Vec<_> = all.collect();
+        loop {
+            let all = self.to_compare_for_own();
             let is_known = |of: &&_| self.is_in_by_content.contains_key(*of);
             let unknown = all.iter().find(|of| !is_known(of)).copied();
             let next = unknown.or_else(|| {
@@ -1245,9 +1235,30 @@ impl Looker {
         Ok(Settled::On(self.own_stands_on(&files.repo)))
     }
 
-    /// Whether another look can find more though nothing has changed.
+    /// Whether [`Self::settle`] can find more though nothing has changed.
     pub(crate) fn has_failed(&self) -> bool {
-        self.is_one_away || self.has_gaps || !self.not_compared.is_empty()
+        // What is not for the workspace's own work, as of a commit that it was at, is not tried again.
+        let own = self.to_compare_for_own();
+        self.is_one_away
+            || self.has_gaps
+            || self.longest_not_compared(&own).is_some()
+    }
+
+    /// The last commits of the workspace's own work and of what it stands on, each with that of the
+    /// default branch that can have all of it.
+    fn to_compare_for_own(&self) -> Vec<(Oid, Oid)> {
+        let own = self.own_row();
+        let lower = own.and_then(|own| self.row_below(own));
+        let lowest = lower.and_then(|lower| self.row_below(lower));
+        let all = [own, lower, lowest].into_iter().flatten();
+        let all = all.filter_map(|n| {
+            let row = &self.rows[n];
+            match (row.merged, row.head) {
+                (Merged::ByContentOf(tip), Some(head)) => Some((head, tip)),
+                _ => None,
+            }
+        });
+        all.collect()
     }
 
     fn longest_not_compared(&self, all: &[(Oid, Oid)]) -> Option<(Oid, Oid)> {
@@ -4102,6 +4113,31 @@ pub(crate) mod tests {
             fs::rename(&away, &object).unwrap();
             looker.look_at_branches().unwrap();
             assert!(!looker.is_one_away, "{checkout}");
+        }
+    }
+
+    #[test]
+    fn what_was_not_compared_for_work_that_went_on_has_not_failed() {
+        for goes_on in ["", "commit -q --allow-empty -m more", "checkout -q main"] {
+            let mut repo = Repo::new();
+            repo.git("checkout -q -b picked");
+            let picked = repo.add("picked", 1);
+            repo.git("checkout -q main");
+            repo.add("main", 1);
+            repo.git(&format!("cherry-pick {picked}"));
+            repo.git("checkout -q picked");
+            let mut looker = Looker::new(&repo.root);
+            let [object, away] = object_of(&mut repo, "main^:main");
+            fs::rename(&object, &away).unwrap();
+            looker.settle(&|| false).unwrap();
+            assert!(looker.has_failed());
+            assert!(!looker.not_compared.is_empty());
+            fs::rename(&away, &object).unwrap();
+            if !goes_on.is_empty() {
+                repo.git(goes_on);
+            }
+            looker.settle(&|| false).unwrap();
+            assert!(!looker.has_failed(), "{goes_on}");
         }
     }
 
