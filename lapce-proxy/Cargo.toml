@@ -90,9 +90,13 @@ test-support = []
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 notify = { workspace = true }
 
+# The one that git2 has, for what git2 does not pass on.
+[target.'cfg(windows)'.dependencies]
+libgit2-sys = { version = "0.18", default-features = false }
+
 [target.'cfg(windows)'.dependencies.windows-sys]
 workspace = true
-features  = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"]
+features  = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"]
 
 # An older one does not say that macOS refuses a stream, and compares times by the second.
 [target.'cfg(target_os = "macos")'.dependencies]

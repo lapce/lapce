@@ -1580,6 +1580,8 @@ impl ProxyHandler for Dispatcher {
 
 impl Dispatcher {
     pub fn new(core_rpc: CoreRpcHandler, proxy_rpc: ProxyRpcHandler) -> Self {
+        #[cfg(windows)]
+        crate::git_opens::share_with_git();
         let plugin_rpc =
             PluginCatalogRpcHandler::new(core_rpc.clone(), proxy_rpc.clone());
 

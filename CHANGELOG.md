@@ -154,6 +154,7 @@
 - Fix a renamed file in Source Control and the explorer: it goes by its new name and tells the old one, and Discard Changes takes it back to the old name. It did nothing, or put another file in the trash that had come to the old path
 - Fix Source Control with a folder open that is inside a repository: files were listed under wrong paths, Discard Changes could put another file in the trash, and an editor's change marks could compare with another file. Its list now also follows what is saved and discarded above the folder, and commits and branches made in a terminal
 - Fix the old side of a diff that looked like an empty file, with every line as new, when git could not read the file's old text: it says so now
+- Fix `git gc` in a terminal failing now and then on Windows with "Permission denied" while Lapce reads the repository
 - Fix an open diff of Source Control that compared with the commit before the last after a commit, and an editor's change marks that did after a commit of a part of its changes
 - Copy Remote File Url works on a branch without an upstream, and on the old side of a diff it links to the commit that is shown
 - The status bar shows the line, the column and the language on the old side of a diff too
