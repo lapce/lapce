@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -40,7 +40,10 @@ use crate::dispatch::{
     index_entry, is_taken_as_unchanged,
 };
 use crate::{
-    all_work::{Looker, Reads, Settled, commit_named, fork_point},
+    all_work::{
+        Looker, PAUSE as LEAST_PAUSE, Reads, Settled, commit_named, fork_point,
+        pause_after,
+    },
     github::{Bases, LastBases},
     piece_of_work::{name_of, piece_of_work},
 };
@@ -62,6 +65,8 @@ pub struct Reviews {
     work: Mutex<Work>,
     /// How many wait for that.
     waiting: AtomicUsize,
+    /// Whether one waits to look again by time.
+    is_to_look_again: AtomicBool,
 }
 
 #[derive(Default, Clone)]
@@ -107,6 +112,8 @@ struct Work {
     seen: Seen,
     /// Since when each look has failed.
     failing: Option<Instant>,
+    /// In what finds the name of the work, and what it stands on.
+    lines: Failing,
     #[cfg(test)]
     runs: usize,
     #[cfg(test)]
@@ -154,13 +161,15 @@ impl Reviews {
         if self.looks.load(Ordering::SeqCst) != look {
             return;
         }
+        let begun_at = Instant::now();
+        work.lines.begin();
         let wanted = self.wanted.lock().clone();
         // What was told holds if the work cannot be read now.
         let last_base = wanted.last_base.unwrap_or(ReviewBase::Automatic);
         let told_work = match piece_of_work(workspace, &last_base) {
             Ok(piece) => Some((wanted.times, piece)),
             Err(err) => {
-                tracing::error!("{err:?}");
+                work.lines.says(format!("{err:?}"));
                 work.told_work.clone()
             }
         };
@@ -214,8 +223,17 @@ impl Reviews {
         {
             return;
         }
+        let has_failed = work.seen.has_failed
+            || matches!(&told, Some((_, Err(ReviewError::Git(_)), _)));
         work.told = told;
+        let look_again = || {
+            let took = begun_at.elapsed();
+            self.look_by_time(pause_after(took, LEAST_PAUSE), workspace, core_rpc);
+        };
         if base != ReviewBase::Automatic {
+            if has_failed {
+                look_again();
+            }
             return;
         }
         // It is told before, as this can take a while. Whoever waits comes first.
@@ -224,7 +242,13 @@ impl Reviews {
             // Who waits can be not at the lock yet as it is let go of, and each step reads something.
             if !is_waited_for() {
                 match work.settle(&is_waited_for) {
-                    Some(false) => return,
+                    Some(false) => {
+                        let looker = work.looker.as_ref();
+                        if has_failed || looker.is_some_and(Looker::has_failed) {
+                            look_again();
+                        }
+                        return;
+                    }
                     Some(true) => break,
                     None => {}
                 }
@@ -279,6 +303,29 @@ impl Reviews {
             });
         }
         true
+    }
+
+    /// Looks again after `pause`, as nothing tells when git can read again what it could not. One waits
+    /// for all, so that many looks that fail ask for no more than one.
+    fn look_by_time(
+        self: &Arc<Self>,
+        pause: Duration,
+        workspace: &Path,
+        core_rpc: &CoreRpcHandler,
+    ) {
+        if self.is_to_look_again.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let reviews = Arc::downgrade(self);
+        let workspace = workspace.to_path_buf();
+        let core_rpc = core_rpc.clone();
+        thread::spawn(move || {
+            thread::sleep(pause);
+            if let Some(reviews) = reviews.upgrade() {
+                reviews.is_to_look_again.store(false, Ordering::SeqCst);
+                reviews.look(&workspace, &core_rpc);
+            }
+        });
     }
 
     /// Looks again after `pause`, if none has looked since `look`.
@@ -684,7 +731,7 @@ impl Work {
             }
             Ok(_) => false,
             Err(err) => {
-                tracing::error!("{err:?}");
+                self.lines.says(format!("{err:?}"));
                 false
             }
         })
@@ -740,6 +787,12 @@ fn find_named(
         return Ok(Ok(found(None, true)));
     }
     let Some((full, tip)) = commit_named(repo, name) else {
+        // It has the name, and its commit can be there the next time.
+        if let Err(err) = repo.revparse_single(name)
+            && err.class() == ErrorClass::Odb
+        {
+            return Err(err.into());
+        }
         return Ok(Err(name.to_string()));
     };
     let Some(head) = head else {
@@ -815,6 +868,13 @@ pub(crate) fn is_no_repository(err: &anyhow::Error) -> bool {
 pub(crate) fn all_default_branches(
     repo: &Repository,
 ) -> Result<Vec<(String, String, Oid)>, git2::Error> {
+    Ok(default_branches(repo)?.0)
+}
+
+/// With whether the commit of one is away.
+pub(crate) fn default_branches(
+    repo: &Repository,
+) -> Result<(Vec<(String, String, Oid)>, bool), git2::Error> {
     let remotes = repo.remotes()?;
     let mut remotes: Vec<_> = remotes.iter().flatten().flatten().collect();
     remotes.sort_by_key(|name| *name != "origin");
@@ -833,18 +893,35 @@ pub(crate) fn all_default_branches(
         names.push(format!("refs/heads/{name}"));
     }
     let mut found: Vec<(String, String, Oid)> = Vec::new();
+    let mut is_one_away = false;
     for name in names {
         let Ok(branch) = repo.find_reference(&name) else {
             continue;
         };
         let short = branch.shorthand()?.to_string();
-        if found.iter().all(|(_, known, _)| *known != short)
-            && let Ok(tip) = branch.peel_to_commit()
-        {
-            found.push((name, short, tip.id()));
+        if found.iter().all(|(_, known, _)| *known != short) {
+            match last_commit(repo, &branch) {
+                Ok(Some(tip)) => found.push((name, short, tip)),
+                Ok(None) => {}
+                Err(_) => is_one_away = true,
+            }
         }
     }
-    Ok(found)
+    Ok((found, is_one_away))
+}
+
+/// None for a name of what is no commit, or of a branch that is gone. It is an error if the commit is away.
+pub(crate) fn last_commit(
+    repo: &Repository,
+    branch: &git2::Reference,
+) -> Result<Option<Oid>, git2::Error> {
+    let branch = if_there(branch.resolve())?;
+    let Some(target) = branch.and_then(|branch| branch.target()) else {
+        return Ok(None);
+    };
+    // Where the object is away, `Reference::peel_to_commit` gives the error of a name that is not there.
+    let object = repo.find_object(target, None)?;
+    Ok(object.peel_to_commit().ok().map(|commit| commit.id()))
 }
 
 /// A branch of [`all_default_branches`] as its repository calls it.
@@ -2164,10 +2241,10 @@ mod tests {
     use super::{
         COMPARED_AT_MOST, COUNTED_AT_MOST, Change, LARGEST_COUNTED, Now, Reviews,
         Seen, Work, WorkspaceRepository, changed_work, content::LARGEST_HASHED,
-        is_converted, references, review, review_texts,
+        if_there, is_converted, references, review, review_texts,
     };
     use crate::{
-        all_work::{Looker, Settled},
+        all_work::{Looker, Settled, tests::lines_in_the_log},
         dispatch::{git_without_upkeep, leave_out_settings_of_the_user},
         piece_of_work::tests::{assert_is_as_before, contents},
     };
@@ -4249,6 +4326,160 @@ mod tests {
         all.extend(told());
         assert!(all.iter().all(|told| *told == Ok(3)), "{all:?}");
         assert!(reviews.work.lock().failing.is_none(), "it looked again");
+    }
+
+    #[test]
+    fn where_work_parted_is_not_kept_if_git_could_not_read_all() {
+        let mut repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "-b", "base"]);
+        repo.commit("of the base");
+        repo.git(&["branch", "work"]);
+        // The log of `base` has a commit that no branch has.
+        let gone = repo.commit("gone");
+        repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        repo.git(&["reset", "-q", "--hard", "main"]);
+        repo.commit("another");
+        repo.git(&["checkout", "-q", "work"]);
+        repo.commit("work");
+        let (two, rest) = gone.split_at(2);
+        let object = repo.folder.path().join(".git/objects").join(two).join(rest);
+        let away = repo.folder.path().join(".git/away");
+        fs::rename(&object, &away).unwrap();
+        repo.against("base");
+        assert_eq!(repo.work.partings.found, 1);
+        fs::rename(&away, &object).unwrap();
+        for _ in 0..2 {
+            repo.against("base");
+            assert_eq!(repo.work.partings.found, 2);
+        }
+    }
+
+    #[test]
+    fn a_name_can_be_none_but_an_object_is_away() {
+        let repo = Repo::new();
+        let git = git2::Repository::open(repo.folder.path()).unwrap();
+        assert!(matches!(if_there(git.head()), Ok(None)));
+        assert!(matches!(
+            if_there(git.find_reference("refs/heads/a")),
+            Ok(None)
+        ));
+        let id = Oid::from_str(&"1".repeat(40)).unwrap();
+        assert!(if_there(git.find_commit(id)).is_err());
+        assert!(if_there(git.find_blob(id)).is_err());
+    }
+
+    /// Nothing is written and nobody asks for a look.
+    #[test]
+    fn what_could_not_be_read_is_looked_at_again_by_time() {
+        // On a branch that `main` has picked, with a file that is written, and one that is renamed.
+        let repo = Repo::with(&["a.txt", "b.txt"]);
+        repo.git(&["checkout", "-q", "-b", "picked"]);
+        repo.write("c.txt", lines("c.txt"));
+        repo.commit("picked");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.write("d.txt", lines("d.txt"));
+        repo.commit("more");
+        repo.git(&["cherry-pick", "picked"]);
+        repo.git(&["checkout", "-q", "-b", "own"]);
+        repo.write("f.txt", lines("f.txt"));
+        repo.commit("own");
+        repo.git(&["checkout", "-q", "picked"]);
+        repo.write("a.txt", lines("a.txt") + "more\n");
+        repo.rename("b.txt", "e.txt");
+        repo.write("e.txt", lines("b.txt") + "more\n");
+        let folder = repo.folder.path();
+        let last = |core_rpc: &CoreRpcHandler| {
+            let reviews = core_rpc.rx().try_iter().filter_map(|rpc| match rpc {
+                CoreRpc::Notification(rpc) => match *rpc {
+                    CoreNotification::Review { review, .. } => Some(review),
+                    _ => None,
+                },
+                _ => None,
+            });
+            reviews.last()
+        };
+        let begin = |base: &ReviewBase| {
+            let core_rpc = CoreRpcHandler::new();
+            let reviews = Arc::new(Reviews::default());
+            reviews.want(Some(base.clone()));
+            reviews.look(folder, &core_rpc);
+            (reviews, core_rpc)
+        };
+        let automatic = ReviewBase::Automatic;
+        let named = ReviewBase::Named("main".into());
+        // The last two are away for longer than an error takes to be told.
+        for (branch, base, what) in [
+            ("picked", &automatic, "HEAD:a.txt"),
+            ("picked", &automatic, "HEAD:b.txt"),
+            ("picked", &automatic, "main^:d.txt"),
+            ("own", &automatic, "main"),
+            ("picked", &automatic, "HEAD^{tree}"),
+            ("picked", &named, "main"),
+        ] {
+            repo.git(&["checkout", "-q", branch]);
+            let (_, core_rpc) = begin(base);
+            let expected = last(&core_rpc).unwrap();
+            assert!(expected.is_ok());
+            let id = repo.git(&["rev-parse", what]);
+            let (two, rest) = id.split_at(2);
+            let object = folder.join(".git/objects").join(two).join(rest);
+            let away = folder.join(".git/away");
+            fs::rename(&object, &away).unwrap();
+            let (reviews, core_rpc) = begin(base);
+            let mut told = last(&core_rpc);
+            let end = Instant::now() + Duration::from_secs(30);
+            while !told.as_ref().is_some_and(|told| *told != expected) {
+                assert!(Instant::now() < end, "{what}: no fault is told");
+                thread::sleep(Duration::from_millis(10));
+                told = last(&core_rpc).or(told);
+            }
+            fs::rename(&away, &object).unwrap();
+            while told.as_ref() != Some(&expected) {
+                assert!(Instant::now() < end, "{what}: {told:#?}");
+                thread::sleep(Duration::from_millis(10));
+                told = last(&core_rpc).or(told);
+            }
+            let runs = reviews.work.lock().runs;
+            thread::sleep(Duration::from_millis(2500));
+            assert_eq!(reviews.work.lock().runs, runs, "{what}: it has ended");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_never_read_is_looked_at_seldom_and_logged_once() {
+        let repo = Repo::with(&["a.txt"]);
+        let id = repo.git(&["rev-parse", "HEAD:a.txt"]);
+        let (two, rest) = id.split_at(2);
+        repo.remove(&format!(".git/objects/{two}/{rest}"));
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Arc::new(Reviews::default());
+        reviews.want(Some(ReviewBase::Automatic));
+        let look = || reviews.look(repo.folder.path(), &core_rpc);
+        let (_log, lines) = lines_in_the_log();
+        repo.write("a.txt", "one\n");
+        look();
+        let first = lines();
+        assert!(first > 0);
+        // Of many looks with news one alone asks for the next.
+        (0..20).for_each(|_| look());
+        assert_eq!(lines(), first);
+        let runs = || reviews.work.lock().runs;
+        let before = runs();
+        thread::sleep(Duration::from_secs(5));
+        assert!((1..=3).contains(&(runs() - before)), "{}", runs() - before);
+
+        reviews.want(None);
+        thread::sleep(Duration::from_millis(2500));
+        let before = runs();
+        thread::sleep(Duration::from_millis(2500));
+        assert_eq!(runs(), before, "no review is wanted");
+
+        // Nor does that which has no name for the work fill the log.
+        repo.write(".git/HEAD", "no head\n");
+        look();
+        let first = lines();
+        (0..5).for_each(|_| look());
+        assert_eq!(lines(), first);
     }
 
     #[test]

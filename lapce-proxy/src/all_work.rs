@@ -31,13 +31,13 @@ use crate::{
     piece_of_work::{Entry, name_of, read_log, without_links},
     review::{
         Changed, Failing, Now, Reading, Seen, all_default_branches, changed_files,
-        changed_work, if_there, is_no_repository, name_of_default,
-        seconds_since_1970, work_files,
+        changed_work, default_branches, if_there, is_no_repository, last_commit,
+        name_of_default, seconds_since_1970, work_files,
     },
 };
 
 /// The shortest pause between two looks at worktrees that nothing is heard of.
-const PAUSE: Duration = Duration::from_secs(2);
+pub(crate) const PAUSE: Duration = Duration::from_secs(2);
 
 /// The same while the app is behind another.
 const SELDOM: Duration = Duration::from_secs(5);
@@ -266,7 +266,7 @@ fn run(
 }
 
 /// `rest` is the shortest one.
-fn pause_after(took: Duration, rest: Duration) -> Duration {
+pub(crate) fn pause_after(took: Duration, rest: Duration) -> Duration {
     let pause = (took * PAUSE_BY_LOOK).min(LONGEST_PAUSE);
     pause.max(took * LEAST_BY_LOOK).max(rest)
 }
@@ -304,6 +304,8 @@ pub(crate) struct Looker {
     begun: HashMap<Oid, Option<Oid>>,
     /// Those of them for which something could not be read.
     guessed: HashSet<Oid>,
+    /// Whether the last commit of a branch or a worktree was away as the refs were read.
+    is_one_away: bool,
     /// Whether something could not be read for the rows or for where the work of one began, so that they
     /// are to be found again though no branch moves.
     has_gaps: bool,
@@ -893,6 +895,7 @@ impl Looker {
             lines_of_default: HashMap::new(),
             begun: HashMap::new(),
             guessed: HashSet::new(),
+            is_one_away: false,
             has_gaps: false,
             gaps: Failing::default(),
             is_in_by_content: HashMap::new(),
@@ -1208,6 +1211,7 @@ impl Looker {
     ) -> Result<Settled> {
         self.look_at_branches()?;
         let files = WorkspaceRepository::open(&self.workspace)?;
+        self.fill_gaps(&files.repo);
         // One that could not be compared is tried once more.
         let mut is_tried = false;
         while let Some(n) = self.own_row() {
@@ -1239,6 +1243,11 @@ impl Looker {
             }
         }
         Ok(Settled::On(self.own_stands_on(&files.repo)))
+    }
+
+    /// Whether another look can find more though nothing has changed.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.is_one_away || self.has_gaps || !self.not_compared.is_empty()
     }
 
     fn longest_not_compared(&self, all: &[(Oid, Oid)]) -> Option<(Oid, Oid)> {
@@ -1344,12 +1353,14 @@ impl Looker {
     fn read_refs(&mut self, files: &WorkspaceRepository) -> Result<Refs> {
         let repo = &files.repo;
         let mut branches = Vec::new();
+        let mut is_one_away = false;
         for branch in repo.references_glob("refs/heads/*")? {
             let branch = branch?;
+            let commit = last_commit(repo, &branch);
+            is_one_away |= commit.is_err();
             // One can name what is no commit, or be in a name that is no UTF-8.
-            if let (Ok(name), Ok(commit)) = (branch.name(), branch.peel_to_commit())
-            {
-                branches.push((name.to_string(), commit.id()));
+            if let (Ok(name), Ok(Some(commit))) = (branch.name(), commit) {
+                branches.push((name.to_string(), commit));
             }
         }
         branches.sort();
@@ -1359,6 +1370,7 @@ impl Looker {
             let name = match name_of(repo) {
                 Ok(name) => name,
                 Err(err) => {
+                    is_one_away = true;
                     self.nameless.says(format!("{}: {err}", folder.display()));
                     return;
                 }
@@ -1394,9 +1406,11 @@ impl Looker {
                 add_other(other);
             }
         }
+        let (defaults, is_default_away) = default_branches(repo)?;
+        self.is_one_away = is_one_away || is_default_away;
         Ok(Refs {
             branches,
-            defaults: all_default_branches(repo)?,
+            defaults,
             worktrees,
             bases: self.bases.clone(),
             at_github: self.at_github.clone(),
@@ -2734,7 +2748,7 @@ fn sum_from_files(files: &[ReviewFile]) -> ChangedLines {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         cell::Cell,
         collections::BTreeMap,
@@ -2764,8 +2778,8 @@ mod tests {
     use crate::piece_of_work::piece_of_work;
 
     use super::{
-        Done, FAILS_FOR, Looker, News, Reading, TellsAllWork, WorkAsked, run,
-        seconds_since_1970, unbounded,
+        Done, FAILS_FOR, Looker, News, Reading, Settled, TellsAllWork, WorkAsked,
+        run, seconds_since_1970, unbounded,
     };
     use crate::{
         github::{Base, Bases, LastBases},
@@ -3631,6 +3645,34 @@ mod tests {
         }
     }
 
+    /// How many lines this thread writes in the log of a person, as long as the first one is held.
+    pub(crate) fn lines_in_the_log() -> (impl Sized, impl Fn() -> usize) {
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Log {
+            fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+                self.0.lock().extend(text);
+                Ok(text.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let guard = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .set_default();
+        let lines = move || {
+            let text = String::from_utf8(log.0.lock().clone()).unwrap();
+            text.lines()
+                .filter(|line| line.contains("lapce_proxy"))
+                .count()
+        };
+        (guard, lines)
+    }
+
     /// Where git has the object that `what` names, and a place to hide it at.
     fn object_of(repo: &mut Repo, what: &str) -> [PathBuf; 2] {
         let id = repo.git(&format!("rev-parse {what}"));
@@ -4027,6 +4069,189 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_last_commit_that_is_away_is_known() {
+        let mut repo = Repo::new();
+        repo.add("more", 1);
+        let of_main = repo.git("rev-parse HEAD").trim().to_string();
+        let tree = repo.git("rev-parse HEAD^{tree}");
+        repo.git("remote add origin ../none");
+        // These name no commit, and it is no fault of a moment.
+        fs::write(repo.root.join(".git/refs/heads/tree"), tree).unwrap();
+        repo.git("symbolic-ref refs/heads/to-none refs/heads/none");
+        let origin = "refs/remotes/origin";
+        repo.git(&format!("symbolic-ref {origin}/HEAD {origin}/none"));
+        let own = [
+            "checkout -q -b branch".to_string(),
+            "checkout -q --detach".to_string(),
+            "checkout -q main".to_string(),
+        ];
+        for (n, checkout) in own.iter().enumerate() {
+            repo.git(checkout);
+            let last = repo.add(&format!("last-{n}"), 1);
+            if n == 2 {
+                // Only the remote's `main` has it.
+                repo.git(&format!("update-ref {origin}/main {last}"));
+                repo.git(&format!("reset -q --hard {of_main}"));
+            }
+            let [object, away] = object_of(&mut repo, &last);
+            let mut looker = Looker::new(&repo.root);
+            fs::rename(&object, &away).unwrap();
+            drop(looker.look_at_branches());
+            assert!(looker.is_one_away, "{checkout}");
+            fs::rename(&away, &object).unwrap();
+            looker.look_at_branches().unwrap();
+            assert!(!looker.is_one_away, "{checkout}");
+        }
+    }
+
+    /// A review asks for it with each news, and there are no looks by time.
+    #[test]
+    fn what_a_review_stands_on_is_found_again_as_it_is_asked_for() {
+        // `over` and `under` were at a commit that none has any more, and `picked` is in main.
+        let mut repo = Repo::new();
+        repo.git("checkout -q -b picked");
+        let picked = repo.add("picked", 1);
+        repo.git("checkout -q main");
+        repo.add("main", 1);
+        repo.git(&format!("cherry-pick {picked}"));
+        repo.git("checkout -q -b under");
+        repo.add("under", 1);
+        repo.add("gone", 1);
+        repo.git("checkout -q -b over");
+        repo.git("commit -q --amend -m over");
+        repo.git("checkout -q under");
+        repo.git("reset -q --hard HEAD~1");
+        repo.add("under-more", 1);
+        let objects = contents(&repo.root.join(".git/objects"));
+        let objects: Vec<_> =
+            objects.into_iter().filter(|of| of.1.is_some()).collect();
+        let away = repo.root.join(".git/away");
+        for own in ["picked", "over"] {
+            repo.git(&format!("checkout -q {own}"));
+            for settles in [false, true] {
+                let ask = |looker: &mut Looker| match settles {
+                    true => match looker.settle(&|| false) {
+                        Ok(Settled::On(on)) => Some(on),
+                        _ => None,
+                    },
+                    false => looker.stands_on().ok(),
+                };
+                let expected = ask(&mut Looker::new(&repo.root));
+                assert!(expected.is_some());
+                for (object, _) in &objects {
+                    fs::rename(object, &away).unwrap();
+                    let mut looker = Looker::new(&repo.root);
+                    let first = ask(&mut looker);
+                    assert!(
+                        first.is_none() || first == expected || looker.has_failed(),
+                        "{own} {settles}: no other look comes"
+                    );
+                    fs::rename(&away, object).unwrap();
+                    ask(&mut looker);
+                    let now = ask(&mut looker);
+                    assert_eq!(
+                        now,
+                        expected,
+                        "{own} {settles} {}",
+                        object.display()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Else one could be told to be gone for good, or to be kept nowhere else.
+    #[test]
+    fn what_is_told_of_a_branch_that_goes_is_right_or_an_error() {
+        let mut repo = Repo::new();
+        repo.git("branch stale");
+        for name in ["one", "two"] {
+            repo.add(name, 1);
+        }
+        // Another that can be the default one, with work that main lacks and has in it.
+        repo.git("checkout -q -b master");
+        repo.add("three", 1);
+        repo.git("branch on-it");
+        repo.add("four", 1);
+        repo.git("checkout -q main");
+        let of = |root: &Path| {
+            let all = Looker::branches(
+                root,
+                Default::default(),
+                Bases::default(),
+                &Default::default(),
+            );
+            let of = |of: &super::InDefault| match of {
+                super::InDefault::Merged => "merged".to_string(),
+                super::InDefault::OnLine => "on the line".to_string(),
+                super::InDefault::Apart => "apart".to_string(),
+                super::InDefault::ByContent => "by content".to_string(),
+                super::InDefault::Lacks(name) => format!("lacks {name}"),
+            };
+            all.map(|all| -> BTreeMap<_, _> {
+                let all = all
+                    .iter()
+                    .map(|one| (format!("{:?}", one.id), of(&one.in_default)));
+                all.collect()
+            })
+        };
+        let expected = of(&repo.root).unwrap();
+        assert_eq!(expected.len(), 4, "{expected:?}");
+        let objects = contents(&repo.root.join(".git/objects"));
+        let away = repo.root.join(".git/away");
+        // Without its last commit a default branch is none for that one time.
+        let tips = ["main", "master"].map(|of| object_of(&mut repo, of)[0].clone());
+        let objects = objects.iter().filter(|of| of.1.is_some());
+        for (object, _) in objects.filter(|of| !tips.contains(of.0)) {
+            fs::rename(object, &away).unwrap();
+            let found = of(&repo.root);
+            fs::rename(&away, object).unwrap();
+            for (name, it_is) in found.into_iter().flatten() {
+                let about = format!("{name} without {}", object.display());
+                assert_eq!(Some(&it_is), expected.get(&name), "{about}");
+            }
+        }
+    }
+
+    /// The rows of before, and the branches as they are now.
+    #[test]
+    fn two_things_that_fail_at_each_look_are_in_the_log_once() {
+        let (_log, lines) = lines_in_the_log();
+        let mut repo = Repo::new();
+        repo.git("branch left-out");
+        repo.git("branch read");
+        for name in ["one", "two", "three"] {
+            repo.add(name, 1);
+        }
+        repo.git("checkout -q read");
+        repo.add("four", 1);
+        repo.git("checkout -q left-out");
+        for name in ["five", "six"] {
+            repo.add(name, 1);
+        }
+        let hidden =
+            ["left-out~1", "main~1"].map(|of| object_of(&mut repo, of)[0].clone());
+        fs::remove_file(&hidden[0]).unwrap();
+        let mut looker = Looker::new(&repo.root);
+        look(&mut looker, true);
+        assert!(looker.has_gaps);
+        fs::remove_file(&hidden[1]).unwrap();
+        let more = repo.git("rev-parse read");
+        fs::write(repo.root.join(".git/refs/heads/more"), more).unwrap();
+        let core_rpc = CoreRpcHandler::new();
+        let mut look = || {
+            let err = looker.look_at_branches().unwrap_err();
+            looker.tell_error(&err, false, &core_rpc);
+            looker.look_at_next();
+            while looker.go_on(&|| false) != Done::All {}
+        };
+        look();
+        let first = lines();
+        (0..5).for_each(|_| look());
+        assert_eq!(lines(), first);
+    }
+
     /// Its count is known by then, so nothing but the names needs the text.
     #[test]
     fn a_file_is_renamed_though_its_old_text_was_away_as_the_new_one_came() {
@@ -4208,30 +4433,7 @@ mod tests {
     /// As in a clone without the texts of before.
     #[test]
     fn what_fails_again_and_again_is_in_the_log_once() {
-        #[derive(Clone, Default)]
-        struct Log(Arc<Mutex<Vec<u8>>>);
-        impl io::Write for Log {
-            fn write(&mut self, text: &[u8]) -> io::Result<usize> {
-                self.0.lock().extend(text);
-                Ok(text.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let log = Log::default();
-        let writer = log.clone();
-        let _log = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(move || writer.clone())
-            .set_default();
-        let lines = || {
-            let text = String::from_utf8(log.0.lock().clone()).unwrap();
-            text.lines()
-                .filter(|line| line.contains("lapce_proxy"))
-                .count()
-        };
-
+        let (_log, lines) = lines_in_the_log();
         let mut repo = Repo::new();
         repo.write("a", "one\n");
         repo.write("b", "b\n");
