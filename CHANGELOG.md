@@ -65,6 +65,7 @@
 - When Lapce hits an internal error (a panic), it writes a `crash-*.log` file with a backtrace to its logs folder and shows a notice with the file's path
 
 ### Bug Fixes
+- On macOS, "Reveal in Finder" selects the file in Finder instead of only opening its folder.
 
 - Quitting from the Dock on macOS keeps every window and its unsaved text for the next start. All windows but the last were lost
 - Fix a second icon of Lapce in the Dock on macOS, now and then, beside the one it was started from

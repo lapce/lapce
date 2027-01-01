@@ -593,12 +593,28 @@ impl FileExplorerData {
             let title = "Reveal in Finder";
             menu = menu.item(title, |i| {
                 i.action(move || {
+                    #[cfg(target_os = "macos")]
+                    let reveal_path = path.clone();
                     let path = path.parent().unwrap_or(&path);
                     if !path.exists() {
                         return;
                     }
 
-                    if let Err(err) = open::that(path) {
+                    #[cfg(target_os = "macos")]
+                    let result = std::process::Command::new("open")
+                        .arg("-R")
+                        .arg(&reveal_path)
+                        .status()
+                        .and_then(|status| {
+                            if status.success() {
+                                Ok(())
+                            } else {
+                                Err(std::io::Error::other("open -R failed"))
+                            }
+                        });
+                    #[cfg(not(target_os = "macos"))]
+                    let result = open::that(path);
+                    if let Err(err) = result {
                         tracing::error!(
                             "Failed to reveal file in system file explorer: {}",
                             err
