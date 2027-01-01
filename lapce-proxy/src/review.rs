@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use git2::{
     AttrCheckFlags, AttrValue, Delta, Diff, DiffDelta, DiffFile, DiffFindOptions,
     DiffOptions, ErrorClass, ErrorCode, FileMode, Index, IndexEntryExtendedFlag,
-    IndexEntryFlag, ObjectType, Oid, Patch, Repository, Tree,
+    IndexEntryFlag, Object, ObjectType, Oid, Patch, Repository, Tree,
 };
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
@@ -231,7 +231,7 @@ impl Reviews {
             self.look_by_time(pause_after(took, LEAST_PAUSE), workspace, core_rpc);
         };
         if base != ReviewBase::Automatic {
-            if has_failed {
+            if has_failed || work.partings.is_guess {
                 look_again();
             }
             return;
@@ -750,6 +750,8 @@ fn goes_on_from(repo: &Repository, on: &StandsOn, head: Option<Oid>) -> bool {
 #[derive(Default)]
 struct Partings {
     known: HashMap<(Oid, String, Oid), Option<Oid>>,
+    /// Whether the last answer can be another one the next time, though nothing is written.
+    is_guess: bool,
     #[cfg(test)]
     found: usize,
 }
@@ -786,20 +788,16 @@ fn find_named(
     if head.is_none() && name == "HEAD" {
         return Ok(Ok(found(None, true)));
     }
-    let Some((full, tip)) = commit_named(repo, name) else {
-        // It has the name, and its commit can be there the next time.
-        if let Err(err) = repo.revparse_single(name)
-            && err.class() == ErrorClass::Odb
-        {
-            return Err(err.into());
-        }
+    partings.is_guess = false;
+    let Some((full, tip)) = commit_named(repo, name)? else {
+        // An id that no object has is as one whose object is away.
+        partings.is_guess = Oid::from_str(name).is_ok();
         return Ok(Err(name.to_string()));
     };
     let Some(head) = head else {
         return Ok(Ok(found(Some(tip), false)));
     };
     let key = (head, full, tip);
-    let mut is_certain = true;
     let parting = match partings.known.get(&key) {
         Some(parting) => *parting,
         None => {
@@ -809,13 +807,13 @@ fn find_named(
             }
             let repo = Reads::new(repo);
             let parting = fork_point(&repo, head, &key.1, tip)?;
-            is_certain = !repo.has_failed();
+            partings.is_guess = repo.has_failed();
             parting
         }
     };
-    partings.known = match is_certain {
-        true => HashMap::from([(key, parting)]),
-        false => HashMap::new(),
+    partings.known = match partings.is_guess {
+        true => HashMap::new(),
+        false => HashMap::from([(key, parting)]),
     };
     Ok(Ok(found(Some(parting.unwrap_or(tip)), parting.is_some())))
 }
@@ -922,8 +920,20 @@ pub(crate) fn last_commit(
         return Ok(None);
     };
     // Where the object is away, `Reference::peel_to_commit` gives the error of a name that is not there.
-    let object = repo.find_object(target, None)?;
-    Ok(object.peel_to_commit().ok().map(|commit| commit.id()))
+    commit_behind(&repo.find_object(target, None)?)
+}
+
+/// That of a commit or of a tag. None for what is another thing. It is an error if the commit is away.
+pub(crate) fn commit_behind(object: &Object) -> Result<Option<Oid>, git2::Error> {
+    match object.peel_to_commit() {
+        Ok(commit) => Ok(Some(commit.id())),
+        Err(err)
+            if [ErrorCode::Peel, ErrorCode::InvalidSpec].contains(&err.code()) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// A branch of [`all_default_branches`] as its repository calls it.
@@ -3885,7 +3895,8 @@ mod tests {
             assert_eq!(review.commit.as_ref(), Some(commit), "{base}");
         }
         repo.git(&["branch", "-D", "side"]);
-        for gone in ["side", "", "no such name", "HEAD:a.txt"] {
+        repo.git(&["tag", "-a", "of-tree", "-m", "of-tree", "HEAD^{tree}"]);
+        for gone in ["side", "", "no such name", "HEAD:a.txt", "of-tree"] {
             let gone = gone.to_string();
             let told = repo.review(&ReviewBase::Named(gone.clone()));
             assert_eq!(told, Err(ReviewError::UnknownBase(gone)));
@@ -4370,6 +4381,90 @@ mod tests {
         assert!(if_there(git.find_blob(id)).is_err());
     }
 
+    #[test]
+    fn a_base_whose_commit_is_away_is_not_unknown() {
+        let mut repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "-b", "side"]);
+        let id = repo.commit("side");
+        repo.git(&["tag", "-a", "v1", "-m", "v1"]);
+        repo.git(&["tag", "-a", "of-v1", "-m", "of-v1", "v1"]);
+        repo.git(&["tag", "plain"]);
+        repo.git(&["checkout", "-q", "main"]);
+        let (two, rest) = id.split_at(2);
+        let object = repo.folder.path().join(".git/objects").join(two).join(rest);
+        let away = repo.folder.path().join(".git/away");
+        for base in ["side", "plain", "v1", "of-v1"] {
+            fs::rename(&object, &away).unwrap();
+            let told = repo.review(&ReviewBase::Named(base.to_string()));
+            assert!(matches!(told, Err(ReviewError::Git(_))), "{base}: {told:?}");
+            fs::rename(&away, &object).unwrap();
+            assert!(repo.against(base).commit.is_some(), "{base}");
+        }
+    }
+
+    fn last_review(
+        core_rpc: &CoreRpcHandler,
+    ) -> Option<Result<Review, ReviewError>> {
+        let reviews = core_rpc.rx().try_iter().filter_map(|rpc| match rpc {
+            CoreRpc::Notification(rpc) => match *rpc {
+                CoreNotification::Review { review, .. } => Some(review),
+                _ => None,
+            },
+            _ => None,
+        });
+        reviews.last()
+    }
+
+    /// What is told of a base that was chosen can be a guess without any error.
+    #[test]
+    fn a_guess_about_a_chosen_base_is_looked_at_again_by_time() {
+        let repo = Repo::with(&["a.txt"]);
+        let middle: Vec<_> =
+            (0..30).map(|n| repo.commit(&format!("main {n}"))).collect();
+        repo.git(&["checkout", "-q", "-b", "base"]);
+        repo.write("x.txt", lines("x.txt"));
+        let x = repo.commit("x");
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.write("w.txt", lines("w.txt"));
+        repo.commit("w");
+        repo.git(&["checkout", "-q", "base"]);
+        repo.git(&["reset", "-q", "--hard", "main~20"]);
+        repo.git(&["merge", "-q", "--ff-only", "main"]);
+        repo.commit("z");
+        repo.git(&["checkout", "-q", "work"]);
+        let folder = repo.folder.path();
+        let away = folder.join(".git/away");
+        for (base, id) in [("refs/heads/base", &middle[14]), (x.as_str(), &x)] {
+            let base = ReviewBase::Named(base.to_string());
+            let begin = || {
+                let core_rpc = CoreRpcHandler::new();
+                let reviews = Arc::new(Reviews::default());
+                reviews.want(Some(base.clone()));
+                reviews.look(folder, &core_rpc);
+                (reviews, core_rpc)
+            };
+            let expected = last_review(&begin().1);
+            assert!(matches!(expected, Some(Ok(_))));
+            let (two, rest) = id.split_at(2);
+            let object = folder.join(".git/objects").join(two).join(rest);
+            fs::rename(&object, &away).unwrap();
+            let (reviews, core_rpc) = begin();
+            let mut told = last_review(&core_rpc);
+            assert!(told.is_some() && told != expected, "{base:?} {told:#?}");
+            assert!(!matches!(told, Some(Err(ReviewError::Git(_)))), "{told:?}");
+            fs::rename(&away, &object).unwrap();
+            let end = Instant::now() + Duration::from_secs(20);
+            while told != expected {
+                assert!(Instant::now() < end, "{base:?}: {told:#?}");
+                thread::sleep(Duration::from_millis(10));
+                told = last_review(&core_rpc).or(told);
+            }
+            let runs = reviews.work.lock().runs;
+            thread::sleep(Duration::from_millis(2500));
+            assert_eq!(reviews.work.lock().runs, runs, "{base:?}: it has ended");
+        }
+    }
+
     /// Nothing is written and nobody asks for a look.
     #[test]
     fn what_could_not_be_read_is_looked_at_again_by_time() {
@@ -4390,16 +4485,7 @@ mod tests {
         repo.rename("b.txt", "e.txt");
         repo.write("e.txt", lines("b.txt") + "more\n");
         let folder = repo.folder.path();
-        let last = |core_rpc: &CoreRpcHandler| {
-            let reviews = core_rpc.rx().try_iter().filter_map(|rpc| match rpc {
-                CoreRpc::Notification(rpc) => match *rpc {
-                    CoreNotification::Review { review, .. } => Some(review),
-                    _ => None,
-                },
-                _ => None,
-            });
-            reviews.last()
-        };
+        let last = last_review;
         let begin = |base: &ReviewBase| {
             let core_rpc = CoreRpcHandler::new();
             let reviews = Arc::new(Reviews::default());

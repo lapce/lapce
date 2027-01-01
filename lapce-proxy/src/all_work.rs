@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
-use git2::{Commit, Oid, Patch, Repository, Sort};
+use git2::{Commit, ErrorCode, Oid, Patch, Repository, Sort};
 use lapce_rpc::{
     core::{CoreNotification, CoreRpcHandler},
     source_control::{
@@ -31,8 +31,8 @@ use crate::{
     piece_of_work::{Entry, name_of, read_log, without_links},
     review::{
         Changed, Failing, Now, Reading, Seen, all_default_branches, changed_files,
-        changed_work, default_branches, if_there, is_no_repository, last_commit,
-        name_of_default, seconds_since_1970, work_files,
+        changed_work, commit_behind, default_branches, if_there, is_no_repository,
+        last_commit, name_of_default, seconds_since_1970, work_files,
     },
 };
 
@@ -1668,8 +1668,8 @@ impl Looker {
                 ReviewBase::Automatic => {}
                 ReviewBase::Named(name) => {
                     // One that is gone is none any more.
-                    let Some((full, tip)) = commit_named(repo, name) else {
-                        repo.known(if_there(repo.revparse_single(name)));
+                    let named = repo.known(commit_named(repo, name));
+                    let Some((full, tip)) = named.flatten() else {
                         continue;
                     };
                     row.own_commit = Some(row.commit);
@@ -2677,11 +2677,27 @@ fn is_in_no_branch(repo: &Repository, commit: Oid) -> Result<bool, git2::Error> 
 }
 
 /// The full name of what a person chose, or that name if it has none, and its commit.
-pub(crate) fn commit_named(repo: &Repository, name: &str) -> Option<(String, Oid)> {
-    let commit = repo.revparse_single(name).ok()?.peel_to_commit().ok()?;
+/// None if it names no commit. It is an error if the commit is away.
+pub(crate) fn commit_named(
+    repo: &Repository,
+    name: &str,
+) -> Result<Option<(String, Oid)>, git2::Error> {
+    let object = match repo.revparse_single(name) {
+        Err(err)
+            if [ErrorCode::InvalidSpec, ErrorCode::Ambiguous]
+                .contains(&err.code()) =>
+        {
+            None
+        }
+        found => if_there(found)?,
+    };
+    let Some(commit) = object.map(|of| commit_behind(&of)).transpose()?.flatten()
+    else {
+        return Ok(None);
+    };
     let full = repo.resolve_reference_from_short_name(name).ok();
     let full = full.and_then(|full| full.name().ok().map(str::to_string));
-    Some((full.unwrap_or_else(|| name.to_string()), commit.id()))
+    Ok(Some((full.unwrap_or_else(|| name.to_string()), commit)))
 }
 
 /// For each of `heads` the place of the oldest commit of `line` that has it.
