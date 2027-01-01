@@ -292,7 +292,11 @@ static RUNNERS: &[Runner] = &[
 /// title that it gave itself, `file` its program, and `args` are those behind its name.
 ///
 /// One that is not known takes a text: there are new ones every month.
-pub fn of(called: &str, file: &Path, args: &[String]) -> (String, ProgramKind) {
+pub fn kind_from_command(
+    called: &str,
+    file: &Path,
+    args: &[String],
+) -> (String, ProgramKind) {
     let file = file.file_name().unwrap_or_default().to_string_lossy();
     let name = name(called, &file, args);
     // R has no more to it, but `ghc` and Erlang's machine tell a prompt by an option.
@@ -494,13 +498,13 @@ mod tests {
 
     use lapce_rpc::terminal::ProgramKind::{self, *};
 
-    use super::{ELSEWHERE, PROMPTS, RUNNERS, SHELLS, of};
+    use super::{ELSEWHERE, PROMPTS, RUNNERS, SHELLS, kind_from_command};
 
     /// A program that is called by the first word of `line`, with the others behind it.
     fn called(line: &str, file: &str) -> (String, ProgramKind) {
         let mut words = line.split(' ').map(str::to_string);
         let name = words.next().unwrap();
-        of(&name, Path::new(file), &words.collect::<Vec<_>>())
+        kind_from_command(&name, Path::new(file), &words.collect::<Vec<_>>())
     }
 
     #[track_caller]
@@ -575,7 +579,8 @@ mod tests {
 
     #[test]
     fn a_title_counts_as_the_name() {
-        let titled = |title: &str, file: &str| of(title, Path::new(file), &[]);
+        let titled =
+            |title: &str, file: &str| kind_from_command(title, Path::new(file), &[]);
         for (title, file, name, kind) in [
             ("claude", "/usr/bin/node", "claude", TakesText),
             (

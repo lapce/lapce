@@ -48,7 +48,7 @@ pub(super) fn why(err: &GithubError) -> String {
 }
 
 /// `at` writes a time, given in seconds since 1970.
-fn note_of(
+fn note_from_github(
     github: &[FromGithub],
     machine: Option<&str>,
     at: impl Fn(i64) -> String,
@@ -131,7 +131,8 @@ impl GithubNote {
         let note = Memo::new(move |_| {
             key.with(Option::is_some).then_some(())?;
             let at = |seconds| clock(seconds, Local::now());
-            let note = github.with(|github| note_of(github, kind.machine(), at))?;
+            let note = github
+                .with(|github| note_from_github(github, kind.machine(), at))?;
             let is_out =
                 note.help.is_some() && (was_closed.get() || is_closed.get());
             (!is_out).then_some(note)
@@ -211,7 +212,7 @@ mod tests {
     use chrono::{Local, TimeZone};
     use lapce_rpc::github::{FromGithub, GithubError, GithubRepository};
 
-    use super::{Help, clock, note_of};
+    use super::{Help, clock, note_from_github};
     use crate::panel::review_view::{Kind, Said};
 
     fn from(name: &str, error: Option<GithubError>) -> FromGithub {
@@ -237,7 +238,8 @@ mod tests {
         let of = |error: GithubError, answered, machine| {
             let mut from = from("a", Some(error));
             from.answered = answered;
-            let note = note_of(&[from], machine, |of| format!("<{of}>")).unwrap();
+            let note =
+                note_from_github(&[from], machine, |of| format!("<{of}>")).unwrap();
             (note.said, note.help)
         };
         let plain = |text: &str| Said::new(Kind::Plain, text);
@@ -296,7 +298,7 @@ mod tests {
         let own = from("own", Some(GithubError::NoProgram));
         let good = from("good", None);
         let help = |all: &[FromGithub]| {
-            note_of(all, None, |_| String::new()).map(|note| note.help)
+            note_from_github(all, None, |_| String::new()).map(|note| note.help)
         };
         let all = [good.clone(), parent.clone(), own];
         assert_eq!(help(&all), Some(Some(Help::GetGh)));

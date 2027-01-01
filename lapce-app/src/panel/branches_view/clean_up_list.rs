@@ -66,7 +66,7 @@ struct Hold {
 }
 
 impl Hold {
-    fn of(is_held: RwSignal<bool>) -> Self {
+    fn new(is_held: RwSignal<bool>) -> Self {
         Self {
             is_held,
             keys: Rc::default(),
@@ -248,8 +248,8 @@ struct Head {
     count: usize,
 }
 
-impl Head {
-    fn of(rows: &[GoRow]) -> Self {
+impl From<&[GoRow]> for Head {
+    fn from(rows: &[GoRow]) -> Self {
         let mut head = Self {
             count: rows.len(),
             ..Self::default()
@@ -275,7 +275,9 @@ impl Head {
         head.to_trash.dedup();
         head
     }
+}
 
+impl Head {
     fn words(&self, told: Option<&Result<(), String>>) -> String {
         match told {
             None => "Looking at the merged branches.".to_string(),
@@ -358,9 +360,9 @@ impl IntoView for CleanUpList {
         let config = tab.common.config;
         let data = tab.clean_up.clone();
         let rows = data.rows;
-        let head = Memo::new(move |_| rows.with(|rows| Head::of(rows)));
+        let head = Memo::new(move |_| rows.with(|rows| Head::from(rows.as_slice())));
 
-        let hold = Hold::of(data.is_held);
+        let hold = Hold::new(data.is_held);
         let delete = {
             let (of_press, is_asked) = (data.clone(), data.is_asked);
             HeadButton::new(
@@ -678,7 +680,7 @@ impl IntoView for GoRowView {
         // It is drawn once more after it has gone.
         let words = Memo::new(move |before: Option<&Words>| {
             of_work
-                .try_with(|row| row.map(Words::of))
+                .try_with(|row| row.map(Words::from))
                 .or(before.cloned())
                 .unwrap_or_default()
         });
@@ -880,7 +882,7 @@ struct Told {
 }
 
 /// `shown` makes of words from elsewhere what can be shown.
-fn told_of(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
+fn told_from_line(line: &CleanUpLine, shown: impl Fn(&str) -> String) -> Told {
     let CleanUpLine {
         of, asked, failed, ..
     } = line;
@@ -1147,7 +1149,7 @@ impl IntoView for CleanUpLines {
             let of_words = data.clone();
             let told = Memo::new(move |_| {
                 line.try_with(|line| {
-                    Some(told_of(line?, |words| of_words.shown(words)))
+                    Some(told_from_line(line?, |words| of_words.shown(words)))
                 })
             });
             let said = move || told.with(|told| Some(told.as_ref()?.said.clone()));
@@ -1233,7 +1235,7 @@ mod tests {
 
     use floem::reactive::{RwSignal, SignalGet};
 
-    use super::{Group, Head, Hold, Told, told_of, words_that_fit};
+    use super::{Group, Head, Hold, Told, told_from_line, words_that_fit};
     use crate::{
         clean_up::{Asked, GoRow, Line as CleanUpLine, LineId, Sum},
         panel::review_view::{Kind, Said, Text},
@@ -1265,7 +1267,7 @@ mod tests {
     #[test]
     fn a_button_is_held_till_neither_the_keys_nor_the_pointer_are_on_it() {
         let is_held = RwSignal::new(false);
-        let hold = Hold::of(is_held);
+        let hold = Hold::new(is_held);
         let mut steps = 0;
         let mut then = |is: bool, step: &dyn Fn()| {
             step();
@@ -1317,12 +1319,15 @@ mod tests {
         // Its worktree has another place now, and nobody has walked through it there.
         let mut moved = row("d", Some(3_000_000_000), vec![], true);
         moved.walked = None;
-        let head = Head::of(&[
-            moved,
-            row("a", Some(2_000_000_000), vec![env], true),
-            row("b", None, vec![], true),
-            row("c", Some(5_000_000_000), vec![], false),
-        ]);
+        let head = Head::from(
+            [
+                moved,
+                row("a", Some(2_000_000_000), vec![env], true),
+                row("b", None, vec![], true),
+                row("c", Some(5_000_000_000), vec![], false),
+            ]
+            .as_slice(),
+        );
         let sum = Sum {
             branches: 2,
             worktrees: 1,
@@ -1338,10 +1343,10 @@ mod tests {
         );
         let trash = head.of_trash();
         assert_eq!(trash.as_deref(), Some(".env goes to the trash."));
-        let none = Head::of(&[row("a", None, vec![], false)]);
+        let none = Head::from([row("a", None, vec![], false)].as_slice());
         assert_eq!(none.words(ok.as_ref()), "Nothing is ticked.");
         assert_eq!(none.of_trash(), None);
-        let empty = Head::of(&[]);
+        let empty = Head::from([].as_slice());
         assert_eq!(empty.words(ok.as_ref()), "There is nothing to delete.");
     }
 
@@ -1380,7 +1385,7 @@ mod tests {
             asked,
             failed: None,
         };
-        let told = told_of(&line, |words| {
+        let told = told_from_line(&line, |words| {
             let words = words.replace("/home/ann", "~");
             format!("{}.", words.replace('\n', ". "))
         });

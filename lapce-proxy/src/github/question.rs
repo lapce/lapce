@@ -11,7 +11,7 @@ use lapce_rpc::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use super::{checks::counted, gh::Answer, remotes::number_of};
+use super::{checks::counted, gh::Answer, remotes::number_from_head};
 
 /// What GitHub tells at once. What it has to work out is in the other one, for those that are open.
 const FIELDS: &str = "fragment Fields on PullRequest { \
@@ -72,7 +72,7 @@ pub(super) fn of_heads(
     let (mut types, mut fields) = (String::new(), String::new());
     for (n, head) in heads.iter().enumerate() {
         // The names go beside the question, as anything can be in them.
-        let value = match number_of(head) {
+        let value = match number_from_head(head) {
             Some(number) => {
                 types += &format!(", $h{n}: Int!");
                 fields += &format!(
@@ -138,7 +138,7 @@ pub(super) fn open_ones(of: &GithubRepository, after: Option<&str>) -> Value {
     })
 }
 
-pub(super) fn answer_of_open_ones(
+pub(super) fn parse_open_ones(
     host: &str,
     answer: Answer,
 ) -> Result<OpenPullRequests, GithubError> {
@@ -162,8 +162,8 @@ pub(super) fn answer_of_open_ones(
         end_cursor: Option<String>,
         has_next_page: bool,
     }
-    let error = error_of(&answer);
-    let data = data_of::<Data>(answer.data);
+    let error = parse_error(&answer);
+    let data = parse_data::<Data>(answer.data);
     let Some(repository) = data.and_then(|data| data.repository) else {
         return Err(error.unwrap_or(GithubError::NotReached));
     };
@@ -186,7 +186,10 @@ struct Nodes {
 }
 
 impl About {
-    pub(super) fn of(host: &str, answer: Answer) -> Result<Self, GithubError> {
+    pub(super) fn from_answer(
+        host: &str,
+        answer: Answer,
+    ) -> Result<Self, GithubError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Data {
@@ -217,8 +220,8 @@ impl About {
         struct Total {
             total_count: usize,
         }
-        let error = error_of(&answer);
-        let data = data_of::<Data>(answer.data);
+        let error = parse_error(&answer);
+        let data = parse_data::<Data>(answer.data);
         let Some((data, viewer)) = data
             .and_then(|mut data| Some((data.viewer.take()?, data)))
             .map(|(viewer, data)| (data, viewer))
@@ -250,7 +253,7 @@ impl About {
 
 /// The pull requests of each of the `heads` that there is an answer for, the latest first, and what
 /// GitHub says of a part that it does not give.
-pub(super) fn answer_of_heads(
+pub(super) fn parse_heads(
     host: &str,
     heads: &[String],
     answer: Answer,
@@ -259,7 +262,7 @@ pub(super) fn answer_of_heads(
     struct Data {
         repository: Option<Map<String, Value>>,
     }
-    let error = error_of(&answer);
+    let error = parse_error(&answer);
     // It says of a number that is none of a pull request that it does not find it.
     let is_none = |name: &str| {
         answer.errors.iter().any(|error| {
@@ -271,7 +274,7 @@ pub(super) fn answer_of_heads(
     for (n, none) in none.iter_mut().enumerate() {
         *none = is_none(&format!("h{n}"));
     }
-    let data = data_of::<Data>(answer.data);
+    let data = parse_data::<Data>(answer.data);
     let mut by_name = data.and_then(|data| data.repository).unwrap_or_default();
     let mut all = Vec::new();
     for (n, head) in heads.iter().enumerate() {
@@ -294,13 +297,13 @@ pub(super) fn answer_of_heads(
 
 const NOT_FOUND: &str = "NOT_FOUND";
 
-fn data_of<T: DeserializeOwned>(data: Value) -> Option<T> {
+fn parse_data<T: DeserializeOwned>(data: Value) -> Option<T> {
     let data = serde_json::from_value::<Option<T>>(data);
     data.inspect_err(|err| tracing::error!("{err:?}")).ok()?
 }
 
 /// The first that is not of a number alone.
-fn error_of(answer: &Answer) -> Option<GithubError> {
+fn parse_error(answer: &Answer) -> Option<GithubError> {
     let mut errors = answer.errors.iter();
     let error = errors.find(|error| {
         let is_of_one = error.path.len() == 2;
@@ -337,7 +340,7 @@ fn pull_request(host: &str, node: Value) -> Option<PullRequest> {
     struct NameWithOwner {
         name_with_owner: String,
     }
-    let node = data_of::<Node>(node)?;
+    let node = parse_data::<Node>(node)?;
     if !node.url.starts_with(&format!("https://{host}/")) {
         return None;
     }
@@ -381,7 +384,7 @@ mod tests {
     use lapce_rpc::github::{Checks, GithubError};
     use serde_json::{Value, json};
 
-    use super::{About, answer_of_heads, answer_of_open_ones, pull_request};
+    use super::{About, parse_heads, parse_open_ones, pull_request};
 
     const HOST: &str = "github.com";
 
@@ -424,8 +427,9 @@ mod tests {
             "message": words,
         }]);
         answer["data"]["seen"]["nodes"][0] = Value::Null;
-        let of =
-            |answer: Value| About::of(HOST, serde_json::from_value(answer).unwrap());
+        let of = |answer: Value| {
+            About::from_answer(HOST, serde_json::from_value(answer).unwrap())
+        };
         let about = of(answer.clone()).unwrap();
         let said = Some(GithubError::Other(words.to_string()));
         assert_eq!(about.error, said);
@@ -438,7 +442,7 @@ mod tests {
                 "data": {"repository": repository},
                 "errors": [{"path": ["repository", "open", "nodes", 1], "message": words}],
             });
-            answer_of_open_ones(HOST, serde_json::from_value(page).unwrap())
+            parse_open_ones(HOST, serde_json::from_value(page).unwrap())
         };
         let some = page(json!({"open": {
             "nodes": [node(), null],
@@ -460,10 +464,10 @@ mod tests {
             "errors": [{"path": ["repository", "h1"], "message": words}],
         });
         let answer = serde_json::from_value(answer).unwrap();
-        let (found, error) = answer_of_heads(HOST, &heads, answer);
+        let (found, error) = parse_heads(HOST, &heads, answer);
         let half = json!({"data": {"repository": {"h0": {"nodes": []}}}});
         let half = serde_json::from_value(half).unwrap();
-        let (some, not_whole) = answer_of_heads(HOST, &heads, half);
+        let (some, not_whole) = parse_heads(HOST, &heads, half);
         assert_eq!((some.len(), not_whole), (1, Some(GithubError::NotReached)));
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].0.as_str(), found[0].1.len()), ("refs/heads/a", 1));

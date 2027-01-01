@@ -327,7 +327,7 @@ impl<T: Kept> KeptFolder<T> {
                     return Err(err).context(path);
                 }
             };
-            match of_file(&text) {
+            match parse_file(&text) {
                 Ok(kept) => {
                     if version < self.version {
                         let texts = kept.iter().flat_map(T::texts);
@@ -400,7 +400,7 @@ struct Read<T> {
     has_others: bool,
 }
 
-fn of_file<T: Kept>(text: &[u8]) -> Result<Vec<T>> {
+fn parse_file<T: Kept>(text: &[u8]) -> Result<Vec<T>> {
     let mut kept: OnDisk<T> = serde_json::from_slice(text)?;
     let all = kept.all.remove(T::NAME);
     all.with_context(|| format!("it has no {}", T::NAME))

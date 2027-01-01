@@ -27,9 +27,9 @@ pub fn read(path: &Path) -> io::Result<OnDisk> {
     let metadata = file.metadata()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    let stamp = match stamp_of_large(&metadata) {
+    let stamp = match stamp_from_metadata(&metadata) {
         Some(stamp) => stamp,
-        None => stamp_of_bytes([bytes.as_slice()]),
+        None => stamp_from_bytes([bytes.as_slice()]),
     };
     Ok(OnDisk {
         bytes,
@@ -52,7 +52,7 @@ pub fn stamp(path: &Path) -> io::Result<DiskStamp> {
         }
         Err(err) => return Err(err),
     };
-    if let Some(stamp) = stamp_of_large(&file.metadata()?) {
+    if let Some(stamp) = stamp_from_metadata(&file.metadata()?) {
         return Ok(stamp);
     }
     let mut hash = Sha256::new();
@@ -60,7 +60,8 @@ pub fn stamp(path: &Path) -> io::Result<DiskStamp> {
     Ok(DiskStamp::Bytes(format!("{:x}", hash.finalize())))
 }
 
-pub fn stamp_of_large(metadata: &Metadata) -> Option<DiskStamp> {
+/// None for a file that is small enough to be known by its bytes.
+pub fn stamp_from_metadata(metadata: &Metadata) -> Option<DiskStamp> {
     let since_1970 = |time: SystemTime| {
         let since = time.duration_since(UNIX_EPOCH).ok()?;
         Some((since.as_secs(), since.subsec_nanos()))
@@ -71,7 +72,7 @@ pub fn stamp_of_large(metadata: &Metadata) -> Option<DiskStamp> {
     })
 }
 
-pub fn stamp_of_bytes<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> DiskStamp {
+pub fn stamp_from_bytes<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> DiskStamp {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update(part);
@@ -81,7 +82,7 @@ pub fn stamp_of_bytes<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> DiskStam
 
 const COPY: &str = ".lapce-copy";
 
-/// Whether the name is one that [`KeptCopy::of`] gives.
+/// Whether the name is one that [`KeptCopy::make`] gives.
 pub fn is_copy(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().contains(COPY))
@@ -95,7 +96,7 @@ pub struct KeptCopy {
 }
 
 impl KeptCopy {
-    pub fn of(path: &Path) -> io::Result<KeptCopy> {
+    pub fn make(path: &Path) -> io::Result<KeptCopy> {
         let mut from = File::open(path)?;
         let (path, mut to) = create_beside(path)?;
         let copied = io::copy(&mut from, &mut to);
@@ -205,7 +206,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.txt");
         std::fs::create_dir(&path).unwrap();
-        assert!(KeptCopy::of(&path).is_err());
+        assert!(KeptCopy::make(&path).is_err());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 }

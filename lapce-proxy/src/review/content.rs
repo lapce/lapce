@@ -223,7 +223,7 @@ impl<'a> Content<'a> {
         match (&change.new, change.staged) {
             (Some(_), Some(staged)) => id_in_git(repo, staged, new_mode),
             (Some(new), None) => {
-                let stamp = Stamp::of(&self.files.path_of(new));
+                let stamp = Stamp::read(&self.files.path_of(new));
                 let stamp = stamp.context("It is gone since")?;
                 self.paths.insert(new.clone());
                 self.on_disk.id(self.files, new, stamp)
@@ -295,7 +295,7 @@ impl<'a> Content<'a> {
         has_modes: bool,
     ) -> Result<Option<(u32, Oid)>> {
         let staged = index.get_path(path, 0);
-        let Some(stamp) = Stamp::of(&self.files.path_of(path)) else {
+        let Some(stamp) = Stamp::read(&self.files.path_of(path)) else {
             let is_kept = is_taken_as_unchanged(index, path);
             return Ok(staged
                 .filter(|_| is_kept)

@@ -143,7 +143,7 @@ fn answers<T>(
     Ok(read?)
 }
 
-fn path_of(bytes: &[u8]) -> PathBuf {
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -191,7 +191,7 @@ pub(super) fn files(at: At) -> Result<Files> {
             continue;
         }
         let path = &part[2..];
-        let path = path_of(path.strip_suffix(b"/").unwrap_or(path));
+        let path = path_from_bytes(path.strip_suffix(b"/").unwrap_or(path));
         let place = folder.join(&path);
         if is_finders(&place) {
             files.finders.push(path);
@@ -229,7 +229,7 @@ pub(super) fn index(at: At) -> Result<Index> {
             bail!("git ls-files: {}", String::from_utf8_lossy(part));
         };
         index.has_submodule |= mode.starts_with(b"160000 ");
-        let path = path_of(&part[tab + 1..]);
+        let path = path_from_bytes(&part[tab + 1..]);
         // A sparse checkout skips all that it leaves out, which is not there.
         let is_left_out = || fs::symlink_metadata(at.folder.join(&path)).is_err();
         if letter.is_ascii_lowercase() || letter == b'S' && !is_left_out() {
@@ -282,7 +282,7 @@ pub(super) fn filtered(at: At) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     let mut others = Vec::new();
     for ((id, path), attribute) in files.into_iter().zip(attributes) {
         let filter = String::from_utf8_lossy(attribute[2]);
-        let file = at.folder.join(path_of(path));
+        let file = at.folder.join(path_from_bytes(path));
         if filters.contains(&*filter)
             && fs::symlink_metadata(&file).is_ok_and(|of| of.is_file())
             && Oid::hash_file(ObjectType::Blob, &file)?
@@ -300,7 +300,7 @@ pub(super) fn filtered(at: At) -> Result<BTreeMap<String, Vec<PathBuf>>> {
     {
         if !is_as_written {
             let of: &mut Vec<_> = found.entry(filter.into_owned()).or_default();
-            of.push(path_of(path));
+            of.push(path_from_bytes(path));
         }
     }
     Ok(found)
@@ -341,7 +341,7 @@ fn are_as_written(at: At, files: &[(&[u8], &[u8])]) -> Result<Vec<bool>> {
                 {}
                 let text = text.strip_suffix(&end[..]);
                 let text = text.and_then(|text| text.strip_suffix(b"\n"));
-                let file = at.folder.join(path_of(path));
+                let file = at.folder.join(path_from_bytes(path));
                 are.push(text.is_some_and(|text| {
                     fs::read(file).is_ok_and(|file| file == text)
                 }));
@@ -426,7 +426,7 @@ pub(super) fn disks() -> Vec<PathBuf> {
     let lines = all.split(|byte| *byte == b'\n');
     let place = |line: &[u8]| {
         let place = line.split(|byte| *byte == b' ').nth(4)?;
-        Some(path_of(&without_octals(place)))
+        Some(path_from_bytes(&without_octals(place)))
     };
     lines.filter_map(place).collect()
 }

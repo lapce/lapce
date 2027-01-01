@@ -251,7 +251,7 @@ impl Reviews {
         let mut work = self.lock_work();
         let wanted = self.wanted.lock().times;
         work.know_bases(wanted, workspace);
-        let files = WorkspaceRepository::of(workspace)?;
+        let files = WorkspaceRepository::open(workspace)?;
         let on = work.automatic(workspace, &files.repo)?;
         Ok(on.map_or_else(|| "HEAD".to_string(), |on| on.short))
     }
@@ -350,7 +350,7 @@ impl Ids {
 
     /// Of the file at `path`, None if there is none.
     fn of_file(&mut self, path: &Path) -> Option<String> {
-        let stamp = Stamp::of(path)?;
+        let stamp = Stamp::read(path)?;
         let before = self.before.as_ref();
         let known = self
             .on_disk
@@ -494,17 +494,17 @@ pub fn review_texts(
             },
             false => {
                 let blob = files.repo.find_blob(id)?;
-                text_of_review(blob.content().to_vec())
+                review_text_from_bytes(blob.content().to_vec())
             }
         }))
     };
     let of_disk = |path: &Path| -> Result<Option<ReviewText>> {
-        let Some(stamp) = Stamp::of(path) else {
+        let Some(stamp) = Stamp::read(path) else {
             return Ok(None);
         };
         Ok(Some(match stamp.kind.is_file() {
             true if stamp.len as i64 <= LARGEST_COUNTED => {
-                text_of_review(fs::read(path)?)
+                review_text_from_bytes(fs::read(path)?)
             }
             _ => ReviewText {
                 id: stamp.id_of(path)?,
@@ -522,7 +522,7 @@ pub fn review_texts(
     ])
 }
 
-fn text_of_review(bytes: Vec<u8>) -> ReviewText {
+fn review_text_from_bytes(bytes: Vec<u8>) -> ReviewText {
     let id = text_id(&bytes);
     // With a NUL in it an editor shows it too.
     let text = String::from_utf8(bytes).ok();
@@ -539,7 +539,7 @@ fn review(
         work.runs += 1;
     }
     let told = |err: anyhow::Error| ReviewError::Git(git_message(&err));
-    let files = WorkspaceRepository::of(workspace).map_err(|err| {
+    let files = WorkspaceRepository::open(workspace).map_err(|err| {
         if is_no_repository(&err) {
             ReviewError::NoRepository
         } else {
@@ -770,7 +770,7 @@ fn find_named(
 /// The local branches, those of the remotes, and the tags. A remote's HEAD is but another name of
 /// one of its branches.
 pub(crate) fn references(workspace: &Path) -> Result<Vec<Reference>> {
-    let files = match WorkspaceRepository::of(workspace) {
+    let files = match WorkspaceRepository::open(workspace) {
         Ok(files) => files,
         Err(err) if is_no_repository(&err) => return Ok(Vec::new()),
         Err(err) => return Err(err),
@@ -948,7 +948,7 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Option<Self> {
+    fn read(path: &Path) -> Option<Self> {
         let file = path.symlink_metadata().ok()?;
         Some(Self {
             kind: file.file_type(),
@@ -1108,7 +1108,7 @@ fn compare(
             let new = new.filter(|_| kept.is_none());
             (
                 old,
-                new.and_then(|new| Stamp::of(&files.path_of(new))),
+                new.and_then(|new| Stamp::read(&files.path_of(new))),
                 kept,
             )
         };
@@ -1117,7 +1117,7 @@ fn compare(
         (*seen == sides).then_some(*count)
     };
 
-    let modes = Modes::of(files, &index)?;
+    let modes = Modes::from_index(files, &index)?;
     let of_diff = diff.iter().flat_map(|of| modes.changes_of(of, Place::Diff));
     let mut changes: Vec<_> = of_diff.collect();
     changes.retain(|change| !is_kept(change.path()));
@@ -1355,7 +1355,7 @@ struct Modes<'a> {
 }
 
 impl<'a> Modes<'a> {
-    fn of(files: &'a WorkspaceRepository, index: &'a Index) -> Result<Self> {
+    fn from_index(files: &'a WorkspaceRepository, index: &'a Index) -> Result<Self> {
         let config = files.repo.config()?;
         let is_set = |name| config.get_bool(name).unwrap_or(true);
         Ok(Self {
@@ -1373,7 +1373,7 @@ impl<'a> Modes<'a> {
     ) -> Vec<Change> {
         diff.deltas()
             .enumerate()
-            .filter_map(|(at, delta)| Change::of(place(at), &delta, self))
+            .filter_map(|(at, delta)| Change::from_delta(place(at), &delta, self))
             .collect()
     }
 
@@ -1439,7 +1439,7 @@ struct Change {
 }
 
 impl Change {
-    fn of(at: Place, delta: &DiffDelta, modes: &Modes) -> Option<Self> {
+    fn from_delta(at: Place, delta: &DiffDelta, modes: &Modes) -> Option<Self> {
         let kind = match delta.status() {
             Delta::Added | Delta::Untracked => Kind::Added,
             Delta::Deleted => Kind::Deleted,
@@ -1872,7 +1872,7 @@ fn unpaired(files: &WorkspaceRepository, changes: &[Change]) -> Vec<Side> {
                     Some(Side::Kept(path, id, change.modes.1))
                 }
                 (Kind::Added, ..) => {
-                    let stamp = Stamp::of(&files.path_of(&path));
+                    let stamp = Stamp::read(&files.path_of(&path));
                     Some(Side::New(path, stamp))
                 }
                 _ => None,
@@ -2381,7 +2381,7 @@ mod tests {
         /// By what the work is known on disk, and as a commit has it.
         fn content(&mut self, commit: &str, all: &str) -> [WorkContent; 2] {
             let [commit, all] = [commit, all].map(|id| Oid::from_str(id).unwrap());
-            let files = WorkspaceRepository::of(self.folder.path()).unwrap();
+            let files = WorkspaceRepository::open(self.folder.path()).unwrap();
             let of = |now, seen: &mut Seen| {
                 let changed = changed_work(&files, Some(commit), now, seen, None);
                 changed.unwrap().content.unwrap()
@@ -2790,7 +2790,7 @@ mod tests {
                 let [base, head] =
                     [&first, &commit].map(|id| Oid::from_str(id).unwrap());
                 let told = [repo.folder.path(), &empty].map(|folder| {
-                    let files = WorkspaceRepository::of(folder).unwrap();
+                    let files = WorkspaceRepository::open(folder).unwrap();
                     let now = Now::Commit(head);
                     let told =
                         super::work_files(&files, Some(base), Some(head), now);
@@ -3473,7 +3473,7 @@ mod tests {
             let old = Some("z/moved.txt".to_string());
             assert_eq!(told["z/new.txt"], ('r', old, None), "{time}");
         }
-        let files = WorkspaceRepository::of(repo.folder.path()).unwrap();
+        let files = WorkspaceRepository::open(repo.folder.path()).unwrap();
         let head = files.repo.head().unwrap().target();
         let seen = &mut Seen::default();
         let all = changed_work(&files, head, Now::Disk, seen, None).unwrap();
@@ -4431,7 +4431,7 @@ mod tests {
         repo.git(&["worktree", "add", "-q", "tree", "-b", "of-the-tree"]);
         let commit = Some(Oid::from_str(&first).unwrap());
         let content = |repo: &mut Repo| {
-            let files = WorkspaceRepository::of(repo.folder.path()).unwrap();
+            let files = WorkspaceRepository::open(repo.folder.path()).unwrap();
             let seen = &mut repo.work.seen;
             let changed = changed_work(&files, commit, Now::Disk, seen, None);
             changed.unwrap().content.unwrap()

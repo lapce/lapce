@@ -32,7 +32,7 @@ struct Wanted {
 
 impl Wanted {
     /// None for a worktree without a branch.
-    fn of_work(work: &ListedWork) -> Option<Self> {
+    fn from_work(work: &ListedWork) -> Option<Self> {
         let WorkId::Branch(branch) = &work.id else {
             return None;
         };
@@ -43,7 +43,7 @@ impl Wanted {
         })
     }
 
-    fn of_pull_request(row: RowId, pr: PullRequestOfRow) -> Option<Self> {
+    fn from_pull_request(row: RowId, pr: PullRequestOfRow) -> Option<Self> {
         let RowId::PullRequest(id) = &row else {
             return None;
         };
@@ -67,7 +67,7 @@ impl Wanted {
 impl WindowTabData {
     /// Asks whether to make one for `work`, whose branch has none.
     pub fn ask_for_worktree(&self, work: &ListedWork) {
-        if let Some(wanted) = Wanted::of_work(work) {
+        if let Some(wanted) = Wanted::from_work(work) {
             self.ask_for(wanted);
         }
     }
@@ -76,7 +76,7 @@ impl WindowTabData {
     /// commits of its own.
     pub fn ask_for_pull_request(&self, row: WorkRow) {
         let wanted = row.pull_request;
-        let wanted = wanted.and_then(|pr| Wanted::of_pull_request(row.id, pr));
+        let wanted = wanted.and_then(|pr| Wanted::from_pull_request(row.id, pr));
         if let Some(wanted) = wanted {
             self.ask_for(wanted);
         }

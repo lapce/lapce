@@ -35,13 +35,13 @@ pub fn cuts(units: &Units, tree: &Tree, runs: &[Range<usize>]) -> Vec<Cut> {
     // By a list and not by a call for each: an expression can be thousands of nodes deep.
     let mut to_look_at = vec![(tree.root_node(), None)];
     while let Some((parent, above)) = to_look_at.pop() {
-        let first = Lines::of(parent).first;
+        let first = Lines::from(parent).first;
         // The comments and attributes right above the next child.
         let mut above: Option<Lines> = above;
         let mut last_code = None;
         let mut cursor = parent.walk();
         for child in parent.children(&mut cursor) {
-            let lines = Lines::of(child);
+            let lines = Lines::from(child);
             let above_it =
                 above.take().filter(|above| above.last + 1 >= lines.first);
             if belongs_to_the_next(child) {
@@ -106,7 +106,7 @@ pub fn functions_around(units: &Units, tree: &Tree, line: usize) -> Vec<Function
         let mut above: Option<Lines> = above;
         let mut cursor = parent.walk();
         for child in parent.children(&mut cursor) {
-            let lines = Lines::of(child);
+            let lines = Lines::from(child);
             if lines.first > line && above.is_none_or(|above| above.first > line) {
                 break;
             }
@@ -186,8 +186,8 @@ struct Lines {
     last: usize,
 }
 
-impl Lines {
-    fn of(node: Node) -> Lines {
+impl From<Node<'_>> for Lines {
+    fn from(node: Node) -> Lines {
         let (start, end) = (node.start_position(), node.end_position());
         // Some comments have their line break in them.
         let is_past_it = end.column == 0 && end.row > start.row;

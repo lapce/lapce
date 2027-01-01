@@ -247,7 +247,7 @@ impl Running {
         if let Some(place) = testing::PLACE.get() {
             return Ok(place.clone());
         }
-        Place::of(&self.program)
+        Place::find(&self.program)
     }
 }
 

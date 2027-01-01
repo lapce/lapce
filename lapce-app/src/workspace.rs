@@ -124,7 +124,7 @@ pub struct LapceWorkspace {
 
 impl LapceWorkspace {
     /// Of this machine.
-    pub fn of_folder(folder: PathBuf) -> Self {
+    pub fn from_folder(folder: PathBuf) -> Self {
         Self {
             path: Some(folder),
             ..Self::default()
@@ -271,7 +271,7 @@ mod tests {
             std::fs::create_dir_all(main.join(folder)).unwrap();
         }
         std::fs::write(main.join("trees/a/.git"), "gitdir: elsewhere").unwrap();
-        let of = |path: &str| LapceWorkspace::of_folder(main.join(path));
+        let of = |path: &str| LapceWorkspace::from_folder(main.join(path));
         for (path, of_main, of_tree) in [
             ("src/of", true, false),
             ("trees", true, false),

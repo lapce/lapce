@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     checks::ask_for_last_checks,
     gh::Gh,
-    question::{About, about, answer_of_heads, of_heads},
+    question::{About, about, of_heads, parse_heads},
     remotes::{Branch, Found},
 };
 
@@ -144,7 +144,7 @@ impl Kept {
         let mut counted = Vec::new();
         if !is_younger(known.asked, self.young) {
             let answer = gh.ask(&of.host, &about(of));
-            match answer.and_then(|answer| About::of(&of.host, answer)) {
+            match answer.and_then(|answer| About::from_answer(&of.host, answer)) {
                 Ok(about) => {
                     if about.login != login {
                         if !login.is_empty() {
@@ -173,7 +173,7 @@ impl Kept {
         let mut ask = |heads: &[String], is_worked_out: bool| {
             let answer = gh.ask(&of.host, &of_heads(of, heads, is_worked_out));
             let answer = answer.map_err(|err| error = Some(err)).ok()?;
-            let (answers, err) = answer_of_heads(&of.host, heads, answer);
+            let (answers, err) = parse_heads(&of.host, heads, answer);
             error = error.take().or(err);
             Some(answers)
         };

@@ -138,7 +138,7 @@ impl<'a> Looks<'a> {
         of: &'a WhatCanGo,
         machine: &'a Machine,
     ) -> Result<Self> {
-        let repo = WorkspaceRepository::of(workspace)?.repo;
+        let repo = WorkspaceRepository::open(workspace)?.repo;
         let main = Repository::open(repo.commondir())?;
         let worktrees = Known::all(repo.commondir()).into_iter().map(|known| {
             let folder = real(&known.folder);

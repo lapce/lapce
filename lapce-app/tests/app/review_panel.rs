@@ -167,7 +167,7 @@ pub fn the_panel_lists_what_a_branch_changes() {
         &[saved, renamed, deleted, new],
     );
     set_panel_width(&mut lapce, 600.0);
-    let row = Row::of(&lapce.snapshot(), "new.rs");
+    let row = Row::from_outline(&lapce.snapshot(), "new.rs");
     let old = row.labels.first().map(|(text, ..)| text.as_str());
     assert_eq!(old, Some("old.rs"), "without the folder, which is the same");
 }
@@ -1271,7 +1271,7 @@ struct Row {
 }
 
 impl Row {
-    fn of(outline: &str, name: &str) -> Row {
+    fn from_outline(outline: &str, name: &str) -> Row {
         let node = format!("ListBoxOption \"{name}\"");
         let (x, _, width, _) = bounds(find_node(outline, &node).unwrap()).unwrap();
         let parts = subtree(outline, &node).unwrap();
@@ -1354,7 +1354,8 @@ pub fn a_row_and_the_head_give_way_in_order_in_a_narrow_panel() {
         assert!(x + taken <= width - 9.0, "{width}: {removed}");
 
         for (name, old, counts) in files {
-            let (row, whole) = (Row::of(&o, name), Row::of(&wide, name));
+            let (row, whole) =
+                (Row::from_outline(&o, name), Row::from_outline(&wide, name));
             let what = format!("{name} at {width}: {:?}", row.labels);
             let is_whole = |text: &str| {
                 let widths = [&row, &whole].map(|row| row.width(text).unwrap());
@@ -1404,7 +1405,7 @@ pub fn a_row_and_the_head_give_way_in_order_in_a_narrow_panel() {
             assert_eq!(row.width("\u{2192}").is_some(), has_old, "{what}");
         }
         let parts = |name| {
-            let row = Row::of(&o, name);
+            let row = Row::from_outline(&o, name);
             row.labels
                 .into_iter()
                 .map(|(text, ..)| text)

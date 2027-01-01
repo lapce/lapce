@@ -200,8 +200,8 @@ pub struct Given {
     whole: Option<TextIds>,
 }
 
-impl ShownText {
-    pub fn of(text: Rope) -> Self {
+impl From<Rope> for ShownText {
+    fn from(text: Rope) -> Self {
         Self {
             id: text_id(text.to_string().as_bytes()),
             text: Some(text),
@@ -669,7 +669,7 @@ fn places_now([was, now]: [&Rope; 2], lines: &Lines) -> Held {
     if lines.iter().all(is_kept) {
         return held;
     }
-    let new_lines = NewLines::of(now, &changes);
+    let new_lines = NewLines::from_changes(now, &changes);
     let mut moved = |block: &[usize]| {
         let lines = block[0]..block[block.len() - 1] + 1;
         let start = new_lines.place_of(was, &lines, |line| is_kept(&line));
@@ -800,7 +800,7 @@ mod tests {
     }
 
     fn shown(text: &str) -> Option<ShownText> {
-        Some(ShownText::of(text.into()))
+        Some(ShownText::from(Rope::from(text)))
     }
 
     /// A file and what is remembered of the texts that it was marked in.

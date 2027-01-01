@@ -27,7 +27,7 @@ pub fn program(terminal: &File) -> Option<TerminalProgram> {
         return None;
     }
     let it = read(process)?;
-    let (name, kind) = kind::of(&it.called, &it.file, &it.args);
+    let (name, kind) = kind::kind_from_command(&it.called, &it.file, &it.args);
     let kind = match it.is_ours {
         true => kind,
         false => ProgramKind::LeadsElsewhere,

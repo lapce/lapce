@@ -94,7 +94,7 @@ struct Source {
 
 impl Source {
     /// The branch itself if its repository is a remote here, as one can push there.
-    fn of(
+    fn from_pull_request(
         repo: &Repository,
         to: &GithubRepository,
         pr: &PullRequest,
@@ -136,7 +136,7 @@ pub(crate) fn worktree_of(
     to: &GithubRepository,
     pr: &PullRequest,
 ) -> Result<Option<PathBuf>> {
-    let source = Source::of(repo, to, pr)?;
+    let source = Source::from_pull_request(repo, to, pr)?;
     let config = repo.config()?.snapshot()?;
     let worktrees = Known::all(repo.commondir());
     let (names, last) = names_for(pr);
@@ -245,7 +245,7 @@ fn fetch_by<'a>(
         words: git_message(&err),
         sign_in_at: None,
     };
-    let source = Source::of(repo, to, pr).map_err(not_made)?;
+    let source = Source::from_pull_request(repo, to, pr).map_err(not_made)?;
     let host = &source.repository.host;
     // Not into the branch: git would move one that somebody has made meanwhile.
     static FETCHES: AtomicUsize = AtomicUsize::new(0);

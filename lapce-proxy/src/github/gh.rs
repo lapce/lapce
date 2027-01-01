@@ -198,7 +198,7 @@ impl Gh {
         command.arg("--version");
         let ended = run_for_output(&mut command, "", self.ends_after)?;
         let words = String::from_utf8_lossy(&ended.output);
-        Err(match version_of(&words) {
+        Err(match parse_version(&words) {
             Some(version) if version < OLDEST => GithubError::TooOld,
             _ => GithubError::NotSignedIn,
         })
@@ -218,7 +218,7 @@ impl Gh {
         ]);
         let question = question.to_string();
         match run_for_output(&mut command, &question, self.ends_after) {
-            Ok(ended) => answer_of(&ended),
+            Ok(ended) => parse_answer(&ended),
             Err(Failed::TookTooLong) => Err(GithubError::NotReached),
             Err(failed) => Err(failed.into()),
         }
@@ -294,7 +294,7 @@ pub(super) fn run_for_output(
 }
 
 /// Of "gh version 2.17.0 (2022-10-04)".
-fn version_of(words: &str) -> Option<(u32, u32)> {
+fn parse_version(words: &str) -> Option<(u32, u32)> {
     let version = words.trim().strip_prefix("gh version ")?;
     let mut parts = version.split(|letter: char| !letter.is_ascii_digit());
     let mut next = || parts.next()?.parse().ok();
@@ -304,7 +304,7 @@ fn version_of(words: &str) -> Option<(u32, u32)> {
 /// With what `gh` ends if it takes nobody for signed in, also where it has a token.
 const NEEDS_A_LOGIN: i32 = 4;
 
-fn answer_of(ended: &Ended) -> Result<Answer, GithubError> {
+fn parse_answer(ended: &Ended) -> Result<Answer, GithubError> {
     let output = String::from_utf8_lossy(&ended.output);
     let Some((status, body)) = status_and_body(&output) else {
         let words = ended.errors.trim();
@@ -349,7 +349,7 @@ fn status_and_body(output: &str) -> Option<(u16, &str)> {
 mod tests {
     use std::{collections::HashMap, fs};
 
-    use super::{Gh, program, version_of};
+    use super::{Gh, parse_version, program};
 
     #[test]
     fn it_is_looked_for_elsewhere_only_if_it_is_not_in_path() {
@@ -393,8 +393,11 @@ mod tests {
     #[test]
     fn a_version_is_read() {
         let of = "gh version 2.4.0+dfsg1 (2022-03-23 Ubuntu 2.4.0+dfsg1-2)\n";
-        assert_eq!(version_of(of), Some((2, 4)));
-        assert_eq!(version_of("gh version 2.88.1 (2026-03-12)"), Some((2, 88)));
-        assert_eq!(version_of("hello"), None);
+        assert_eq!(parse_version(of), Some((2, 4)));
+        assert_eq!(
+            parse_version("gh version 2.88.1 (2026-03-12)"),
+            Some((2, 88))
+        );
+        assert_eq!(parse_version("hello"), None);
     }
 }

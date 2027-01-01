@@ -351,17 +351,17 @@ pub struct ReviewText {
 /// What a text is known by, on whatever machine: the first of its SHA-256. It is short, as Windows
 /// takes no path of more than 260 letters, and there are three such in one.
 pub fn text_id(text: &[u8]) -> String {
-    id_of(Sha256::digest(text).as_slice())
+    id_from_hash(Sha256::digest(text).as_slice())
 }
 
 /// As [`text_id`], for one that is too large to be held.
 pub fn text_id_of(mut text: impl io::Read) -> io::Result<String> {
     let mut hash = Sha256::new();
     io::copy(&mut text, &mut hash)?;
-    Ok(id_of(hash.finalize().as_slice()))
+    Ok(id_from_hash(hash.finalize().as_slice()))
 }
 
-fn id_of(hash: &[u8]) -> String {
+fn id_from_hash(hash: &[u8]) -> String {
     let start = hash[..10].iter();
     start.map(|byte| format!("{byte:02x}")).collect()
 }

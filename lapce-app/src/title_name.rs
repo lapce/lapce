@@ -28,8 +28,8 @@ pub enum PrState {
     Closed,
 }
 
-impl PrState {
-    pub fn of(pr: &PullRequest) -> Self {
+impl From<&PullRequest> for PrState {
+    fn from(pr: &PullRequest) -> Self {
         match pr.state {
             PullRequestState::Merged => Self::Merged,
             PullRequestState::Closed => Self::Closed,
@@ -37,7 +37,9 @@ impl PrState {
             PullRequestState::Open => Self::Open,
         }
     }
+}
 
+impl PrState {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Open => LapceIcons::PULL_REQUEST,
@@ -65,15 +67,17 @@ pub struct PrName {
     pub title: String,
 }
 
-impl PrName {
-    pub fn of(pr: &PullRequest) -> Self {
+impl From<&PullRequest> for PrName {
+    fn from(pr: &PullRequest) -> Self {
         Self {
             number: pr.number,
-            state: PrState::of(pr),
+            state: PrState::from(pr),
             title: pr.title.clone(),
         }
     }
+}
 
+impl PrName {
     /// "#4171, draft: Add a Review panel".
     pub fn said(&self) -> String {
         format!("#{}, {}: {}", self.number, self.state.word(), self.title)
@@ -90,7 +94,7 @@ struct TitleName {
 
 impl TitleName {
     /// Of what a window tab has open, tracked.
-    fn of(tab: &WindowTabData) -> Self {
+    fn read(tab: &WindowTabData) -> Self {
         let Some(folder) = tab.workspace.display() else {
             return Self {
                 folder: "Open Folder".to_string(),
@@ -101,7 +105,7 @@ impl TitleName {
         Self {
             folder,
             branch: tab.branch(),
-            pr: tab.pull_request().as_ref().map(PrName::of),
+            pr: tab.pull_request().as_ref().map(PrName::from),
         }
     }
 
@@ -169,7 +173,7 @@ impl TitleNameView {
         Self {
             config: tab.common.config,
             path: path_of(&tab.workspace),
-            name: Memo::new(move |_| TitleName::of(&tab)),
+            name: Memo::new(move |_| TitleName::read(&tab)),
             folders: folders.into_any(),
         }
     }
@@ -321,13 +325,13 @@ mod tests {
             asks_review: false,
             is_reviewed: false,
         };
-        assert_eq!(PrState::of(&pr), PrState::Open);
+        assert_eq!(PrState::from(&pr), PrState::Open);
         pr.is_draft = true;
-        assert_eq!(PrState::of(&pr), PrState::Draft);
+        assert_eq!(PrState::from(&pr), PrState::Draft);
         pr.state = PullRequestState::Closed;
-        assert_eq!(PrState::of(&pr), PrState::Closed);
+        assert_eq!(PrState::from(&pr), PrState::Closed);
         pr.state = PullRequestState::Merged;
-        assert_eq!(PrState::of(&pr), PrState::Merged);
+        assert_eq!(PrState::from(&pr), PrState::Merged);
     }
 
     #[test]

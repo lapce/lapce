@@ -32,7 +32,7 @@ pub(super) struct SshHosts {
 
 impl SshHosts {
     /// A name that is not `known` stands for itself.
-    pub(super) fn of_before(known: HashMap<String, String>) -> Self {
+    pub(super) fn from_known(known: HashMap<String, String>) -> Self {
         Self {
             known,
             is_of_before: true,
@@ -86,7 +86,7 @@ pub(super) fn repositories(
     names.sort_by_key(|name| *name != "origin");
     let mut all: Vec<Found> = Vec::new();
     for name in names {
-        let Some(repository) = of_remote(repo, name, ssh) else {
+        let Some(repository) = repository_from_remote(repo, name, ssh) else {
             continue;
         };
         match all.iter_mut().find(|found| found.repository == repository) {
@@ -100,7 +100,7 @@ pub(super) fn repositories(
     Ok(all)
 }
 
-fn of_remote(
+fn repository_from_remote(
     repo: &Repository,
     name: &str,
     ssh: &mut SshHosts,
@@ -108,11 +108,11 @@ fn of_remote(
     // `gh` writes the address in the place of the name if there is no remote.
     let remote = repo.find_remote(name);
     let remote = remote.or_else(|_| repo.remote_anonymous(name)).ok()?;
-    of_url(remote.url().ok()?, ssh)
+    repository_from_url(remote.url().ok()?, ssh)
 }
 
 /// None for what cannot be a repository of GitHub's, as a folder.
-fn of_url(url: &str, ssh: &mut SshHosts) -> Option<GithubRepository> {
+fn repository_from_url(url: &str, ssh: &mut SshHosts) -> Option<GithubRepository> {
     let (is_ssh, host, path) = if url.contains("://") {
         let url = Url::parse(url).ok()?;
         let is_ssh = match url.scheme() {
@@ -287,9 +287,9 @@ fn heads(
     let (remote, merge) = (of_branch("remote"), of_branch("merge"));
     let mut heads: Vec<Head> = Vec::new();
     let mut follows = None;
-    let is_number = number_of(&merge).is_some();
+    let is_number = number_from_head(&merge).is_some();
     if (is_number || merge.starts_with("refs/heads/"))
-        && let Some(of) = of_remote(repo, &remote, ssh)
+        && let Some(of) = repository_from_remote(repo, &remote, ssh)
     {
         let host = of.host.clone();
         if is_number {
@@ -325,7 +325,7 @@ fn heads(
 }
 
 /// Of "refs/pull/5/head", if GitHub can be asked for it.
-pub(super) fn number_of(head: &str) -> Option<u64> {
+pub(super) fn number_from_head(head: &str) -> Option<u64> {
     let number = head.strip_prefix("refs/pull/")?.strip_suffix("/head")?;
     // It is an `Int` of GraphQL's, or else the whole question fails.
     let is_int = |number: &u64| *number <= i32::MAX as u64;
@@ -337,7 +337,9 @@ mod tests {
     use git2::Repository;
     use lapce_rpc::github::GithubRepository;
 
-    use super::{SshHosts, branches, number_of, of_url, repositories};
+    use super::{
+        SshHosts, branches, number_from_head, repositories, repository_from_url,
+    };
     use crate::piece_of_work::tests::Repo;
 
     /// Without asking ssh.
@@ -359,7 +361,7 @@ mod tests {
             ("git.example.com", "git.example.com"),
             ("developer", "github.localhost"),
         ]);
-        let mut of = |url: &str| Some(of_url(url, &mut ssh)?.key());
+        let mut of = |url: &str| Some(repository_from_url(url, &mut ssh)?.key());
         let same = Some("github.com/lapce/lapce".to_string());
         for url in [
             "https://github.com/lapce/lapce",
@@ -441,19 +443,22 @@ mod tests {
             config: Some(config),
             ..SshHosts::default()
         };
-        let of = of_url("git@work:lapce/lapce", &mut ssh).unwrap();
+        let of = repository_from_url("git@work:lapce/lapce", &mut ssh).unwrap();
         assert_eq!(of.key(), "github.com/lapce/lapce");
     }
 
     #[test]
     fn a_number_is_one_that_can_be_asked_for() {
-        assert_eq!(number_of("refs/pull/2147483647/head"), Some(2147483647));
+        assert_eq!(
+            number_from_head("refs/pull/2147483647/head"),
+            Some(2147483647)
+        );
         for head in [
             "refs/pull/2147483648/head",
             "refs/pull/-1/head",
             "refs/pull/1/merge",
         ] {
-            assert_eq!(number_of(head), None, "{head}");
+            assert_eq!(number_from_head(head), None, "{head}");
         }
     }
 

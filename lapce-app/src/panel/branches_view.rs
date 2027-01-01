@@ -252,7 +252,7 @@ struct Order {
 
 impl Order {
     /// The work of the window stands in the list, merged or not.
-    fn of<'a>(
+    fn from_rows<'a>(
         rows: impl IntoIterator<Item = &'a WorkRow>,
         own: Option<&RowId>,
     ) -> Self {
@@ -705,8 +705,9 @@ impl IntoView for WorkList {
                 let mut query = query.iter();
                 query.all(|query| query.matches(&Searched::from(*row)))
             };
-            let now = rows
-                .with(|rows| Order::of(rows.iter().filter(matches), own.as_ref()));
+            let now = rows.with(|rows| {
+                Order::from_rows(rows.iter().filter(matches), own.as_ref())
+            });
             let stands = query.is_some() || has_used_keys.get() || under.get();
             let before = before.filter(|(of, _)| stands && *of == query);
             let now = match before {
@@ -1499,7 +1500,7 @@ enum CheckState {
 
 impl CheckState {
     /// They have failed as soon as one has, though others still run.
-    fn of(checks: &Checks) -> Option<Self> {
+    fn from_checks(checks: &Checks) -> Option<Self> {
         match checks {
             Checks { failed: 1.., .. } => Some(Self::Failed),
             Checks { cancelled: 1.., .. } => Some(Self::Cancelled),
@@ -1546,18 +1547,20 @@ struct PrWords {
     not_pushed: usize,
 }
 
-impl PrWords {
-    fn of(pr: &PullRequestOfRow) -> Self {
+impl From<&PullRequestOfRow> for PrWords {
+    fn from(pr: &PullRequestOfRow) -> Self {
         let is_open = pr.of.state == PullRequestState::Open;
         Self {
             number: pr.of.number,
-            state: PrState::of(&pr.of),
-            checks: CheckState::of(&pr.of.checks).filter(|_| is_open),
+            state: PrState::from(&pr.of),
+            checks: CheckState::from_checks(&pr.of.checks).filter(|_| is_open),
             cancelled: pr.of.checks.cancelled,
             not_pushed: pr.not_pushed.unwrap_or(0),
         }
     }
+}
 
+impl PrWords {
     /// None for one that is open and no draft.
     fn state(&self) -> Option<&'static str> {
         (self.state != PrState::Open).then(|| self.state.word())
@@ -1608,16 +1611,16 @@ struct Words {
     marks: Marks,
 }
 
-impl Words {
-    fn of(row: &WorkRow) -> Self {
-        let mut words = row.git.as_ref().map(Self::of_git).unwrap_or_default();
+impl From<&WorkRow> for Words {
+    fn from(row: &WorkRow) -> Self {
+        let mut words = row.git.as_ref().map(Self::from).unwrap_or_default();
         words.is_made = row.makes_worktree;
         words.has_changed = row.has_changed;
         words.is_reviewed = row.is_reviewed;
         let Some(pr) = &row.pull_request else {
             return words;
         };
-        words.pr = Some(PrWords::of(pr));
+        words.pr = Some(PrWords::from(pr));
         if row.git.is_none() {
             (words.place, words.name) = match &pr.branch {
                 Some(name) if pr.is_checked_out => (Place::Worktree, clean(name)),
@@ -1633,18 +1636,10 @@ impl Words {
         words.by = pr.of.author.clone().filter(|_| !pr.is_own);
         words
     }
+}
 
-    fn searched_for(mut self, query: &Query) -> Self {
-        self.marks = query.marks(&Searched {
-            number: self.pr.as_ref().map(|pr| pr.number),
-            title: self.title.as_deref().unwrap_or_default(),
-            branch: &self.name,
-            author: self.author.as_deref().unwrap_or_default(),
-        });
-        self
-    }
-
-    fn of_git(work: &ListedWork) -> Self {
+impl From<&ListedWork> for Words {
+    fn from(work: &ListedWork) -> Self {
         let ListedWork {
             title,
             short,
@@ -1687,6 +1682,18 @@ impl Words {
             author: None,
             marks: Marks::default(),
         }
+    }
+}
+
+impl Words {
+    fn searched_for(mut self, query: &Query) -> Self {
+        self.marks = query.marks(&Searched {
+            number: self.pr.as_ref().map(|pr| pr.number),
+            title: self.title.as_deref().unwrap_or_default(),
+            branch: &self.name,
+            author: self.author.as_deref().unwrap_or_default(),
+        });
+        self
     }
 
     /// What the work is called: a pull request by its title, all else by its branch.
@@ -1939,7 +1946,7 @@ struct Fits {
 }
 
 impl Fits {
-    fn of(
+    fn from_words(
         words: &Words,
         time: &str,
         icon: f64,
@@ -2134,7 +2141,7 @@ impl IntoView for WorkRowView {
         let [of_words, of_time] = [rows.by_key(id.clone()), rows.by_key(id)];
         // The row is drawn once more after its work has gone.
         let words = Memo::new(move |_| {
-            let words = of_words.try_with(|row| row.map(Words::of));
+            let words = of_words.try_with(|row| row.map(Words::from));
             let mut words = words.unwrap_or_default();
             words.shows_merged &= !is_under_done();
             query.with(|query| match query {
@@ -2155,7 +2162,7 @@ impl IntoView for WorkRowView {
             let lit = |text: &str| bold_width(text, &config);
             time.with(|(time, _)| {
                 words.with(|words| {
-                    Fits::of(words, time, icon, font, panel, width, lit)
+                    Fits::from_words(words, time, icon, font, panel, width, lit)
                 })
             })
         });
@@ -2666,7 +2673,7 @@ mod tests {
             ("-c", None, "|", "| c"),
             ("", Some(&c), "", ""),
         ] {
-            let order = Order::of(&rows(names), own);
+            let order = Order::from_rows(&rows(names), own);
             assert_eq!(shown(&order.items(CLOSED, own)), closed, "{names}");
             assert_eq!(shown(&order.items(OPEN, own)), opened, "{names}");
         }
@@ -2691,7 +2698,7 @@ mod tests {
 
     #[test]
     fn those_of_others_stand_under_a_row_of_their_own() {
-        let order = Order::of(&rows("+x a -d +y"), None);
+        let order = Order::from_rows(&rows("+x a -d +y"), None);
         let of = |others, has_more| {
             let shown = Shown {
                 has_others: true,
@@ -2704,7 +2711,8 @@ mod tests {
         assert_eq!(of(false, true), "a + | d");
         assert_eq!(of(true, true), "a + x y ...2 | d");
         assert_eq!(of(true, false), "a + x y | d");
-        let now = Order::of(&rows("+n a -d +y +x"), None).keep_places_of(&order);
+        let now =
+            Order::from_rows(&rows("+n a -d +y +x"), None).keep_places_of(&order);
         let shown = Shown {
             has_others: true,
             others: true,
@@ -2717,7 +2725,7 @@ mod tests {
 
     #[test]
     fn an_order_that_stands_still_loses_and_gets_rows() {
-        let before = Order::of(&rows("a b c -d -e"), None);
+        let before = Order::from_rows(&rows("a b c -d -e"), None);
         for (names, items) in [
             ("c b a -e -d", "a b c | d e"),
             ("n c a -e", "a c n | e"),
@@ -2726,19 +2734,23 @@ mod tests {
             ("d -a b c -e", "a b c | d e"),
             ("", ""),
         ] {
-            let now = Order::of(&rows(names), None).keep_places_of(&before);
+            let now = Order::from_rows(&rows(names), None).keep_places_of(&before);
             assert_eq!(shown(&now.items(OPEN, None)), items, "{names}");
         }
         let d = id("d");
-        let now = Order::of(&rows("a b c -d -e"), Some(&d)).keep_places_of(&before);
+        let now =
+            Order::from_rows(&rows("a b c -d -e"), Some(&d)).keep_places_of(&before);
         assert_eq!(shown(&now.items(CLOSED, Some(&d))), "a b c d |");
         assert_eq!(shown(&now.items(OPEN, Some(&d))), "a b c | d e");
     }
 
     #[test]
     fn the_keys_stay_at_their_row_or_at_its_place() {
-        let items =
-            |names: &str| Order::of(&rows(names), None).items(CLOSED, None).to_vec();
+        let items = |names: &str| {
+            Order::from_rows(&rows(names), None)
+                .items(CLOSED, None)
+                .to_vec()
+        };
         let of = |name: &str| Item::Work(id(name));
         let b = id("b");
         let (first, own_b) = (Begins::AtOwn(None), Begins::AtOwn(Some(&b)));
@@ -2767,7 +2779,7 @@ mod tests {
                 has_more: true,
                 ..CLOSED
             };
-            Order::of(&rows(names), None).items(shown, None)
+            Order::from_rows(&rows(names), None).items(shown, None)
         };
         let more = Item::More(1);
         let at_more = at(&with_more("a +x"), None, Some(&more), first);
@@ -2784,7 +2796,8 @@ mod tests {
     #[test]
     fn the_keys_are_at_the_first_that_matches_until_they_move() {
         let of = |name: &str| Item::Work(id(name));
-        let all = |names: &str| Order::of(&rows(names), None).items(OPEN_ALL, None);
+        let all =
+            |names: &str| Order::from_rows(&rows(names), None).items(OPEN_ALL, None);
         let begins = Begins::AtMatch;
         let first = at(&all("+x -d"), None, None, begins);
         assert_eq!(first, Some((1, of("x"))), "not at the head over it");
@@ -2801,7 +2814,7 @@ mod tests {
 
     #[test]
     fn a_list_that_is_searched_ends_with_how_far_it_was() {
-        let order = Order::of(&rows("a +x -d"), None);
+        let order = Order::from_rows(&rows("a +x -d"), None);
         let looked = Shown {
             is_looked_through: true,
             ..OPEN_ALL
@@ -2844,7 +2857,7 @@ mod tests {
             let mut git = work("b");
             change(&mut row, &mut git);
             row.git = Some(git);
-            let words = Words::of(&row);
+            let words = Words::from(&row);
             assert_eq!(words.label(), "b");
             let first = words.first();
             assert!(first.place.is_some() && words.second().place.is_none());
@@ -2870,7 +2883,7 @@ mod tests {
         let mut git = work("b");
         changed(&mut git);
         git.is_default = true;
-        assert_eq!(Words::of_git(&git).whole_second(), words);
+        assert_eq!(Words::from(&git).whole_second(), words);
         let of_default = of(|_, git| {
             changed(git);
             git.is_default = true;
@@ -2960,7 +2973,7 @@ mod tests {
         let of = |git: Option<ListedWork>, change: fn(&mut PullRequestOfRow)| {
             let mut pr = pull_request();
             change(&mut pr);
-            let words = Words::of(&WorkRow {
+            let words = Words::from(&WorkRow {
                 id: id("any"),
                 git,
                 pull_request: Some(pr),
@@ -3034,7 +3047,7 @@ mod tests {
             row.pull_request = Some(pr.clone());
             let second = |text: &str| {
                 let query = Query::from_text(text).unwrap();
-                let line = Words::of(&row).searched_for(&query).second();
+                let line = Words::from(&row).searched_for(&query).second();
                 let lit = line.marks.iter().map(|mark| &line.text[mark.clone()]);
                 let lit = lit.collect::<Vec<_>>().join(" ");
                 (line.text.clone(), lit)
@@ -3068,7 +3081,7 @@ mod tests {
         pr.is_own = false;
         row.pull_request = Some(pr);
         let told = |row: &WorkRow| {
-            let words = Words::of(row);
+            let words = Words::from(row);
             (words.whole_second(), words.told("now"))
         };
         let lines = "39 added, 18 removed, now";
@@ -3084,20 +3097,20 @@ mod tests {
     #[test]
     fn the_place_of_a_branch_has_a_sign() {
         let mut row = row(work("b"));
-        assert_eq!(Words::of(&row).place, Place::Branch);
+        assert_eq!(Words::from(&row).place, Place::Branch);
         row.git.as_mut().unwrap().worktree = Some("/b".into());
         row.pull_request = Some(pull_request());
-        assert_eq!(Words::of(&row).place, Place::Worktree);
+        assert_eq!(Words::from(&row).place, Place::Worktree);
         row.git = None;
-        assert_eq!(Words::of(&row).place, Place::NotHere);
+        assert_eq!(Words::from(&row).place, Place::NotHere);
         // Git lists no branch without commits of its own.
         row.pull_request.as_mut().unwrap().branch = Some("mine".to_string());
-        let words = Words::of(&row);
+        let words = Words::from(&row);
         assert_eq!(words.place, Place::Branch);
         assert_eq!(words.second().text, "mine");
         assert!(!words.told("now").contains("pull request only"));
         row.pull_request.as_mut().unwrap().is_checked_out = true;
-        assert_eq!(Words::of(&row).place, Place::Worktree);
+        assert_eq!(Words::from(&row).place, Place::Worktree);
     }
 
     #[test]
@@ -3112,7 +3125,7 @@ mod tests {
                 passed,
             };
             pr.of.state = state;
-            let words = PrWords::of(&pr);
+            let words = PrWords::from(&pr);
             let icon = words.checks.map(|checks| checks.sign().0);
             Some((icon?, words.of_checks()?))
         };
@@ -3139,11 +3152,12 @@ mod tests {
         work.stands_on.short = "panel".into();
         let mut row = row(work);
         row.pull_request = Some(pull_request());
-        let words = Words::of(&row);
+        let words = Words::from(&row);
         // Ten points for each letter.
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
-            let fits = Fits::of(&words, "2d", 13.0, 13.0, panel, width, width);
+            let fits =
+                Fits::from_words(&words, "2d", 13.0, 13.0, panel, width, width);
             (fits.second.on.is_some(), fits.time)
         };
         // 65 at the sides, 60, 85, and 72 of the counts.
@@ -3164,7 +3178,15 @@ mod tests {
         let width = |text: &str| text.len() as f64 * 10.0;
         let mut row = row(work);
         let fits = |row: &WorkRow, panel| {
-            Fits::of(&Words::of(row), "2d", 13.0, 13.0, panel, width, width)
+            Fits::from_words(
+                &Words::from(row),
+                "2d",
+                13.0,
+                13.0,
+                panel,
+                width,
+                width,
+            )
         };
         let both = |line: Line| (line.text, line.on.is_some());
         let named = |branch: &str, on| (branch.to_string(), on);
@@ -3207,8 +3229,8 @@ mod tests {
         let mut row = row(work);
         let width = |text: &str| text.len() as f64 * 10.0;
         let first = |row: &WorkRow, panel| {
-            let words = Words::of(row);
-            Fits::of(&words, "2d", 13.0, 13.0, panel, width, width)
+            let words = Words::from(row);
+            Fits::from_words(&words, "2d", 13.0, 13.0, panel, width, width)
                 .first
                 .text
         };
@@ -3235,8 +3257,9 @@ mod tests {
         row.is_reviewed = true;
         let width = |text: &str| text.len() as f64 * 10.0;
         let fits = |panel| {
-            let words = Words::of(&row);
-            let fits = Fits::of(&words, "2d", 13.0, 13.0, panel, width, width);
+            let words = Words::from(&row);
+            let fits =
+                Fits::from_words(&words, "2d", 13.0, 13.0, panel, width, width);
             (fits.second.on.is_some(), fits.after)
         };
         let both = vec!["draft", "here"];
@@ -3254,8 +3277,9 @@ mod tests {
         let mut short = row.clone();
         short.git.as_mut().unwrap().short = "ui".into();
         let fits = |panel| {
-            let words = Words::of(&short);
-            let fits = Fits::of(&words, "2d", 13.0, 13.0, panel, width, width);
+            let words = Words::from(&short);
+            let fits =
+                Fits::from_words(&words, "2d", 13.0, 13.0, panel, width, width);
             (fits.second.on.is_some(), fits.after)
         };
         assert_eq!(fits(282.0), (false, both));
@@ -3271,9 +3295,9 @@ mod tests {
         row.pull_request = Some(pull_request);
         let first = |text: &str, panel| {
             let words =
-                Words::of(&row).searched_for(&Query::from_text(text).unwrap());
+                Words::from(&row).searched_for(&Query::from_text(text).unwrap());
             let width = |text: &str| text.len() as f64 * 10.0;
-            Fits::of(&words, "2d", 13.0, 13.0, panel, width, width)
+            Fits::from_words(&words, "2d", 13.0, 13.0, panel, width, width)
                 .first
                 .text
         };
@@ -3288,9 +3312,9 @@ mod tests {
         let row = row(work("panels/tabs/keep-their-height"));
         let first = |text: &str| {
             let words =
-                Words::of(&row).searched_for(&Query::from_text(text).unwrap());
+                Words::from(&row).searched_for(&Query::from_text(text).unwrap());
             let width = |text: &str| text.len() as f64 * 10.0;
-            Fits::of(&words, "2d", 13.0, 13.0, 240.0, width, width).first
+            Fits::from_words(&words, "2d", 13.0, 13.0, 240.0, width, width).first
         };
         let at_end = first("height");
         assert!(at_end.text.ends_with("height"), "{at_end:?}");

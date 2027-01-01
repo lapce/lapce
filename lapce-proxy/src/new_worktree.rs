@@ -70,7 +70,7 @@ pub(crate) fn place(
     let new = match of {
         WorktreeOf::Branch(branch) => place_of_branch(workspace, branch, setting),
         WorktreeOf::PullRequest(to, pr) => {
-            let files = WorkspaceRepository::of(workspace)?;
+            let files = WorkspaceRepository::open(workspace)?;
             if let Some(folder) = github::worktree_of(&files.repo, to, pr)? {
                 return Ok(PlaceOfWorktree::There(folder));
             }
@@ -86,7 +86,7 @@ fn place_of_branch(
     branch: &str,
     setting: &str,
 ) -> Result<NewWorktree> {
-    let files = WorkspaceRepository::of(workspace)?;
+    let files = WorkspaceRepository::open(workspace)?;
     let within = folder_of_worktrees(&files, setting)?;
     let short = short_of(branch)?;
     let folder = within.join(short);
@@ -111,7 +111,7 @@ pub(crate) fn make(
         words: git_message(&err),
         sign_in_at: None,
     };
-    let files = WorkspaceRepository::of(workspace).map_err(not_made)?;
+    let files = WorkspaceRepository::open(workspace).map_err(not_made)?;
     let fetched = match of {
         WorktreeOf::Branch(_) => None,
         WorktreeOf::PullRequest(repository, pr) => {
@@ -135,7 +135,7 @@ fn make_with(
     workspace: &Path,
     new: &NewWorktree,
 ) -> Result<MadeWorktree> {
-    let files = WorkspaceRepository::of(workspace)?;
+    let files = WorkspaceRepository::open(workspace)?;
     let branch = &*new.branch;
     let short = short_of(branch)?;
     is_in_no_other(&new.folder, &new.within)?;

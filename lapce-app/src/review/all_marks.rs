@@ -429,7 +429,7 @@ mod tests {
         Shown {
             base: "main".into(),
             base_path: Some("a.txt".into()),
-            texts: texts.map(|text| Some(ShownText::of(text.into()))),
+            texts: texts.map(|text| Some(ShownText::from(Rope::from(text)))),
         }
     }
 

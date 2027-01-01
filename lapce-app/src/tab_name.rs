@@ -40,15 +40,15 @@ impl TabName {
             let branch = branch.map(|name| with_machine(&tab.workspace, &name));
             (folder.unwrap_or_else(|| "New Tab".to_string()), branch)
         };
-        let names = Self::of_each(tabs.iter().map(of).collect());
+        let names = Self::from_tabs(tabs.iter().map(of).collect());
         let with_pr = |(tab, name): (&Rc<WindowTabData>, TabName)| {
-            let pr = tab.pull_request().as_ref().map(PrName::of);
+            let pr = tab.pull_request().as_ref().map(PrName::from);
             (tab.window_tab_id, TabName { pr, ..name })
         };
         tabs.iter().zip(names).map(with_pr).collect()
     }
 
-    fn of_each(tabs: Vec<(String, Option<String>)>) -> Vec<TabName> {
+    fn from_tabs(tabs: Vec<(String, Option<String>)>) -> Vec<TabName> {
         let mut times = HashMap::new();
         for (folder, branch) in &tabs {
             *times
@@ -234,7 +234,7 @@ mod tests {
                 let branch = Some(branch.to_string()).filter(|b| !b.is_empty());
                 (folder.to_string(), branch)
             };
-            let names = TabName::of_each(tabs.iter().map(of).collect());
+            let names = TabName::from_tabs(tabs.iter().map(of).collect());
             names.iter().map(TabName::said).collect()
         };
         assert_eq!(names(&[("lapce", "main")]), ["main"]);
@@ -251,11 +251,12 @@ mod tests {
     fn the_whole_branch_is_over_the_path_under_the_pointer() {
         let told = |branch: Option<&str>| {
             let tab = ("lapce".to_string(), branch.map(str::to_string));
-            TabName::of_each(vec![tab])[0].told("/work/lapce")
+            TabName::from_tabs(vec![tab])[0].told("/work/lapce")
         };
         assert_eq!(told(Some("a/long/name")), "a/long/name\n/work/lapce");
         assert_eq!(told(None), "/work/lapce");
-        let mut name = TabName::of_each(vec![("lapce".into(), Some("fix".into()))]);
+        let mut name =
+            TabName::from_tabs(vec![("lapce".into(), Some("fix".into()))]);
         name[0].pr = Some(PrName {
             number: 12,
             state: PrState::Merged,

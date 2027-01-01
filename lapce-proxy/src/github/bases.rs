@@ -92,13 +92,16 @@ impl LastBases {
 
     /// Whether they are others than before.
     pub(super) fn set(&self, told: &[FromGithub], branches: &[OfBranch]) -> bool {
-        let bases = Arc::new(bases_of(told, branches));
+        let bases = Arc::new(bases_from_told(told, branches));
         let before = self.0.lock().replace(bases.clone());
         before.unwrap_or_default() != bases
     }
 }
 
-fn bases_of(told: &[FromGithub], branches: &[OfBranch]) -> HashMap<String, Base> {
+fn bases_from_told(
+    told: &[FromGithub],
+    branches: &[OfBranch],
+) -> HashMap<String, Base> {
     let of = |branch: &OfBranch| {
         let from = told
             .iter()
@@ -117,7 +120,7 @@ fn bases_of(told: &[FromGithub], branches: &[OfBranch]) -> HashMap<String, Base>
 
 pub(super) fn kept(kept: &Kept, workspace: &Path) -> Result<Bases> {
     let (told, matched) = told_before(kept, workspace)?;
-    Ok(Arc::new(bases_of(&told, &matched)))
+    Ok(Arc::new(bases_from_told(&told, &matched)))
 }
 
 /// What GitHub said last, and which branches it is of. Without a question to anybody, `ssh`
@@ -126,8 +129,8 @@ pub(super) fn told_before(
     kept: &Kept,
     workspace: &Path,
 ) -> Result<(Vec<FromGithub>, Vec<OfBranch>)> {
-    let files = WorkspaceRepository::of(workspace)?;
-    let mut ssh = SshHosts::of_before(kept.hosts());
+    let files = WorkspaceRepository::open(workspace)?;
+    let mut ssh = SshHosts::from_known(kept.hosts());
     let found = repositories(&files.repo, &mut ssh)?;
     let branches = branches(&files.repo, &found, &mut ssh)?;
     let told = with_parents(&found, &|found| kept.told(found, &branches));

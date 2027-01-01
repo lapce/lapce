@@ -19,7 +19,7 @@ pub fn add_to(environment: &mut HashMap<String, String>) {
         let own = environment.get(name).cloned();
         own.or_else(|| std::env::var(name).ok())
     };
-    for (name, locale) in of(&SYSTEM, own) {
+    for (name, locale) in variables_for(&SYSTEM, own) {
         environment.entry(name.to_string()).or_insert(locale);
     }
 }
@@ -29,7 +29,7 @@ pub fn add_to(environment: &mut HashMap<String, String>) {
 /// A name that macOS has no locale for makes every program fall back to "C", which reads no letter
 /// beyond ASCII: in bash such a byte is a key command then. It has none for a language in a region
 /// that speaks another, such as `en_SE`, or if the environment has several in one.
-fn of(
+fn variables_for(
     system: &str,
     own: impl Fn(&str) -> Option<String>,
 ) -> Vec<(&'static str, String)> {
@@ -106,7 +106,7 @@ mod tests {
 
     use super::{
         super::{Terminal, TerminalSender},
-        of,
+        variables_for,
     };
 
     #[test]
@@ -147,7 +147,11 @@ mod tests {
                 let it = own.iter().find(|(own, _)| *own == name);
                 it.map(|(_, locale)| locale.to_string())
             };
-            assert_eq!(of(system, of_own), expected, "{system:?} {own:?}");
+            assert_eq!(
+                variables_for(system, of_own),
+                expected,
+                "{system:?} {own:?}"
+            );
         }
     }
 
@@ -179,7 +183,10 @@ mod tests {
                     for system in languages {
                         start.wait();
                         let name = format!("{}.UTF-8", system.replace('-', "_"));
-                        assert_eq!(of(system, |_| None), [("LC_ALL", name)]);
+                        assert_eq!(
+                            variables_for(system, |_| None),
+                            [("LC_ALL", name)]
+                        );
                     }
                 });
             }
