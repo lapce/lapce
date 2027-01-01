@@ -166,9 +166,11 @@ impl Reviews {
         let wanted = self.wanted.lock().clone();
         // What was told holds if the work cannot be read now.
         let last_base = wanted.last_base.unwrap_or(ReviewBase::Automatic);
+        let mut has_failed = false;
         let told_work = match piece_of_work(workspace, &last_base) {
             Ok(piece) => Some((wanted.times, piece)),
             Err(err) => {
+                has_failed = true;
                 work.lines.says(format!("{err:?}"));
                 work.told_work.clone()
             }
@@ -187,8 +189,15 @@ impl Reviews {
             drop(now);
             work.told_work = told_work;
         }
+        let look_again = || {
+            let took = begun_at.elapsed();
+            self.look_by_time(pause_after(took, LEAST_PAUSE), workspace, core_rpc);
+        };
         let Some(base) = wanted.base else {
             work.failing = None;
+            if has_failed {
+                look_again();
+            }
             return;
         };
         work.know_bases(wanted.times, workspace);
@@ -223,15 +232,12 @@ impl Reviews {
         {
             return;
         }
-        let has_failed = work.seen.has_failed
+        has_failed |= work.seen.has_failed
+            || work.partings.is_guess
             || matches!(&told, Some((_, Err(ReviewError::Git(_)), _)));
         work.told = told;
-        let look_again = || {
-            let took = begun_at.elapsed();
-            self.look_by_time(pause_after(took, LEAST_PAUSE), workspace, core_rpc);
-        };
         if base != ReviewBase::Automatic {
-            if has_failed || work.partings.is_guess {
+            if has_failed {
                 look_again();
             }
             return;
@@ -396,8 +402,10 @@ impl Ids {
     }
 
     /// Of the file at `path`, None if there is none.
-    fn of_file(&mut self, path: &Path) -> Option<String> {
-        let stamp = Stamp::read(path)?;
+    fn of_file(&mut self, path: &Path) -> io::Result<Option<String>> {
+        let Some(stamp) = Stamp::read(path) else {
+            return Ok(None);
+        };
         let before = self.before.as_ref();
         let known = self
             .on_disk
@@ -406,12 +414,12 @@ impl Ids {
             .filter(|(known, _)| *known == stamp);
         let id = match known {
             Some((_, id)) => id.clone(),
-            None => stamp.id_of(path).ok()?,
+            None => stamp.id_of(path)?,
         };
         if !stamp.can_mislead() {
             self.on_disk.insert(path.to_path_buf(), (stamp, id.clone()));
         }
-        Some(id)
+        Ok(Some(id))
     }
 
     /// Of a text that git has.
@@ -426,19 +434,19 @@ impl Ids {
         Ok(id)
     }
 
-    /// Those of both sides of `change`, or None if one cannot be read. The new one is `in_git` where
-    /// that is given, and else on disk.
+    /// Those of both sides of `change`, or None if one has none, as a file that is gone. The new one is
+    /// `in_git` where that is given, and else on disk.
     fn of(
         &mut self,
         files: &WorkspaceRepository,
         change: &Change,
         in_git: Option<Oid>,
-    ) -> Option<TextIds> {
+    ) -> Result<Option<TextIds>> {
         let (old_mode, new_mode) = change.modes;
         let mut id_in_git = |id: Oid, mode: FileMode| match mode {
             // Of another repository this one has the commit alone.
-            FileMode::Commit => Some(id.to_string()),
-            _ => self.of_blob(&files.repo, id).ok(),
+            FileMode::Commit => Ok(id.to_string()),
+            _ => self.of_blob(&files.repo, id),
         };
         let old = match &change.old {
             Some((_, id)) => Some(id_in_git(*id, old_mode)?),
@@ -449,13 +457,19 @@ impl Ids {
             (_, Some(id)) => Some(id_in_git(id, new_mode)?),
             (Some(new), None) => {
                 let path = files.path_of(new);
-                Some(match path.symlink_metadata().ok()?.is_dir() {
-                    true => commit_of(&path).ok()??.to_string(),
+                let is_dir =
+                    path.symlink_metadata().is_ok_and(|found| found.is_dir());
+                let id = match is_dir {
+                    true => commit_of(&path)?.map(|commit| commit.to_string()),
                     false => self.of_file(&path)?,
-                })
+                };
+                let Some(id) = id else {
+                    return Ok(None);
+                };
+                Some(id)
             }
         };
-        Some([old, new])
+        Ok(Some([old, new]))
     }
 }
 
@@ -514,7 +528,7 @@ fn texts_of(root: &Path, files: Vec<String>, ids: &mut Ids) -> Texts {
         // Slashes stand for this machine's own.
         let mut path = root.to_path_buf();
         path.extend(file.split('/'));
-        let id = ids.of_file(&path);
+        let id = ids.of_file(&path).ok().flatten();
         (file, id)
     };
     files.into_iter().map(with_id).collect()
@@ -585,6 +599,9 @@ fn review(
     {
         work.runs += 1;
     }
+    // It can end before these are known.
+    work.seen.has_failed = false;
+    work.partings.is_guess = false;
     let told = |err: anyhow::Error| ReviewError::Git(git_message(&err));
     let files = WorkspaceRepository::open(workspace).map_err(|err| {
         if is_no_repository(&err) {
@@ -644,8 +661,9 @@ fn is_on_a_branch_of_its_own(repo: &Repository) -> bool {
         return false;
     };
     let short = name_of_default(&name);
-    all_default_branches(repo).is_ok_and(|all| {
-        !all.iter().any(|(full, ..)| name_of_default(full) == short)
+    default_branches(repo).is_ok_and(|(all, away)| {
+        let mut all = all.iter().map(|(full, ..)| full).chain(&away);
+        !all.any(|full| name_of_default(full) == short)
     })
 }
 
@@ -788,7 +806,6 @@ fn find_named(
     if head.is_none() && name == "HEAD" {
         return Ok(Ok(found(None, true)));
     }
-    partings.is_guess = false;
     let Some((full, tip)) = commit_named(repo, name)? else {
         // An id that no object has is as one whose object is away.
         partings.is_guess = Oid::from_str(name).is_ok();
@@ -871,10 +888,10 @@ pub(crate) fn all_default_branches(
     Ok(default_branches(repo)?.0)
 }
 
-/// With whether the commit of one is away.
+/// With the full names of those whose commit is away.
 pub(crate) fn default_branches(
     repo: &Repository,
-) -> Result<(Vec<DefaultBranch>, bool), git2::Error> {
+) -> Result<(Vec<DefaultBranch>, Vec<String>), git2::Error> {
     let remotes = repo.remotes()?;
     let mut remotes: Vec<_> = remotes.iter().flatten().flatten().collect();
     remotes.sort_by_key(|name| *name != "origin");
@@ -893,7 +910,7 @@ pub(crate) fn default_branches(
         names.push(format!("refs/heads/{name}"));
     }
     let mut found: Vec<DefaultBranch> = Vec::new();
-    let mut is_one_away = false;
+    let mut away = Vec::new();
     for name in names {
         let Ok(branch) = repo.find_reference(&name) else {
             continue;
@@ -903,11 +920,11 @@ pub(crate) fn default_branches(
             match last_commit(repo, &branch) {
                 Ok(Some(tip)) => found.push((name, short, tip)),
                 Ok(None) => {}
-                Err(_) => is_one_away = true,
+                Err(_) => away.push(name),
             }
         }
     }
-    Ok((found, is_one_away))
+    Ok((found, away))
 }
 
 /// None for a name of what is no commit, or of a branch that is gone. It is an error if the commit is away.
@@ -1379,14 +1396,22 @@ fn compare(
                 .filter(|_| to.is_some() || diff.path().symlink_metadata().is_err());
             let left_out = in_git.filter(|_| to.is_none());
             let lines = count.lines.filter(|_| is_counted);
+            let texts = match &mut ids {
+                Some(ids) if is_counted => ids.of(files, change, in_git),
+                _ => Ok(None),
+            };
+            let texts = texts.unwrap_or_else(|err| {
+                let path = change.path().display();
+                seen.failing.says(format!("{path}: {err}"));
+                seen.has_failed = true;
+                None
+            });
             changed.push(ReviewFile {
                 diff,
                 lines,
                 is_repository: change.is_repository,
                 left_out: left_out.map(|id| id.to_string()),
-                texts: is_counted
-                    .then(|| ids.as_mut()?.of(files, change, in_git))
-                    .flatten(),
+                texts,
             });
         }
     }
@@ -1686,6 +1711,10 @@ fn lines_on_disk(
     let kind = on_disk.symlink_metadata()?;
     let is_repository = change.modes.1 == FileMode::Commit;
     let is_as_on_disk = change.staged.is_none();
+    // git has no lines of one that is not staged.
+    if is_as_on_disk && kind.is_dir() && change.is_repository && !is_repository {
+        return Ok(Some(None));
+    }
     if is_repository
         || is_as_on_disk && kind.is_file() && is_converted(&files.repo, new)?
     {
@@ -4415,6 +4444,127 @@ mod tests {
         reviews.last()
     }
 
+    fn away(repo: &Repo, what: &str) -> [PathBuf; 2] {
+        let id = repo.git(&["rev-parse", what]);
+        let (two, rest) = id.split_at(2);
+        let git = repo.folder.path().join(".git");
+        [git.join("objects").join(two).join(rest), git.join("away")]
+    }
+
+    #[test]
+    fn a_repository_that_git_does_not_have_is_no_failure() {
+        let repo = Repo::with(&["a.txt", "b.txt"]);
+        repo.git(&["init", "-q", "new"]);
+        repo.write("new/c.txt", "no commit has it\n");
+        repo.git(&["init", "-q", "inner"]);
+        repo.write("inner/b.txt", "b\n");
+        repo.git(&["-C", "inner", "add", "b.txt"]);
+        repo.git(&["-C", "inner", "commit", "-q", "-m", "b"]);
+        repo.git(&["worktree", "add", "-q", ".agents/one"]);
+        // In the place of a file too.
+        repo.remove("b.txt");
+        repo.git(&["worktree", "add", "-q", "b.txt"]);
+        for base in [ReviewBase::Automatic, ReviewBase::Named("HEAD".into())] {
+            let core_rpc = CoreRpcHandler::new();
+            let reviews = Arc::new(Reviews::default());
+            reviews.want(Some(base.clone()));
+            reviews.look(repo.folder.path(), &core_rpc);
+            let review = last_review(&core_rpc).unwrap().unwrap();
+            let of_repositories = review.files.iter().filter(|of| of.is_repository);
+            assert_eq!(of_repositories.count(), 4, "{review:?}");
+            assert!(!reviews.work.lock().seen.has_failed, "{base:?}");
+            assert!(!reviews.is_to_look_again.load(Ordering::SeqCst), "{base:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_without_its_id_is_a_failure() {
+        let mut repo = Repo::with(&["a.txt", "b.txt"]);
+        let [object, away] = away(&repo, "HEAD:b.txt");
+        repo.remove("b.txt");
+        let expected = repo.against("HEAD");
+        assert!(expected.files[0].texts.is_some());
+        // Its lines are known by then.
+        repo.work.ids = super::Ids::default();
+        fs::rename(&object, &away).unwrap();
+        assert_eq!(repo.against("HEAD").files[0].texts, None);
+        assert!(repo.work.seen.has_failed);
+        fs::rename(&away, &object).unwrap();
+        assert_eq!(repo.against("HEAD"), expected);
+        assert!(!repo.work.seen.has_failed);
+    }
+
+    #[test]
+    fn what_failed_before_is_no_failure_of_a_review_that_ends_early() {
+        let mut repo = Repo::with(&["a.txt"]);
+        let [object, _] = away(&repo, "HEAD:a.txt");
+        repo.write("a.txt", "one\n");
+        fs::remove_file(object).unwrap();
+        let git = repo.folder.path().join(".git");
+        let id = "1".repeat(40);
+        for (base, is_there) in [("none", true), ("HEAD", false)] {
+            repo.against("HEAD");
+            assert!(repo.work.seen.has_failed);
+            assert!(repo.review(&ReviewBase::Named(id.clone())).is_err());
+            assert!(repo.work.partings.is_guess);
+            repo.against("HEAD");
+            assert!(!repo.work.partings.is_guess);
+            assert!(repo.work.seen.has_failed);
+            if !is_there {
+                assert!(repo.review(&ReviewBase::Named(id.clone())).is_err());
+                repo.work.seen.has_failed = true;
+                fs::rename(&git, repo.folder.path().join("git")).unwrap();
+            }
+            let told = repo.review(&ReviewBase::Named(base.into()));
+            let expected = match is_there {
+                true => ReviewError::UnknownBase(base.into()),
+                false => ReviewError::NoRepository,
+            };
+            assert_eq!(told, Err(expected));
+            assert!(!repo.work.seen.has_failed, "{base}");
+            assert!(!repo.work.partings.is_guess, "{base}");
+        }
+    }
+
+    #[test]
+    fn a_default_branch_is_one_though_its_commit_is_away() {
+        let repo = Repo::with(&["a.txt"]);
+        let git = git2::Repository::open(repo.folder.path()).unwrap();
+        let [object, away] = away(&repo, "main");
+        assert!(!super::is_on_a_branch_of_its_own(&git));
+        fs::rename(&object, &away).unwrap();
+        let git = git2::Repository::open(repo.folder.path()).unwrap();
+        assert!(!super::is_on_a_branch_of_its_own(&git));
+        fs::rename(&away, &object).unwrap();
+        repo.git(&["checkout", "-q", "-b", "own"]);
+        fs::rename(&object, &away).unwrap();
+        let git = git2::Repository::open(repo.folder.path()).unwrap();
+        assert!(super::is_on_a_branch_of_its_own(&git));
+    }
+
+    #[test]
+    fn the_piece_of_work_is_told_once_it_can_be_read() {
+        let repo = Repo::with(&["a.txt"]);
+        repo.git(&["checkout", "-q", "--detach"]);
+        let [object, away] = away(&repo, "HEAD");
+        let core_rpc = CoreRpcHandler::new();
+        let reviews = Arc::new(Reviews::default());
+        fs::rename(&object, &away).unwrap();
+        reviews.look(repo.folder.path(), &core_rpc);
+        assert_eq!(core_rpc.rx().try_iter().count(), 0);
+        fs::rename(&away, &object).unwrap();
+        let rpc = core_rpc.rx().recv_timeout(Duration::from_secs(20));
+        let Ok(CoreRpc::Notification(rpc)) = rpc else {
+            panic!("nothing is told");
+        };
+        assert!(matches!(
+            *rpc,
+            CoreNotification::PieceOfWork { work: Some(_), .. }
+        ));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!reviews.is_to_look_again.load(Ordering::SeqCst));
+    }
+
     /// What is told of a base that was chosen can be a guess without any error.
     #[test]
     fn a_guess_about_a_chosen_base_is_looked_at_again_by_time() {
@@ -4554,7 +4704,12 @@ mod tests {
         let runs = || reviews.work.lock().runs;
         let before = runs();
         thread::sleep(Duration::from_secs(5));
-        assert!((1..=3).contains(&(runs() - before)), "{}", runs() - before);
+        assert!(runs() - before <= 3, "{}", runs() - before);
+        let end = Instant::now() + Duration::from_secs(30);
+        while runs() - before < 2 {
+            assert!(Instant::now() < end, "it goes on");
+            thread::sleep(Duration::from_millis(10));
+        }
 
         reviews.want(None);
         thread::sleep(Duration::from_millis(2500));
@@ -4568,6 +4723,14 @@ mod tests {
         let first = lines();
         (0..5).for_each(|_| look());
         assert_eq!(lines(), first);
+        // One that was right between is another one.
+        repo.write(".git/HEAD", "ref: refs/heads/main\n");
+        look();
+        let first = lines();
+        repo.write(".git/HEAD", "no head\n");
+        look();
+        let again = lines();
+        assert!(again > first);
     }
 
     #[test]

@@ -1417,8 +1417,8 @@ impl Looker {
                 add_other(other);
             }
         }
-        let (defaults, is_default_away) = default_branches(repo)?;
-        self.is_one_away = is_one_away || is_default_away;
+        let (defaults, defaults_away) = default_branches(repo)?;
+        self.is_one_away = is_one_away || !defaults_away.is_empty();
         Ok(Refs {
             branches,
             defaults,
