@@ -85,7 +85,7 @@ pub fn work_of_each_kind() -> Fixture {
         &folder,
         "b.txt",
         "Go through the list by keys",
-        12 * MINUTE + 20,
+        12 * MINUTE + 1,
     );
     branch(&folder, "work", "main");
     commit(&folder, "c.txt", "Work of the window", 50 * HOUR);
@@ -96,6 +96,11 @@ pub fn work_of_each_kind() -> Fixture {
         &["worktree", "add", "-q", "--detach", loose_path, "main"],
     );
     std::fs::write(loose.join("kept.txt"), "kept\nand more\n").unwrap();
+    // It stays "now" however long the test takes.
+    let mut options = std::fs::File::options();
+    let kept = options.write(true).open(loose.join("kept.txt")).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(600);
+    kept.set_modified(later).unwrap();
     fixture
 }
 
@@ -273,8 +278,8 @@ pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
 
     move_pointer(&lapce, 100.0, 600.0);
     lapce.settle();
-    // Later than what is there, which can be of the same second.
-    commit(&panel, "a.txt", "More files", -20);
+    // Later than what is there, as the file of the first row.
+    commit(&panel, "a.txt", "More files", -1200);
     let o = lapce.wait_for("a title of now", |o| has(o, "More files"));
     assert_eq!(names(&o), ["loose", keys_row, panel_row, own]);
     move_pointer(&lapce, 700.0, 600.0);
@@ -284,7 +289,7 @@ pub fn the_order_stands_still_under_the_pointer_and_with_the_keys() {
 
     give_keys_to_the_panel(&mut lapce);
     lapce.press_key("ArrowDown", &[]);
-    commit(&keys, "b.txt", "More keys", -40);
+    commit(&keys, "b.txt", "More keys", -2400);
     let o = lapce.wait_for("a title of now", |o| has(o, "More keys"));
     assert_eq!(names(&o), [panel_row, "loose", keys_row, own]);
     with_first_tab(&mut lapce, |tab| tab.common.focus.set(Focus::Workbench));
@@ -420,7 +425,7 @@ pub fn a_double_click_opens_a_worktree_and_nothing_in_it() {
     // The fourth row, as over the files are other things in the new tab, and the first file opens by
     // itself.
     let folder = fixture.workspace().to_path_buf();
-    for (name, ago) in [("later", -20), ("latest", -40), ("last", -60)] {
+    for (name, ago) in [("later", -1200), ("latest", -2400), ("last", -3600)] {
         branch(&folder, name, "main");
         commit(&folder, &format!("{name}.txt"), name, ago);
     }

@@ -82,6 +82,20 @@ struct Asked {
     is_counted: bool,
 }
 
+impl Asked {
+    /// `looked` is what was read in a Review since the row was told.
+    fn new(what: Whole, work: &ListedWork, looked: Option<String>) -> Self {
+        let lines = work.content.iter().map(|of| of.lines.clone());
+        let lines: Vec<_> = lines.chain(looked).collect();
+        Self {
+            what,
+            // One without either can have a file that cannot be read.
+            is_counted: work.lines.is_some() || !lines.is_empty(),
+            lines,
+        }
+    }
+}
+
 /// Those of a list, the last one at the end.
 #[derive(Clone, Default)]
 pub(crate) struct TurnedBoxes(Rc<RefCell<AllTurned>>);
@@ -256,14 +270,7 @@ impl WindowTabData {
         let looked = kept.looked(&work.id);
         let looked = looked.filter(|looked| looked.is_after(work.read, now));
         let looked = looked.and_then(|looked| looked.content);
-        let lines = work.content.iter().map(|of| of.lines.clone());
-        let lines: Vec<_> = lines.chain(looked.map(|of| of.lines)).collect();
-        let asked = Asked {
-            what,
-            // One without either can have a file that cannot be read.
-            is_counted: work.lines.is_some() || !lines.is_empty(),
-            lines,
-        };
+        let asked = Asked::new(what, work, looked.map(|of| of.lines));
         let open = self
             .open_review_of(work)
             .filter(|open| asked.lines.contains(&open.content.lines));
@@ -433,8 +440,8 @@ impl WindowTabData {
 mod tests {
     use floem::reactive::{Scope, SignalWith};
     use lapce_rpc::source_control::{
-        FileDiff, ListedWork, ReadAt, ReviewBase, StandsOn, WorkContent, WorkFile,
-        WorkFiles, WorkId, WorkName,
+        ChangedLines, FileDiff, ListedWork, ReadAt, ReviewBase, StandsOn,
+        WorkContent, WorkFile, WorkFiles, WorkId, WorkName,
     };
 
     use super::{Asked, Did, HAS_CHANGED, TurnedBoxes, cannot_be_read};
@@ -497,6 +504,32 @@ mod tests {
         };
         let with = names.filter(|name| has(name).is_some());
         with.map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_row_without_lines_and_content_shows_nothing_that_can_be_another_since() {
+        let content = files("seen").unwrap().content;
+        let lines = Some(ChangedLines {
+            added: 1,
+            removed: 0,
+        });
+        let row = |lines, content| ListedWork {
+            lines,
+            content,
+            ..work("a")
+        };
+        for (row, looked, is_counted) in [
+            (row(None, None), None, false),
+            (row(lines, None), None, true),
+            (row(None, content), None, true),
+            (row(None, None), Some("seen".to_string()), true),
+        ] {
+            let has_content = row.content.is_some() || looked.is_some();
+            let asked = Asked::new(Whole::Mark, &row, looked);
+            assert_eq!(asked.is_counted, is_counted);
+            let seen = asked.lines.iter().any(|lines| lines == "seen");
+            assert_eq!(seen, has_content);
+        }
     }
 
     #[test]

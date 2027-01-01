@@ -572,7 +572,7 @@ pub fn the_order_stands_still_under_a_search() {
         let name = |row: String| row.split(':').next().unwrap().to_string();
         rows(o).into_iter().map(name).collect()
     };
-    commit(&panel, "a.txt", "More files", -20);
+    commit(&panel, "a.txt", "More files", -1200);
     let o = lapce.wait_for("its title", |o| o.contains("More files"));
     assert_eq!(names(&o), ["review-keys", "review-panel"]);
     lapce.press_key("Escape", &[]);
