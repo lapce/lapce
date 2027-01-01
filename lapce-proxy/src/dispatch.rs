@@ -1942,7 +1942,7 @@ impl FileWatchNotifier {
     ) -> Self {
         let found = workspace
             .as_deref()
-            .and_then(|workspace| WorkspaceRepository::of(workspace).ok());
+            .and_then(|workspace| WorkspaceRepository::open(workspace).ok());
         let repository = found.as_ref().map(|found| without_links(&found.root));
         let git_folders = found.map_or_else(Vec::new, |found| {
             let (own, common) = git_folders(&found.repo);
@@ -2189,7 +2189,7 @@ fn git_folders(repo: &Repository) -> (PathBuf, PathBuf) {
 /// The folders where git has its commits, its branches, what is staged and what it ignores, each with
 /// whether what is below it counts too, but for those the workspace's own watch covers.
 fn git_folders_outside(workspace: &Path) -> Vec<(PathBuf, bool)> {
-    let Ok(WorkspaceRepository { repo, .. }) = WorkspaceRepository::of(workspace)
+    let Ok(WorkspaceRepository { repo, .. }) = WorkspaceRepository::open(workspace)
     else {
         return Vec::new();
     };
@@ -2254,7 +2254,7 @@ pub(crate) struct WorkspaceRepository {
 }
 
 impl WorkspaceRepository {
-    pub(crate) fn of(workspace: &Path) -> Result<Self> {
+    pub(crate) fn open(workspace: &Path) -> Result<Self> {
         // `Repository::discover` forgets the folder of a `.git` file that names another.
         let repo = Repository::open_ext(
             workspace,
@@ -2338,7 +2338,7 @@ impl WorkspaceRepository {
             if entry.flags_extended & skipped == 0 {
                 continue;
             }
-            let Some(path) = path_of_bytes(&entry.path) else {
+            let Some(path) = path_from_bytes(&entry.path) else {
                 continue;
             };
             if missing
@@ -2367,7 +2367,7 @@ impl WorkspaceRepository {
     }
 }
 
-fn path_of_bytes(path: &[u8]) -> Option<&Path> {
+fn path_from_bytes(path: &[u8]) -> Option<&Path> {
     #[cfg(unix)]
     let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
     #[cfg(not(unix))]
@@ -2392,7 +2392,7 @@ fn git_commit(
     message: &str,
     diffs: Vec<FileDiff>,
 ) -> Result<()> {
-    let files = WorkspaceRepository::of(workspace_path)?;
+    let files = WorkspaceRepository::open(workspace_path)?;
     let repo = &files.repo;
     let signature = repo.signature().map_err(|e| match e.code() {
         NotFound => anyhow!(
@@ -2559,7 +2559,8 @@ fn end_what_was_committed(repo: &Repository) {
 }
 
 fn git_checkout(workspace_path: &Path, reference: &str) -> Result<()> {
-    let WorkspaceRepository { repo, .. } = WorkspaceRepository::of(workspace_path)?;
+    let WorkspaceRepository { repo, .. } =
+        WorkspaceRepository::open(workspace_path)?;
     let checkout = || {
         let (object, found) = repo.revparse_ext(reference)?;
         repo.checkout_tree(&object, None)?;
@@ -2600,7 +2601,7 @@ fn git_discard_files_changes<'a>(
     workspace_path: &Path,
     files: impl Iterator<Item = &'a Path>,
 ) -> Result<()> {
-    let repository = WorkspaceRepository::of(workspace_path)?;
+    let repository = WorkspaceRepository::open(workspace_path)?;
     let repo = &repository.repo;
     let mut index = repository.index()?;
     for path in files {
@@ -2651,7 +2652,7 @@ fn git_discard_files_changes<'a>(
 /// Brings the file at `old` back, which was renamed to `new`, and takes `new` out of the index.
 /// A file that is at `old` stays as it is.
 fn git_discard_rename(workspace_path: &Path, old: &Path, new: &Path) -> Result<()> {
-    let files = WorkspaceRepository::of(workspace_path)?;
+    let files = WorkspaceRepository::open(workspace_path)?;
     let (old_in_git, new_in_git) =
         (files.path_in_git(old)?, files.path_in_git(new)?);
     let mut index = files.index()?;
@@ -2775,7 +2776,7 @@ fn with_branch(mut in_front: InFront) -> InFront {
 }
 
 fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
-    let files = WorkspaceRepository::of(workspace_path).ok()?;
+    let files = WorkspaceRepository::open(workspace_path).ok()?;
     let repo = &files.repo;
     let name = match repo.head() {
         Ok(head) => head.shorthand().ok()?.to_string(),
@@ -2983,7 +2984,7 @@ pub(crate) fn id_in_version(
     path: &Path,
     version: &str,
 ) -> Result<(WorkspaceRepository, Oid)> {
-    let files = WorkspaceRepository::of(workspace_path)?;
+    let files = WorkspaceRepository::open(workspace_path)?;
     let repo = &files.repo;
     let path = files.path_in_git(path)?;
     let id = if version == INDEX {
@@ -3064,7 +3065,7 @@ fn git_get_remote_file_url(
     file: &Path,
     version: &str,
 ) -> Result<String> {
-    let files = WorkspaceRepository::of(workspace_path)?;
+    let files = WorkspaceRepository::open(workspace_path)?;
     let repo = &files.repo;
     let head = repo.head()?;
     let target_remote = remote_of(repo, head.name()?)?;

@@ -295,8 +295,8 @@ fn with_ends_of(was: ShownText, now: &ShownText) -> ShownText {
     }
     let has_cr = |text: &str| text.contains("\r\n");
     match (has_cr(&old), has_cr(&new)) {
-        (false, true) => ShownText::of(Rope::from(old.replace('\n', "\r\n"))),
-        (true, false) => ShownText::of(Rope::from(plain(&old))),
+        (false, true) => ShownText::from(Rope::from(old.replace('\n', "\r\n"))),
+        (true, false) => ShownText::from(Rope::from(plain(&old))),
         _ => was,
     }
 }
@@ -319,7 +319,7 @@ mod tests {
             ("a", "b\r\n", "a"),
         ] {
             let [was, now, expected] =
-                [was, now, expected].map(|of| ShownText::of(Rope::from(of)));
+                [was, now, expected].map(|of| ShownText::from(Rope::from(of)));
             let text = with_ends_of(was, &now);
             assert_eq!(text.id, expected.id, "{:?}", text.text);
         }

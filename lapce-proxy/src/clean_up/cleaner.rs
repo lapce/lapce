@@ -115,7 +115,7 @@ impl Drop for Cleaner<'_> {
     }
 }
 
-fn text_of(path: &Path) -> Result<&str> {
+fn text_from_path(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("{} is no text", path.display()))
 }
@@ -155,7 +155,7 @@ fn is_linked(worktree: &Path, own: &Path) -> bool {
 
 fn link(worktree: &Path, own: &Path) -> Result<()> {
     if !is_linked(worktree, own) {
-        let line = format!("gitdir: {}\n", text_of(own)?);
+        let line = format!("gitdir: {}\n", text_from_path(own)?);
         fs::write(worktree.join(".git"), line)?;
     }
     Ok(())
@@ -242,7 +242,7 @@ impl<'a> Cleaner<'a> {
         outside: &'a dyn Outside,
     ) -> Result<Option<Self>> {
         let common = common_of(workspace)?;
-        let notes = Notes::of(data, &common)?;
+        let notes = Notes::open(data, &common)?;
         let Some(lock) = notes.lock()? else {
             return Ok(None);
         };
@@ -656,12 +656,17 @@ impl<'a> Cleaner<'a> {
     }
 
     fn move_worktree(&self, from: &Path, to: &Path) -> Result<()> {
-        self.git(&["worktree", "move", text_of(from)?, text_of(to)?])
+        self.git(&[
+            "worktree",
+            "move",
+            text_from_path(from)?,
+            text_from_path(to)?,
+        ])
     }
 
     fn git_removes(&self, tree: &Tree, folder: &Path) -> Result<()> {
         remove_own(tree, folder, |folder| {
-            let args = ["worktree", "remove", text_of(folder)?];
+            let args = ["worktree", "remove", text_from_path(folder)?];
             self.git(&[folder::by_its_cases(folder), &args].concat())
         })
     }
@@ -949,7 +954,7 @@ impl<'a> Cleaner<'a> {
         if is_known() {
             return Ok(());
         }
-        let told = self.git(&["worktree", "repair", text_of(&tree.place)?]);
+        let told = self.git(&["worktree", "repair", text_from_path(&tree.place)?]);
         if is_known() {
             return Ok(());
         }
@@ -1003,7 +1008,7 @@ impl<'a> Cleaner<'a> {
         if self.is_in_use(&noted.branch, None) {
             bail!(CHECKED_OUT);
         }
-        let place = text_of(folder)?;
+        let place = text_from_path(folder)?;
         let args = ["worktree", "add", "-q", "--no-checkout", "--detach", "--"];
         self.git(&[&args[..], &[place, &noted.commit]].concat())?;
         own_by(folder).ok_or_else(|| anyhow!("git has not made {place}"))
@@ -1467,7 +1472,7 @@ fn remove_own(
 
 /// The folder of git, which all worktrees of a clone share.
 pub(super) fn common_of(workspace: &Path) -> Result<PathBuf> {
-    let repo = WorkspaceRepository::of(workspace)?.repo;
+    let repo = WorkspaceRepository::open(workspace)?.repo;
     Ok(canonical(repo.commondir())?)
 }
 
@@ -1919,12 +1924,14 @@ mod tests {
         rig: Rig,
     }
 
-    impl Test {
-        fn of(setup: Setup) -> Self {
+    impl From<Setup> for Test {
+        fn from(setup: Setup) -> Self {
             let rig = Rig::at_root(setup.repo.root.clone());
             Self { setup, rig }
         }
+    }
 
+    impl Test {
         fn cleaner(&self) -> Cleaner<'_> {
             let root = &self.setup.repo.root;
             let data = self.rig.data();
@@ -2072,7 +2079,7 @@ mod tests {
         tag(&folder.join("target"));
         setup.repo.git("config branch.in.remote origin");
         setup.repo.git("config branch.in.x.remote origin");
-        Test::of(setup)
+        Test::from(setup)
     }
 
     #[test]
@@ -2356,7 +2363,7 @@ mod tests {
             }
             setup.repo.git("cherry-pick -x copied");
             let head_commit = setup.tip("squashed");
-            let mut test = Test::of(setup);
+            let mut test = Test::from(setup);
             let (files, refs) = (test.files(), test.refs());
             let mut shown = test.shown_as(&["squashed", "copied"], |name| {
                 (name == "squashed").then(|| ItsPullRequest {
@@ -2449,7 +2456,7 @@ mod tests {
         let gitdir = setup.repo.root.join(".git/worktrees/in/gitdir");
         fs::write(&gitdir, format!("{file}\n")).unwrap();
         fs::write(setup.beside("link").join("in/.env"), "KEY=1\n").unwrap();
-        let mut test = Test::of(setup);
+        let mut test = Test::from(setup);
         let files = test.files();
         let line = test.delete(&["in"]);
         assert_eq!(hows(&line), [&How::Gone]);
@@ -4972,7 +4979,7 @@ mod tests {
                     }
                 }
             }
-            let mut test = Test::of(setup);
+            let mut test = Test::from(setup);
             let names: Vec<_> = (0..6).map(|n| format!("b{n}")).collect();
             let [disk, away] = ["disk", "away"].map(|name| test.setup.beside(name));
             if has_disk {

@@ -689,7 +689,7 @@ enum RowSign {
 }
 
 impl RowSign {
-    fn of(comment: &ListedComment, is_new: bool) -> Option<Self> {
+    fn from_comment(comment: &ListedComment, is_new: bool) -> Option<Self> {
         match comment.sign() {
             _ if comment.is_file_gone => Some(RowSign::FileGone),
             _ if comment.has_no_changes_now => Some(RowSign::NoChanges),
@@ -739,7 +739,9 @@ impl IntoView for CommentRow {
         let sign = {
             let (listed, id) = (of.listed.clone(), id.clone());
             Memo::new(move |_| {
-                comment.with(|of| RowSign::of(of.as_ref()?, listed.is_new(&id)))
+                comment.with(|of| {
+                    RowSign::from_comment(of.as_ref()?, listed.is_new(&id))
+                })
             })
         };
         let given = {

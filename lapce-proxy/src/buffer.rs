@@ -112,7 +112,7 @@ impl Buffer {
 
     fn is_text_of(&self, on_disk: &DiskStamp) -> bool {
         matches!(on_disk, DiskStamp::Bytes(_))
-            && *on_disk == disk::stamp_of_bytes(self.chunks())
+            && *on_disk == disk::stamp_from_bytes(self.chunks())
     }
 
     /// The disk has the text already.
@@ -195,7 +195,7 @@ impl Buffer {
                 break;
             }
             remove(copy.take());
-            copy = Some(disk::KeptCopy::of(&path)?);
+            copy = Some(disk::KeptCopy::make(&path)?);
             copy_of = Some(on_disk);
             #[cfg(test)]
             if let Some(act) = tests::AFTER_COPY.take() {
@@ -242,8 +242,8 @@ impl Buffer {
         self.mod_time = metadata.as_ref().ok().and_then(|m| m.modified().ok());
         self.text_from = metadata
             .ok()
-            .and_then(|metadata| disk::stamp_of_large(&metadata))
-            .unwrap_or_else(|| disk::stamp_of_bytes(self.chunks()));
+            .and_then(|metadata| disk::stamp_from_metadata(&metadata))
+            .unwrap_or_else(|| disk::stamp_from_bytes(self.chunks()));
         self.deleted = false;
         remove(copy.or(self.kept.take().map(|(copy, _)| copy)));
 
@@ -772,7 +772,7 @@ mod tests {
     fn a_change_during_the_copy_is_not_written_over() {
         for over in [
             Overwrite::Nothing,
-            Overwrite::Only(disk::stamp_of_bytes([b"alpha".as_slice()])),
+            Overwrite::Only(disk::stamp_from_bytes([b"alpha".as_slice()])),
         ] {
             let folder = tempfile::tempdir().unwrap();
             let path = folder.path().join("a.txt");

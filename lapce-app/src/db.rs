@@ -218,7 +218,7 @@ impl LapceDb {
             let all = tabs.unsaved.iter().zip(&tabs.workspaces).enumerate();
             all.map(|(at, (name, workspace))| {
                 let is_in_front = at == tabs.active_tab;
-                (name.clone(), Place::of(workspace), is_in_front)
+                (name.clone(), Place::from(workspace), is_in_front)
             })
         });
         self.unsaved.await_tabs(tabs.collect());
@@ -246,7 +246,7 @@ impl LapceDb {
         name: Option<String>,
         workspace: &LapceWorkspace,
     ) -> (Option<WorkspaceInfo>, SplitInfo, String) {
-        let place = Place::of(workspace);
+        let place = Place::from(workspace);
         let session_file = self.session_folder(workspace).join(WORKSPACE_INFO);
         let mut session = self.get_workspace_info(workspace).ok();
         // An older Lapce kept the texts of a folder in its session, and those of the windows
@@ -304,7 +304,7 @@ impl LapceDb {
             commit_message: std::mem::take(&mut session.commit_message),
             written: 0,
         };
-        let place = Place::of(&tab.workspace);
+        let place = Place::from(&*tab.workspace);
         let files = self.unsaved.keep(tab.window_tab_id, &place, &[unsaved])?;
         let path = self.session_folder(&tab.workspace).join(WORKSPACE_INFO);
         self.files.put_whole(path, session, &files);
@@ -313,7 +313,7 @@ impl LapceDb {
 
     /// Keeps what `tab` has that is not saved, in a while, and gives the bytes that are to be written.
     pub fn keep_unsaved_soon(&self, tab: &WindowTabData) -> usize {
-        let place = Place::of(&tab.workspace);
+        let place = Place::from(&*tab.workspace);
         self.unsaved
             .keep_soon(tab.window_tab_id, place, tab.unsaved())
     }

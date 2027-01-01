@@ -77,7 +77,7 @@ pub(super) fn ask_for_last_checks<'a>(
         if is_reached {
             let numbers: Vec<_> = some.iter().map(|of| of.number).collect();
             match gh.ask(&of.host, &of_last_checks(of, &numbers)) {
-                Ok(answer) => last = answer_of_last_checks(&answer),
+                Ok(answer) => last = parse_last_checks(&answer),
                 Err(err) => {
                     tracing::error!("{err:?}");
                     is_reached = false;
@@ -110,7 +110,7 @@ fn of_last_checks(of: &GithubRepository, numbers: &[u64]) -> Value {
 }
 
 /// By the number of the pull request, of those whose checks it gives all of.
-fn answer_of_last_checks(answer: &Answer) -> HashMap<u64, Checks> {
+fn parse_last_checks(answer: &Answer) -> HashMap<u64, Checks> {
     let all = answer.data["repository"].as_object();
     let all = all.into_iter().flat_map(|all| all.values());
     all.filter_map(|of| {
@@ -118,7 +118,7 @@ fn answer_of_last_checks(answer: &Answer) -> HashMap<u64, Checks> {
         let contexts = &commit["statusCheckRollup"]["contexts"];
         let nodes = contexts["nodes"].as_array()?;
         let is_whole = contexts["totalCount"].as_u64()? <= AT_MOST as u64;
-        is_whole.then_some((of["number"].as_u64()?, last_of(nodes)?))
+        is_whole.then_some((of["number"].as_u64()?, count_last(nodes)?))
     })
     .collect()
 }
@@ -180,7 +180,7 @@ impl Run {
 }
 
 /// The last of each name in its workflow counts. None if one cannot be read.
-fn last_of(nodes: &[Value]) -> Option<Checks> {
+fn count_last(nodes: &[Value]) -> Option<Checks> {
     let mut checks = Checks::default();
     let mut runs = Vec::new();
     for node in nodes {
@@ -214,7 +214,7 @@ mod tests {
     use lapce_rpc::github::Checks;
     use serde_json::{Value, json};
 
-    use super::{answer_of_last_checks, counted, last_of, without_doubtful};
+    use super::{count_last, counted, parse_last_checks, without_doubtful};
 
     fn counts([failed, cancelled, running, passed]: [usize; 4]) -> Checks {
         Checks {
@@ -277,7 +277,7 @@ mod tests {
     fn check(runs: &[Value], expected: [usize; 4]) {
         let mut runs = runs.to_vec();
         for _ in 0..2 {
-            assert_eq!(last_of(&runs), Some(counts(expected)), "{runs:?}");
+            assert_eq!(count_last(&runs), Some(counts(expected)), "{runs:?}");
             runs.reverse();
         }
     }
@@ -348,7 +348,7 @@ mod tests {
             serde_json::from_str(include_str!("recorded/checks.json")).unwrap();
         let of = |answer: &Value| {
             let answer = serde_json::from_value(answer.clone()).unwrap();
-            answer_of_last_checks(&answer)
+            parse_last_checks(&answer)
         };
         let all = of(&recorded);
         assert_eq!(

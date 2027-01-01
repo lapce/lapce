@@ -281,7 +281,8 @@ pub fn a_file_that_two_lapces_have_marked_by_halves_is_reviewed() {
         let shown = Shown {
             base: tab.review.review().unwrap().unwrap().base.clone(),
             base_path: Some("a.txt".into()),
-            texts: theirs.map(|text| Some(ShownText::of(text.as_str().into()))),
+            texts: theirs
+                .map(|text| Some(ShownText::from(Rope::from(text.as_str())))),
         };
         let lines = [Lines::default(), Lines::all()];
         let act = Act::Mark(shown, lines);

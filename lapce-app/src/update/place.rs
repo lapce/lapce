@@ -38,7 +38,7 @@ pub enum Put {
 
 impl Place {
     /// The place of `program`, if it is one that an update can replace.
-    pub fn of(program: &Path) -> Result<Place, Failure> {
+    pub fn find(program: &Path) -> Result<Place, Failure> {
         if cfg!(target_os = "macos") {
             return Place::app_of(program);
         }

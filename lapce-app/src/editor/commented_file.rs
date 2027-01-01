@@ -128,7 +128,7 @@ impl EditorData {
             })]);
         });
         let sides = [self, self];
-        let commented = Commented::of(cx, comments, sides);
+        let commented = Commented::follow(cx, comments, sides);
         let rows = rows(cx, changes.read_only(), commented, sides, || true);
         let sides = sides.map(EditorData::clone);
         let scroll = DiffScroll::new(cx, sides, rows, comments.clone(), || true);

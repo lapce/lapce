@@ -40,8 +40,8 @@ pub struct Place {
     pub folder: Option<PathBuf>,
 }
 
-impl Place {
-    pub fn of(workspace: &LapceWorkspace) -> Self {
+impl From<&LapceWorkspace> for Place {
+    fn from(workspace: &LapceWorkspace) -> Self {
         let folder = workspace.path.as_ref();
         Self {
             machine: workspace.kind.clone(),

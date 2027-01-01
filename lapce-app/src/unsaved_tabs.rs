@@ -124,10 +124,9 @@ impl SplitInfo {
     fn add_unsaved(&mut self, tabs: Tabs) {
         let mut others = Tabs::new();
         for tab in beside(self.tabs(), tabs) {
-            let texts = tab
-                .sides()
-                .into_iter()
-                .filter_map(|(content, text)| Some((Called::of(content)?, text?)));
+            let texts = tab.sides().into_iter().filter_map(|(content, text)| {
+                Some((Called::from_content(content)?, text?))
+            });
             let mut is_there = true;
             for (called, text) in texts {
                 let mut has_it = false;
@@ -262,8 +261,9 @@ impl EditorTabChildInfo {
 
     /// Whether it shows the document `called`, and has `text` for it now.
     fn take_text(&mut self, called: &Called, text: &UnsavedText) -> bool {
-        let is_it =
-            |content: &DocContent| Called::of(content).as_ref() == Some(called);
+        let is_it = |content: &DocContent| {
+            Called::from_content(content).as_ref() == Some(called)
+        };
         match self {
             EditorTabChildInfo::Editor(info) if is_it(&info.content) => {
                 info.unsaved = Some(text.text.clone());
@@ -314,7 +314,7 @@ enum Called {
 }
 
 impl Called {
-    fn of(content: &DocContent) -> Option<Self> {
+    fn from_content(content: &DocContent) -> Option<Self> {
         match content {
             DocContent::File { path, .. } => Some(Self::File(path.clone())),
             DocContent::Scratch { name, .. } => Some(Self::Untitled(name.clone())),
@@ -363,7 +363,7 @@ fn beside<'a>(
     let mut taken = Vec::new();
     for tab in own {
         for (content, text) in tab.sides() {
-            let Some(called) = Called::of(content) else {
+            let Some(called) = Called::from_content(content) else {
                 continue;
             };
             taken.push(called.clone());
@@ -382,7 +382,7 @@ fn beside<'a>(
     }
     for tab in &more {
         let contents = tab.sides().into_iter().map(|(content, _)| content);
-        taken.extend(contents.filter_map(Called::of));
+        taken.extend(contents.filter_map(Called::from_content));
     }
 
     let mut given = HashMap::new();
@@ -391,7 +391,7 @@ fn beside<'a>(
             .sides()
             .into_iter()
             .map(|(content, text)| {
-                let called = Called::of(content)?;
+                let called = Called::from_content(content)?;
                 let own = texts.get(&called)?;
                 let text = text?.text.to_string();
                 (*own != text).then_some((called, text))

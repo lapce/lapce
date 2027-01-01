@@ -445,7 +445,7 @@ struct PlaceOfWork {
 
 impl PlaceOfWork {
     fn files(&self) -> Result<Option<WorkFiles>> {
-        let files = WorkspaceRepository::of(&self.folder)?;
+        let files = WorkspaceRepository::open(&self.folder)?;
         work_files(&files, self.commit, self.head, self.now)
     }
 }
@@ -817,7 +817,7 @@ struct Began {
 
 impl Began {
     /// None if the log does not tell.
-    fn of(repo: &Reads, log: &[Entry]) -> Option<Self> {
+    fn from_log(repo: &Reads, log: &[Entry]) -> Option<Self> {
         // As git has it for `rebase`, `pull --rebase`, and the branches between with `--update-refs`.
         // Those of HEAD have "checkout" and "rebase (start)".
         let begins = [
@@ -935,7 +935,7 @@ impl Looker {
             ..Self::new(workspace)
         };
         looker.look_at_branches()?;
-        let repo = WorkspaceRepository::of(workspace)?.repo;
+        let repo = WorkspaceRepository::open(workspace)?.repo;
         let mut is_in = HashSet::new();
         for n in 0..looker.rows.len() {
             let row = &looker.rows[n];
@@ -1016,7 +1016,7 @@ impl Looker {
         self.failing.says(format!("{err:?}"));
         let begun = *self.failing_since.get_or_insert_with(Instant::now);
         // What is not found can also be a branch that git deletes just now.
-        let error = match WorkspaceRepository::of(&self.workspace) {
+        let error = match WorkspaceRepository::open(&self.workspace) {
             Err(err) if is_no_repository(&err) => ReviewError::NoRepository,
             _ => ReviewError::Git(git_message(err)),
         };
@@ -1163,7 +1163,7 @@ impl Looker {
     /// nothing left to review but what is not committed.
     pub(crate) fn stands_on(&mut self) -> Result<Option<StandsOn>> {
         self.look_at_branches()?;
-        let files = WorkspaceRepository::of(&self.workspace)?;
+        let files = WorkspaceRepository::open(&self.workspace)?;
         self.fill_gaps(&files.repo);
         Ok(self.own_stands_on(&files.repo))
     }
@@ -1207,7 +1207,7 @@ impl Looker {
         is_to_stop: &dyn Fn() -> bool,
     ) -> Result<Settled> {
         self.look_at_branches()?;
-        let files = WorkspaceRepository::of(&self.workspace)?;
+        let files = WorkspaceRepository::open(&self.workspace)?;
         // One that could not be compared is tried once more.
         let mut is_tried = false;
         while let Some(n) = self.own_row() {
@@ -1314,7 +1314,7 @@ impl Looker {
 
     /// Finds the rows, if a branch or a worktree is another than it was.
     fn look_at_branches(&mut self) -> Result<()> {
-        let files = WorkspaceRepository::of(&self.workspace)?;
+        let files = WorkspaceRepository::open(&self.workspace)?;
         let reading = Reading::begin();
         let refs = self.read_refs(&files)?;
         let read = reading.end();
@@ -1717,12 +1717,12 @@ impl Looker {
             rows.iter().map(|_| OnceCell::new()).collect();
         let began = |n: usize| {
             let began = began[n].get_or_init(|| match all_logs.get(n) {
-                Some(log) => Began::of(repo, log),
+                Some(log) => Began::from_log(repo, log),
                 None => {
                     let folder = rows[n].worktree.as_ref()?;
                     let own = repo.known(Repository::open(folder))?;
                     let log = repo.known(read_log(&own, "HEAD"))?;
-                    Began::of(repo, &log)
+                    Began::from_log(repo, &log)
                 }
             });
             began.as_ref()
@@ -1950,7 +1950,7 @@ impl Looker {
         // One that is opened anew has read nothing of git's packs yet.
         let known = self.files.take();
         let Some(files) =
-            known.or_else(|| WorkspaceRepository::of(&self.workspace).ok())
+            known.or_else(|| WorkspaceRepository::open(&self.workspace).ok())
         else {
             return Done::All;
         };
@@ -2120,7 +2120,7 @@ impl Looker {
             self.rows.iter().any(is_used).then_some((failed, *of))
         });
         if let Some((_, of)) = failed.min()
-            && let Ok(files) = WorkspaceRepository::of(&self.workspace)
+            && let Ok(files) = WorkspaceRepository::open(&self.workspace)
         {
             self.count(&files, of);
         }
@@ -2137,7 +2137,7 @@ impl Looker {
             });
         let all: Vec<_> = all.collect();
         if let Some((head, tip)) = self.longest_not_compared(&all)
-            && let Ok(files) = WorkspaceRepository::of(&self.workspace)
+            && let Ok(files) = WorkspaceRepository::open(&self.workspace)
         {
             let begun = Instant::now();
             let is_to_stop = || begun.elapsed() >= READS_FOR;
@@ -2151,7 +2151,7 @@ impl Looker {
         // While the branches cannot be read as they are, each look tries that again.
         if self.has_gaps
             && self.failing_since.is_none()
-            && let Ok(files) = WorkspaceRepository::of(&self.workspace)
+            && let Ok(files) = WorkspaceRepository::open(&self.workspace)
         {
             self.fill_gaps(&files.repo);
         }
@@ -2259,7 +2259,7 @@ impl Looker {
 
     /// By what the work at `place` is known, without its files. None too if it cannot be read.
     fn content_at(&mut self, place: &PlaceOfWork) -> Result<Option<WorkFiles>> {
-        let files = WorkspaceRepository::of(&place.folder)?;
+        let files = WorkspaceRepository::open(&place.folder)?;
         let commit = place.commit;
         let mut read = self.refs_read;
         let content = match place.now {
@@ -2532,7 +2532,7 @@ impl Looked {
         [commit, own_commit]: [Option<Oid>; 2],
         worktrees: &HashSet<PathBuf>,
     ) -> Result<bool> {
-        let files = WorkspaceRepository::of(folder)?;
+        let files = WorkspaceRepository::open(folder)?;
         for seen in [&mut self.of_head, &mut self.of_base, &mut self.of_own_base] {
             seen.has_failed = false;
         }

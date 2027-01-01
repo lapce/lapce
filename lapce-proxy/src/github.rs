@@ -180,7 +180,7 @@ fn matched_again(workspace: &Path, told: &mut Told) -> Result<()> {
     if told.repositories.is_empty() {
         return Ok(());
     }
-    let files = WorkspaceRepository::of(workspace)?;
+    let files = WorkspaceRepository::open(workspace)?;
     let branches = branches(&files.repo, &[], &mut SshHosts::default())?;
     let matched = matched(&files.repo, &branches, &told.repositories);
     told.tell(told.repositories.clone(), matched);
@@ -203,7 +203,7 @@ fn open_ones_by(
     let host = &repository.host;
     gh.login(host)?;
     let answer = gh.ask(host, &question::open_ones(repository, after))?;
-    let mut some = question::answer_of_open_ones(host, answer)?;
+    let mut some = question::parse_open_ones(host, answer)?;
     ask_for_last_checks(gh, repository, some.pull_requests.iter_mut());
     Ok(some)
 }
@@ -217,7 +217,7 @@ fn ask(
     before: Vec<FromGithub>,
     tell: &mut dyn FnMut(&[FromGithub], Vec<OfBranch>),
 ) -> Result<()> {
-    let Ok(files) = WorkspaceRepository::of(workspace) else {
+    let Ok(files) = WorkspaceRepository::open(workspace) else {
         tell(&[], Vec::new());
         return Ok(());
     };
@@ -557,7 +557,7 @@ exit "$(cat "$answer.end" 2>/dev/null || echo 0)"
         // A program that hangs would hold a review: a name that ssh did not tell of stands for itself.
         let before = setup.kept().hosts();
         assert_eq!(before, [("work".into(), "github.com".into())].into());
-        let mut ssh = SshHosts::of_before(HashMap::new());
+        let mut ssh = SshHosts::from_known(HashMap::new());
         ssh.config = Some(setup.folder.path().join("ssh-config"));
         let git = git2::Repository::open(&setup.repo.root).unwrap();
         let found = repositories(&git, &mut ssh).unwrap();

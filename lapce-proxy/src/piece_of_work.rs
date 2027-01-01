@@ -23,7 +23,7 @@ pub(crate) fn piece_of_work(
     workspace: &Path,
     base: &ReviewBase,
 ) -> Result<Option<PieceOfWork>> {
-    let files = match WorkspaceRepository::of(workspace) {
+    let files = match WorkspaceRepository::open(workspace) {
         Ok(files) => files,
         Err(err) if is_no_repository(&err) => return Ok(None),
         Err(err) => return Err(err),

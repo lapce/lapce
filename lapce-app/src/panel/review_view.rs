@@ -914,7 +914,7 @@ impl IntoView for ReviewHead {
             Memo::new(move |_| {
                 let review = review.review()?.ok()?;
                 let has_files = !review.files.is_empty();
-                has_files.then(|| Summary::of(&review))
+                has_files.then(|| Summary::from(&*review))
             })
         };
         let on_all = {
@@ -925,7 +925,7 @@ impl IntoView for ReviewHead {
             let review = review.clone();
             Memo::new(move |_| {
                 if let Some(on_all) = on_all.get() {
-                    return Some(told_of(on_all));
+                    return Some(words_from_on_all(on_all));
                 }
                 let all = review.all_reviewed()?;
                 let is_begun = all.reviewed > 0 && all.reviewed < all.files;
@@ -1139,8 +1139,8 @@ struct Summary {
     lines: ChangedLines,
 }
 
-impl Summary {
-    fn of(review: &Review) -> Self {
+impl From<&Review> for Summary {
+    fn from(review: &Review) -> Self {
         let commit = review.commit.as_deref();
         Self {
             files: files_of(review.files.len()),
@@ -1150,7 +1150,9 @@ impl Summary {
             lines: total(&review.files),
         }
     }
+}
 
+impl Summary {
     fn whole(&self, with_lines: bool) -> String {
         let mut whole = self.files.clone();
         if let Some(since) = &self.since {
@@ -1172,7 +1174,7 @@ pub(super) fn files_of(count: usize) -> String {
 }
 
 /// What is told while all files are marked or unmarked, whole and shorter.
-fn told_of(OnAll { what, files }: OnAll) -> [String; 2] {
+fn words_from_on_all(OnAll { what, files }: OnAll) -> [String; 2] {
     let doing = match what {
         Whole::Mark => "Marking",
         Whole::TakeOff => "Unmarking",
@@ -1817,12 +1819,13 @@ mod tests {
     use lapce_rpc::source_control::{Review, ReviewError};
 
     use super::{
-        Kind, OnAll, RowParts, RowWidths, Said, Whole, in_place_of_list, told_of,
+        Kind, OnAll, RowParts, RowWidths, Said, Whole, in_place_of_list,
+        words_from_on_all,
     };
 
     #[test]
     fn what_goes_on_ends_in_three_dots_at_each_width() {
-        let of = |what| told_of(OnAll { what, files: 3000 });
+        let of = |what| words_from_on_all(OnAll { what, files: 3000 });
         assert_eq!(of(Whole::Mark), ["Marking 3000 files...", "Marking..."]);
         let taking = ["Unmarking 3000 files...", "Unmarking..."];
         assert_eq!(of(Whole::TakeOff), taking);

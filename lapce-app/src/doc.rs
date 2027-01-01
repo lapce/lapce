@@ -1086,7 +1086,7 @@ impl Doc {
         });
 
         if !deltas.is_empty() {
-            let changes = Change::of_edits(&deltas);
+            let changes = Change::from_edits(&deltas);
             // An undo or redo that swaps the whole text leaves the cursor as it was.
             if let [change] = &changes[..]
                 && change.compared.is_some()
@@ -1109,7 +1109,7 @@ impl Doc {
     }
 
     pub fn apply_deltas(&self, deltas: &[(Rope, RopeDelta, InvalLines)]) {
-        self.apply_changes(&Change::of_edits(deltas));
+        self.apply_changes(&Change::from_edits(deltas));
     }
 
     fn apply_changes(&self, changes: &[Change]) {
@@ -3503,7 +3503,7 @@ impl<'a> Change<'a> {
         }
     }
 
-    fn of_edits(deltas: &'a [(Rope, RopeDelta, InvalLines)]) -> Vec<Self> {
+    fn from_edits(deltas: &'a [(Rope, RopeDelta, InvalLines)]) -> Vec<Self> {
         deltas.iter().map(|delta| Self::new(delta, false)).collect()
     }
 

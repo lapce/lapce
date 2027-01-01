@@ -207,7 +207,7 @@ pub(super) struct Notes {
 }
 
 impl Notes {
-    pub(super) fn of(data: &Path, common: &Path) -> Result<Self> {
+    pub(super) fn open(data: &Path, common: &Path) -> Result<Self> {
         let name = common.as_os_str().as_encoded_bytes();
         let name = Oid::hash_object(ObjectType::Blob, name)?.to_string();
         Ok(Self {

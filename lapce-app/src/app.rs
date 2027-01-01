@@ -380,7 +380,7 @@ impl AppData {
     }
 
     pub fn new_window(&self, folder: Option<PathBuf>) {
-        let workspaces = folder.map(LapceWorkspace::of_folder);
+        let workspaces = folder.map(LapceWorkspace::from_folder);
         self.new_window_with(workspaces.into_iter().collect(), Vec::new(), false);
     }
 
@@ -493,7 +493,7 @@ impl AppData {
                     paths.into_iter().partition(|path: &PathObject| path.is_dir);
                 let folders: Vec<PathObject> = folders;
                 let folders = folders.into_iter().map(|folder| folder.path);
-                let workspaces = folders.map(LapceWorkspace::of_folder);
+                let workspaces = folders.map(LapceWorkspace::from_folder);
                 self.new_window_with(workspaces.collect(), files, false);
                 None
             }

@@ -71,7 +71,7 @@ struct List {
 
 impl List {
     /// Tracked. None while no review is answered, as the ids can be those of long ago then.
-    fn of(review: &ReviewData) -> Option<Rc<Self>> {
+    fn read_review(review: &ReviewData) -> Option<Rc<Self>> {
         if review.base().is_none() || !review.is_answered() {
             return None;
         }
@@ -155,7 +155,7 @@ fn as_shown(read: ReviewText) -> ShownText {
     let has_lone_cr = (0..bytes.len()).any(is_lone);
     let text = Rope::from(text);
     match has_lone_cr {
-        true => ShownText::of(Buffer::new(text).text().clone()),
+        true => ShownText::from(Buffer::new(text).text().clone()),
         false => ShownText {
             id,
             text: Some(text),
@@ -326,7 +326,7 @@ impl ReviewedFiles {
     pub fn new(cx: Scope, review: ReviewData) -> Self {
         let list = {
             let review = review.clone();
-            cx.create_memo(move |_| List::of(&review))
+            cx.create_memo(move |_| List::read_review(&review))
         };
         let marked = {
             let review = review.clone();
@@ -607,7 +607,7 @@ impl ReviewedFiles {
         });
         rayon::spawn(move || {
             let texts = texts.map(|[old, new]| match of.open {
-                Some(open) => [old, Some(ShownText::of(open))],
+                Some(open) => [old, Some(ShownText::from(open))],
                 None => [old, new],
             });
             // One that cannot be read is not shown as reviewed.
@@ -706,7 +706,7 @@ impl ReviewedFiles {
         let Some(file) = list.files.iter().find(|of| of.name == file) else {
             return;
         };
-        let texts = texts.map(|text| text.map(ShownText::of));
+        let texts = texts.map(|text| text.map(ShownText::from));
         let names = names_of_marks(&list, &marks);
         let was = names.get(&file.name).cloned();
         let of = (file.name.clone(), file.base_name.clone());
@@ -908,7 +908,7 @@ impl MarkedLines {
             });
             let text = review.marks_untracked().map(|marks| marks.text());
             rayon::spawn(move || {
-                let texts = texts.map(|text| text.map(ShownText::of));
+                let texts = texts.map(|text| text.map(ShownText::from));
                 send(judge(&marks, &texts, &|id| text.as_ref()?(id)));
             });
         });

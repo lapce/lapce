@@ -273,7 +273,7 @@ pub struct FilePlace {
 }
 
 impl FilePlace {
-    fn of(file: &EditorData) -> FilePlace {
+    fn read(file: &EditorData) -> FilePlace {
         FilePlace {
             row: file.row_that_stays(),
             first: file.first_row().map(|(offset, _)| offset),
@@ -318,7 +318,7 @@ impl Commented {
     }
 
     /// Those of a difference, for the text of `sides`. Without layouts: by the width alone.
-    pub(super) fn of(
+    pub(super) fn follow(
         cx: Scope,
         comments: &CommentsShown,
         sides: [&EditorData; 2],
@@ -466,7 +466,7 @@ impl DiffEditorData {
         for side in &sides {
             side.comments.set(Some(comments.clone()));
         }
-        let commented = Commented::of(cx, &comments, [&sides[0], &sides[1]]);
+        let commented = Commented::follow(cx, &comments, [&sides[0], &sides[1]]);
         let rows = rows(
             cx,
             changes.read_only(),
@@ -1437,7 +1437,7 @@ impl DiffEditorData {
         let start = match self.right.first_line.is_to_show_caret() {
             true if is_at_the_start(file) => None,
             true => Some(Start::Caret),
-            false => Some(Start::Place(FilePlace::of(file))),
+            false => Some(Start::Place(FilePlace::read(file))),
         };
         self.starts_at.set(start);
     }
@@ -1588,7 +1588,7 @@ impl DiffEditorData {
             };
         }
         if self.right.kind.with_untracked(EditorViewKind::is_normal) {
-            return FilePlace::of(&self.right);
+            return FilePlace::read(&self.right);
         }
         let first = self.scroll.first_row_of_the_file().map(place_of);
         let own = self

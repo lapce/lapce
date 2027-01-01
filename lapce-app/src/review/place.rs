@@ -58,7 +58,7 @@ impl CommentPlace {
         if !is_all_kept
             && !is_any_kept
             && let Some(start) =
-                NewLines::of(now, changes).place_of(was, &lines, |line| {
+                NewLines::from_changes(now, changes).place_of(was, &lines, |line| {
                     matches!(places[line - lines.start], Line::Kept(_))
                 })
         {
@@ -147,7 +147,7 @@ impl<'a> NewLines<'a> {
     /// `changes` are what [`diff_lines`] says of another text and `now`.
     ///
     /// [`diff_lines`]: crate::editor::diff_lines::diff_lines
-    pub(super) fn of(now: &'a Rope, changes: &[DiffLines]) -> Self {
+    pub(super) fn from_changes(now: &'a Rope, changes: &[DiffLines]) -> Self {
         let runs = changes.iter().filter_map(|change| match change {
             DiffLines::Right(lines) => Some(lines.clone()),
             _ => None,

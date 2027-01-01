@@ -376,7 +376,7 @@ impl Unified {
         let rows = rows(
             cx,
             changes.read_only(),
-            Commented::of(cx, comments, [&editor, &editor]),
+            Commented::follow(cx, comments, [&editor, &editor]),
             [&editor, &editor],
             move || is_shown.get(),
         );

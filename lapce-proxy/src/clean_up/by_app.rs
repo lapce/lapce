@@ -181,7 +181,7 @@ impl CleansUp {
         core_rpc: &CoreRpcHandler,
         then: impl Fn() + Send + 'static,
     ) -> Result<Vec<CleanedUp>> {
-        let notes = Notes::of(&self.data()?, &common_of(workspace)?)?;
+        let notes = Notes::open(&self.data()?, &common_of(workspace)?)?;
         if notes.last() == 0 {
             return Ok(Vec::new());
         }
@@ -270,7 +270,7 @@ mod tests {
         setup.branch("in");
         let data = setup.beside("data");
         let common = common_of(&setup.repo.root).unwrap();
-        let notes = Notes::of(&data, &common).unwrap();
+        let notes = Notes::open(&data, &common).unwrap();
         let noted = Noted {
             piece: Piece {
                 id: id("in"),

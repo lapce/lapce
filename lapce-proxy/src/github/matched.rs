@@ -5,7 +5,7 @@ use std::{cmp::Reverse, collections::HashMap};
 use git2::{Oid, Repository};
 use lapce_rpc::github::{FromGithub, OfBranch, PullRequest, PullRequestState};
 
-use super::remotes::{Branch, number_of};
+use super::remotes::{Branch, number_from_head};
 use crate::new_worktree::checked_out;
 
 type Found<'a> = (&'a FromGithub, &'a PullRequest);
@@ -66,7 +66,10 @@ fn pull_request_of<'a>(
         found.max_by_key(|(_, of)| (of.state == PullRequestState::Open, of.updated))
     };
     if let Some(only) = &branch.of {
-        let number = branch.heads.first().and_then(|head| number_of(&head.name));
+        let number = branch
+            .heads
+            .first()
+            .and_then(|head| number_from_head(&head.name));
         return best(&|(from, of)| {
             from.repository == *only && Some(of.number) == number
         });
@@ -178,7 +181,7 @@ mod tests {
         piece_of_work::tests::Repo,
     };
 
-    fn of(number: u64, head: &str, commit: &str, by: &str) -> PullRequest {
+    fn pull_request(number: u64, head: &str, commit: &str, by: &str) -> PullRequest {
         PullRequest {
             number,
             url: String::new(),
@@ -260,7 +263,9 @@ mod tests {
         let commit = repo.git("rev-parse main");
         let names = ["here", "there", "nowhere", "gone"];
         let all = names.iter().zip(1..);
-        let all = all.map(|(name, number)| of(number, name, commit.trim(), "lapce"));
+        let all = all.map(|(name, number)| {
+            pull_request(number, name, commit.trim(), "lapce")
+        });
         let told = told(&[("origin", "lapce")], all.collect());
         let git = Repository::open(&repo.root).unwrap();
         let mut ssh = SshHosts::default();
@@ -308,13 +313,13 @@ mod tests {
         let address = "https://github.com/other/lapce.git";
         follow(&mut repo, "address", address, "refs/heads/address");
         let all = vec![
-            of(1, "x", NONE, "other"),
-            of(2, "theirs", NONE, "me"),
-            of(3, "address", NONE, "other"),
-            of(4, "named", &named, "gone"),
+            pull_request(1, "x", NONE, "other"),
+            pull_request(2, "theirs", NONE, "me"),
+            pull_request(3, "address", NONE, "other"),
+            pull_request(4, "named", &named, "gone"),
             // A stranger's of the same name.
-            of(5, "patch-1", NONE, "stranger"),
-            of(6, "theirs", NONE, "stranger"),
+            pull_request(5, "patch-1", NONE, "stranger"),
+            pull_request(6, "theirs", NONE, "stranger"),
         ];
         let told = told(&[("origin", "lapce"), ("me", "me")], all);
         let expected = ["address #3 None", "named #4 Some(1)", "number #1 None"];
@@ -333,8 +338,8 @@ mod tests {
         repo.git("checkout -q work");
         let told = |commit: &str| {
             // A stranger's of the same name is in another repository.
-            let theirs = of(5, "patch-1", NONE, "stranger");
-            let all = vec![of(1, "work", commit, "lapce"), theirs];
+            let theirs = pull_request(5, "patch-1", NONE, "stranger");
+            let all = vec![pull_request(1, "work", commit, "lapce"), theirs];
             told(&[("origin", "lapce")], all)
         };
         assert_eq!(found(&repo, &told(&pushed)), ["work #1 Some(0)"]);
@@ -357,7 +362,7 @@ mod tests {
     fn merged(number: u64, head: &str, commit: &str) -> PullRequest {
         PullRequest {
             state: PullRequestState::Merged,
-            ..of(number, head, commit, "lapce")
+            ..pull_request(number, head, commit, "lapce")
         }
     }
 
@@ -419,7 +424,7 @@ mod tests {
             assert!(found(&repo, &told(&all)).is_empty(), "{follows}");
             repo.git("update-ref -d refs/remotes/origin/work");
             assert!(found(&repo, &told(&all)).is_empty(), "{follows}, pruned");
-            all.push(of(7, "work", &tip, "lapce"));
+            all.push(pull_request(7, "work", &tip, "lapce"));
             assert_eq!(found(&repo, &told(&all)), ["work #7 Some(0)"]);
         }
     }
@@ -430,12 +435,12 @@ mod tests {
         repo.git(&format!("remote add origin {LAPCE}"));
         let tip = work(&mut repo, "work");
         repo.git("branch also work");
-        let mut merged = of(9, "work", &tip, "lapce");
+        let mut merged = pull_request(9, "work", &tip, "lapce");
         merged.state = PullRequestState::Merged;
         let mut all = vec![
-            of(7, "work", &tip, "lapce"),
+            pull_request(7, "work", &tip, "lapce"),
             merged.clone(),
-            of(3, "work", &tip, "lapce"),
+            pull_request(3, "work", &tip, "lapce"),
         ];
         let origin = [("origin", "lapce")];
         let of_all = |all: &Vec<PullRequest>| told(&origin, all.clone());
@@ -454,7 +459,7 @@ mod tests {
             repo.commit();
             follow(&mut repo, name, "origin", "refs/heads/below");
         }
-        let all = vec![of(1, "below", &head, "lapce")];
+        let all = vec![pull_request(1, "below", &head, "lapce")];
         let told = told(&[("origin", "lapce")], all);
         assert_eq!(found(&repo, &told), ["below #1 Some(0)"]);
         repo.git("branch -q -D below");
@@ -475,8 +480,8 @@ mod tests {
         let tip = repo.commit();
         follow(&mut repo, "work", "origin", "refs/heads/below");
         let all = vec![
-            of(8, "below", &below, "lapce"),
-            of(4, "work", &tip, "lapce"),
+            pull_request(8, "below", &below, "lapce"),
+            pull_request(4, "work", &tip, "lapce"),
         ];
         let told = told(&[("origin", "lapce")], all);
         let expected = ["below #8 Some(0)", "work #4 Some(0)"];
@@ -493,13 +498,17 @@ mod tests {
         repo.commit();
         repo.git(&format!("update-ref refs/remotes/origin/work {second}"));
         // GitHub was asked before the push.
-        let told =
-            told(&[("origin", "lapce")], vec![of(1, "work", &first, "lapce")]);
+        let told = told(
+            &[("origin", "lapce")],
+            vec![pull_request(1, "work", &first, "lapce")],
+        );
         assert_eq!(found(&repo, &told), ["work #1 Some(1)"]);
         // It was pushed by address, so the ref is the older one.
         let last = repo.commit();
-        let by_address =
-            self::told(&[("origin", "lapce")], vec![of(1, "work", &last, "lapce")]);
+        let by_address = self::told(
+            &[("origin", "lapce")],
+            vec![pull_request(1, "work", &last, "lapce")],
+        );
         assert_eq!(found(&repo, &by_address), ["work #1 Some(0)"]);
         repo.git("reset -q --hard HEAD~1");
         repo.git("update-ref -d refs/remotes/origin/work");
