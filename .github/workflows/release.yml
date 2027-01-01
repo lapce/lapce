@@ -117,7 +117,9 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - name: Build deb packages
         run: |
-          docker buildx create --driver=docker-container --use
+          # Two links of Lapce at once do not fit into the runner's memory.
+          docker buildx create --driver=docker-container --use \
+            --buildkitd-flags '--oci-max-parallelism=1'
           docker buildx bake --pull ubuntu-focal-binary
 
       - name: Gzip
@@ -176,7 +178,9 @@ jobs:
 
       - name: Build deb packages
         run: |
-          docker buildx create --driver=docker-container --use
+          # Two links of Lapce at once do not fit into the runner's memory.
+          docker buildx create --driver=docker-container --use \
+            --buildkitd-flags '--oci-max-parallelism=1'
           docker buildx bake --pull ${{ matrix.os-name }}-${{ matrix.os-version }}-package
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
