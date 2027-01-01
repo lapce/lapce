@@ -964,7 +964,7 @@ impl IntoView for WorkList {
                     let (query, at) = at.get_untracked();
                     // It may begin at the window's own row, wherever that goes.
                     if let (Some(_), Some((_, item))) = (query, at) {
-                        it.wanted.set(Some(item).filter(|it| *it != Item::Looked));
+                        it.wanted.set(Some(item));
                         used_keys.update(|used| *used += 1);
                     }
                     return;

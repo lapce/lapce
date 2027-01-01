@@ -844,6 +844,8 @@ pub(crate) struct Seen {
     /// By the path that a file has now, or had.
     counts: HashMap<PathBuf, (Sides, Count)>,
     on_disk: OnDisk,
+    /// Whether the last look could not count one of the files.
+    pub(crate) has_failed: bool,
     #[cfg(test)]
     counted: usize,
 }
@@ -1035,6 +1037,7 @@ fn compare(
     };
 
     let counts = std::mem::take(&mut seen.counts);
+    seen.has_failed = false;
     let sides_of =
         |old: Option<Oid>, new: Option<&Path>, kept: Option<Oid>| -> Sides {
             let kept = kept.or_else(|| staged_id(new?));
@@ -1134,6 +1137,7 @@ fn compare(
         let is_counted = n < COUNTED_AT_MOST;
         let known = count_of(change.path(), sides)
             .filter(|count| count.is_counted || !is_counted);
+        let mut has_failed = false;
         let count = match known {
             Some(count) => count,
             None => {
@@ -1168,11 +1172,14 @@ fn compare(
                 }
                 .unwrap_or_else(|err| {
                     tracing::debug!("{}: {err}", change.path().display());
+                    has_failed = true;
                     NOT_COUNTED
                 })
             }
         };
-        if !sides.1.is_some_and(|stamp| stamp.can_mislead()) {
+        seen.has_failed |= has_failed;
+        // git moves its objects now and then, and the next look can find the same one.
+        if !has_failed && !sides.1.is_some_and(|stamp| stamp.can_mislead()) {
             seen.counts
                 .insert(change.path().to_path_buf(), (sides, count));
         }

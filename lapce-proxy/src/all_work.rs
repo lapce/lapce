@@ -41,8 +41,13 @@ const PAUSE: Duration = Duration::from_secs(2);
 /// The same while the app is behind another.
 const SELDOM: Duration = Duration::from_secs(5);
 
-/// How many times as long as a look took the pause after it is.
+/// How many times as long as a look took the pause after it is, as long as that is no longer than
+/// [`LONGEST_PAUSE`].
 const PAUSE_BY_LOOK: u32 = 10;
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// How many times as long it is at least, however long the look took.
+const LEAST_BY_LOOK: u32 = 2;
 
 /// How long lines that were counted wait for others, to be told together.
 const TOGETHER: Duration = Duration::from_millis(100);
@@ -188,6 +193,7 @@ fn run(
                 News::Want(bases) => {
                     is_news = true;
                     is_asked = bases.is_some();
+                    tracing::trace!("the list is asked for: {is_asked}");
                     answers = is_asked;
                     looker.bases = bases.into_iter().flatten().collect();
                     looker.has_news = true;
@@ -239,14 +245,22 @@ fn run(
             false
         };
         if has_looked {
-            let pause = begun.elapsed() * PAUSE_BY_LOOK;
-            next_look = Instant::now() + pause.max(rest);
+            let took = begun.elapsed();
+            let pause = pause_after(took, rest);
+            tracing::trace!("looked for {took:?}, and rests for {pause:?}");
+            next_look = Instant::now() + pause;
         }
         if has_looked || !is_left || told_at.elapsed() >= TOGETHER {
             looker.tell_changes(core_rpc);
             told_at = Instant::now();
         }
     }
+}
+
+/// `rest` is the shortest one.
+fn pause_after(took: Duration, rest: Duration) -> Duration {
+    let pause = (took * PAUSE_BY_LOOK).min(LONGEST_PAUSE);
+    pause.max(took * LEAST_BY_LOOK).max(rest)
 }
 
 #[derive(PartialEq)]
@@ -421,6 +435,8 @@ struct Counted {
     /// None if there are none to count.
     lines: Option<ChangedLines>,
     content: Option<WorkContent>,
+    /// Which of the looks it was that could not count all of it.
+    failed: Option<u64>,
 }
 
 /// What was found of a worktree.
@@ -1853,15 +1869,7 @@ impl Looker {
             all.find(|commits| !self.counts.contains_key(commits))
         };
         if let Some((commit, head)) = self.rows.iter().find_map(to_count) {
-            #[cfg(test)]
-            {
-                self.counted += 1;
-            }
-            let counted = count(files, commit, head).unwrap_or_else(|err| {
-                tracing::debug!("{head}: {err}");
-                Counted::default()
-            });
-            self.counts.insert((commit, head), counted);
+            self.count(files, (commit, head));
             return Done::Some;
         }
         let is_new = |row: &&Row| match (row.merged, row.head) {
@@ -1929,9 +1937,53 @@ impl Looker {
             .retain(|(head, tip), _| heads.contains(head) && tips.contains_key(tip));
     }
 
+    fn count(
+        &mut self,
+        files: &WorkspaceRepository,
+        (commit, head): (Option<Oid>, Oid),
+    ) {
+        #[cfg(test)]
+        {
+            self.counted += 1;
+        }
+        let counted = count(files, commit, head).unwrap_or_else(|err| {
+            tracing::debug!("{head}: {err}");
+            Counted {
+                failed: Some(0),
+                ..Counted::default()
+            }
+        });
+        let failed = counted.failed.map(|_| {
+            self.looks += 1;
+            self.looks
+        });
+        let counted = Counted { failed, ..counted };
+        self.counts.insert((commit, head), counted);
+    }
+
+    /// Counts the one anew that failed the longest time ago: git can have been moving its objects.
+    fn count_again(&mut self) {
+        let failed = self.counts.iter().filter_map(|(of, counted)| {
+            let is_used = |row: &Row| {
+                let commits = [self.commit_of(row), self.own_commit_of(row)];
+                row.worktree.is_none()
+                    && row.head == Some(of.1)
+                    && commits.contains(&Some(of.0))
+            };
+            let failed = counted.failed?;
+            self.rows.iter().any(is_used).then_some((failed, *of))
+        });
+        if let Some((_, of)) = failed.min()
+            && let Ok(files) = WorkspaceRepository::of(&self.workspace)
+        {
+            self.count(&files, of);
+        }
+    }
+
     /// Looks at the worktree that was not looked at for the longest time, but for the workspace's
     /// own, of which there is news.
     fn look_at_next(&mut self) {
+        self.count_again();
         let of_others = self.rows.iter().enumerate().filter_map(|(n, row)| {
             let looked = self.worktrees.get(row.worktree.as_ref()?);
             // The news of this window's come by themselves, but not that git can read it again.
@@ -1969,7 +2021,14 @@ impl Looker {
         let reading = Reading::begin();
         let found = looked.look(own, row.head, [commit, own_commit], &others);
         looked.read = reading.end();
-        looked.has_failed = found.is_err();
+        looked.has_failed = !matches!(found, Ok(true));
+        tracing::trace!(
+            "{}: {:?}, known: {}, failed: {}",
+            folder.display(),
+            looked.lines,
+            looked.content.is_some(),
+            looked.has_failed
+        );
         if let Err(err) = found {
             tracing::debug!("{}: {err}", folder.display());
             looked.content = None;
@@ -2278,14 +2337,18 @@ fn content_of(diff: &mut git2::Diff) -> Result<Option<Content>> {
 }
 
 impl Looked {
+    /// Gives whether all files could be counted.
     fn look(
         &mut self,
         folder: &Path,
         head: Option<Oid>,
         [commit, own_commit]: [Option<Oid>; 2],
         worktrees: &HashSet<PathBuf>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let files = WorkspaceRepository::of(folder)?;
+        for seen in [&mut self.of_head, &mut self.of_base, &mut self.of_own_base] {
+            seen.has_failed = false;
+        }
         let of = |commit: Option<Oid>, seen: &mut Seen| match own_commit == commit {
             true => changed_work(&files, commit, Now::Disk, seen, None),
             false => Ok(Changed {
@@ -2325,7 +2388,8 @@ impl Looked {
         self.newest = newest;
         self.lines = Some(sum_from_files(&of_base));
         self.content = content;
-        Ok(())
+        let all = [&self.of_head, &self.of_base, &self.of_own_base];
+        Ok(!all.iter().any(|seen| seen.has_failed))
     }
 }
 
@@ -2453,10 +2517,12 @@ fn count(
     to: Oid,
 ) -> Result<Counted> {
     let now = Now::Commit(to);
-    let changed = changed_work(files, from, now, &mut Seen::default(), None)?;
+    let mut seen = Seen::default();
+    let changed = changed_work(files, from, now, &mut seen, None)?;
     Ok(Counted {
         lines: Some(sum_from_files(&changed.files)),
         content: changed.content,
+        failed: seen.has_failed.then_some(0),
     })
 }
 
@@ -3308,6 +3374,84 @@ mod tests {
         looker.look_at_next();
         let then = content(&looker);
         assert!(then.is_some() && then != first);
+    }
+
+    #[test]
+    fn a_text_that_git_does_not_find_for_once_is_counted_the_next_time() {
+        // Of a worktree, of the window's own, which is looked at once there is news, and of a
+        // branch without one.
+        for (place, side) in ["beside", "own", "none"]
+            .into_iter()
+            .flat_map(|place| ["work", "main"].map(|side| (place, side)))
+        {
+            let about = format!("{place} {side}");
+            let mut repo = Repo::new();
+            repo.write("a", "one\n");
+            repo.git("add -A");
+            repo.git("commit -q -m a");
+            repo.git("checkout -q -b work");
+            repo.write("a", "one\ntwo\n");
+            repo.write("b", "new\n");
+            repo.git("add -A");
+            repo.git("commit -q -m b");
+            if place != "own" {
+                repo.git("checkout -q main");
+            }
+            if place == "beside" {
+                repo.git("worktree add -q ../work work");
+            }
+            let told = |looker: &Looker| {
+                let list = looker.list();
+                let work = list.into_iter().find(|work| work.short == "work");
+                work.map(|work| (work.lines, work.content)).unwrap()
+            };
+            let mut with_all = Looker::new(&repo.root);
+            with_all.see_all();
+            let expected = told(&with_all);
+            assert_eq!(expected.0.unwrap().added, 2, "{about}");
+
+            let id = repo.git(&format!("rev-parse {side}:a"));
+            let (folder, name) = id.trim().split_at(2);
+            let object = repo.root.join(".git/objects").join(folder).join(name);
+            let away = repo.root.join(".git/away");
+            fs::rename(&object, &away).unwrap();
+            let mut looker = Looker::new(&repo.root);
+            looker.see_all();
+            assert_ne!(told(&looker), expected, "{about}");
+            looker.look_at_next();
+            assert_ne!(told(&looker), expected, "{about}");
+            fs::rename(&away, &object).unwrap();
+            looker.look_at_next();
+            assert_eq!(told(&looker), expected, "{about}");
+            looker.see_all();
+            assert_eq!(told(&looker), expected, "{about}");
+            let before = (looker.looks, looker.counted);
+            if place != "beside" {
+                looker.look_at_next();
+                let now = (looker.looks, looker.counted);
+                assert_eq!(now, before, "{about}: no more by time");
+            }
+        }
+    }
+
+    #[test]
+    fn the_pause_is_ten_looks_long_and_has_a_bound() {
+        let of = |took: f64, rest: Duration| {
+            let took = Duration::from_secs_f64(took);
+            super::pause_after(took, rest).as_secs_f64()
+        };
+        for (took, pause) in [
+            (0.01, 2.0),
+            (0.2, 2.0),
+            (1.0, 10.0),
+            (3.0, 30.0),
+            (14.0, 30.0),
+            (17.0, 34.0),
+            (100.0, 200.0),
+        ] {
+            assert_eq!(of(took, super::PAUSE), pause, "after {took}");
+        }
+        assert_eq!(of(0.01, super::SELDOM), 5.0);
     }
 
     #[test]

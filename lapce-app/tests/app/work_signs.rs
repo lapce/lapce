@@ -762,14 +762,7 @@ pub fn space_says_that_what_was_never_counted_cannot_be_read() {
     open_panel(&mut lapce);
     lapce.wait_for("the row", |o| !rows(o).is_empty());
     go_to(&mut lapce, "agent");
-    let git = row_of(&lapce, "agent").git.unwrap();
-    assert!(
-        git.lines.is_none(),
-        "PROBE {:?} {:?} {:?}",
-        git.lines,
-        git.content,
-        rows(&lapce.snapshot())
-    );
+    assert!(row_of(&lapce, "agent").git.unwrap().lines.is_none());
     lapce.press_key(" ", &[]);
     lapce.wait_for("it says so", |o| has_node(o, CANNOT_BE_READ));
     wait_for_box(&mut lapce, "nothing is kept", false);
@@ -801,6 +794,19 @@ pub fn space_says_which_file_cannot_be_read() {
     wait_for_contents(&mut lapce);
     lapce.press_key(" ", &[]);
     wait_for_box(&mut lapce, "with all files", true);
+}
+
+pub fn a_wait_that_fails_tells_how_the_list_was_read() {
+    let (fixture, _) = three_files(true);
+    let mut lapce = listed(fixture);
+    let wait = std::panic::AssertUnwindSafe(|| {
+        lapce.wait_for_within(Duration::from_secs(5), "nothing", |_| false);
+    });
+    let told = std::panic::catch_unwind(wait).unwrap_err();
+    let told = told.downcast_ref::<String>().unwrap();
+    for part in ["the list is asked for: true", "added: 3", "and rests for"] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
 }
 
 /// What is committed is another picture than the one that was reviewed.

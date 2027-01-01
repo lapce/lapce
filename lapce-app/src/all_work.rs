@@ -2232,6 +2232,11 @@ mod tests {
         receives(&data, &[], &[], 201);
         assert_eq!((signs(&data).as_str(), asked()), ("|", 1));
         assert_eq!(gives("f", read(201_000, 201_001)), "b1|");
+        data.ask_no_more();
+        asked();
+        looks("g", read(202_000, 202_001));
+        receives(&data, &[], &[], 203);
+        assert_eq!(asked(), 0, "nobody sees the list any more");
         cx.dispose();
     }
 

@@ -1469,6 +1469,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("space_does_nothing_in_a_merged_row_with_lines", crate::work_signs::space_does_nothing_in_a_merged_row_with_lines),
     Test::headless_only("what_the_other_window_shows_has_no_dot", crate::work_signs::what_the_other_window_shows_has_no_dot),
     Test::headless_only("space_marks_pictures_that_are_not_committed", crate::work_signs::space_marks_pictures_that_are_not_committed),
+    Test::headless_only("a_wait_that_fails_tells_how_the_list_was_read", crate::work_signs::a_wait_that_fails_tells_how_the_list_was_read),
     Test::headless_only("a_picture_that_was_changed_back_since_is_open", crate::work_signs::a_picture_that_was_changed_back_since_is_open),
     Test::headless_only("a_box_goes_where_a_file_can_have_no_mark", crate::work_signs::a_box_goes_where_a_file_can_have_no_mark),
     Test::headless_only("marks_are_made_of_what_is_kept_last", crate::work_signs::marks_are_made_of_what_is_kept_last),
