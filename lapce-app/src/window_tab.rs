@@ -142,6 +142,31 @@ pub enum DragContent {
     EditorTab(EditorTabChild),
 }
 
+/// Arguments for the osascript that links Lapce into /usr/local/bin.
+///
+/// The executable path is passed as an argument and put into the shell
+/// command with `quoted form of`, instead of being written into the
+/// script text. A path with an apostrophe (for example in a folder
+/// called "Ann's apps"), a quote or a backslash therefore cannot break
+/// out of the quoting or change the command that runs with
+/// administrator privileges.
+#[cfg(any(target_os = "macos", test))]
+fn install_to_path_arguments(executable: String) -> Vec<String> {
+    vec![
+        String::from("-e"),
+        String::from("on run argv"),
+        String::from("-e"),
+        String::from(
+            "do shell script \"ln -sf \" & quoted form of (item 1 of argv) \
+             & \" /usr/local/bin/lapce\" with administrator privileges",
+        ),
+        String::from("-e"),
+        String::from("end run"),
+        String::from("--"),
+        executable,
+    ]
+}
+
 impl DragContent {
     pub fn is_panel(&self) -> bool {
         matches!(self, DragContent::Panel(_))
@@ -1781,7 +1806,9 @@ impl WindowTabData {
                 self.common.internal_command.send(
                     InternalCommand::ExecuteProcess {
                         program: String::from("osascript"),
-                        arguments: vec![String::from("-e"), format!(r#"do shell script "ln -sf '{}' /usr/local/bin/lapce" with administrator privileges"#, std::env::args().next().unwrap())],
+                        arguments: install_to_path_arguments(
+                            std::env::args().next().unwrap(),
+                        ),
                     }
                 )
             }
@@ -4311,5 +4338,27 @@ fn open_uri(path: &Path) {
         Err(e) => {
             error!("failed to open active file: {path:?}, error: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_to_path_arguments;
+
+    #[test]
+    fn install_to_path_passes_the_path_as_an_argument() {
+        let path = "/Applications/Ann's apps/Lapce.app/Contents/MacOS/lapce";
+        let arguments = install_to_path_arguments(String::from(path));
+        // The path itself is never part of the script text, so its
+        // apostrophe cannot end any quoting early.
+        assert_eq!(arguments.last().map(String::as_str), Some(path));
+        assert!(
+            arguments[..arguments.len() - 1]
+                .iter()
+                .all(|argument| !argument.contains(path))
+        );
+        assert!(arguments
+            .iter()
+            .any(|argument| argument.contains("quoted form of (item 1 of argv)")));
     }
 }
