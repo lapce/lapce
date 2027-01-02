@@ -2450,6 +2450,7 @@ impl WindowTabData {
             }
             CoreNotification::DiffInfo { diff } => {
                 self.source_control.branch.set(diff.head.clone());
+                self.source_control.is_merging.set(diff.is_merging);
                 self.source_control
                     .branches
                     .set(diff.branches.iter().cloned().collect());
