@@ -125,7 +125,7 @@ use crate::{
     },
     settings::{settings_view, theme_color_settings_view},
     status::status,
-    tab_name::{self, TabName, TabNameView},
+    tab_name::{self, TabNameView},
     text_input::TextInputBuilder,
     title::{title, window_controls_view},
     tracing::*,
@@ -4395,18 +4395,11 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
         }
     });
 
-    let names = Memo::new(move |_| {
-        let tabs: Vec<_> = tabs.get().into_iter().map(|(_, tab)| tab).collect();
-        TabName::all(&tabs)
-    });
     let local_window_data = window_data.clone();
     let dragging: RwSignal<Option<WindowTabId>> = RwSignal::new(None);
     let view_fn = move |(index, tab): (RwSignal<usize>, Rc<WindowTabData>)| {
         let window_tab_id = tab.window_tab_id;
-        let name = Memo::new(move |_| {
-            let of_it = names.with(|names| names.get(&window_tab_id).cloned());
-            of_it.unwrap_or_default()
-        });
+        let name = tab_name::name_of(&tab.workspace);
         let path = tab_name::path_of(&tab.workspace);
         let drag_over_left = RwSignal::new(None);
         let window_data = local_window_data.clone();
@@ -4419,8 +4412,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                                 Stack::new()
                                     .children((
                                         TabNameView::new(
-                                            name,
-                                            &tab.workspace,
+                                            tab.clone(),
                                             config.read_only(),
                                         )
                                         .into_view()
@@ -4584,7 +4576,7 @@ fn workspace_tab_header(window_data: WindowData) -> impl View {
                     })
                     .semantics(move |node| {
                         node.set_role(Role::Tab);
-                        node.set_label(name.with(TabName::said));
+                        node.set_label(name.clone());
                         if let Some(path) = &path {
                             node.set_description(path.clone());
                         }
