@@ -34,7 +34,7 @@ use crate::{
     keypress::{KeyPressFocus, condition::Condition},
     markdown::{MarkdownContent, parse_markdown},
     panel::plugin_view::VOLT_DEFAULT_PNG,
-    web_link::web_link,
+    web_link::{parse_web_uri, web_link},
     window_tab::CommonData,
 };
 
@@ -919,19 +919,27 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
                                                     )
                                                     .unwrap_or("")
                                                     .to_string();
-                                                let local_repo = repo.clone();
-                                                Stack::new().children((
-                                                    Label::new("Repository: "),
+                                                let repo_view = if let Some(uri) =
+                                                    plugin_repository_web_uri(Some(
+                                                        repo.as_str(),
+                                                    )) {
                                                     web_link(
                                                         move || repo.clone(),
-                                                        move || local_repo.clone(),
+                                                        move || uri.clone(),
                                                         move || {
                                                             config
                                                 .get()
                                                 .color(LapceColor::EDITOR_LINK)
                                                         },
                                                         internal_command,
-                                                    ),
+                                                    )
+                                                    .into_any()
+                                                } else {
+                                                    Label::new(repo).into_any()
+                                                };
+                                                Stack::new().children((
+                                                    Label::new("Repository: "),
+                                                    repo_view,
                                                 ))
                                             },
                                             Label::new(
@@ -1077,4 +1085,39 @@ pub fn plugin_info_view(plugin: PluginData, volt: VoltID) -> impl View {
     })
     .style(|s| s.absolute().size_full())
     .debug_name("Plugin Info")
+}
+
+fn plugin_repository_web_uri(repository: Option<&str>) -> Option<String> {
+    parse_web_uri(repository?).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plugin_repository_web_uri;
+
+    #[test]
+    fn plugin_repository_only_links_valid_http_or_https_urls() {
+        assert_eq!(
+            plugin_repository_web_uri(Some("https://github.com/lapce/lapce"))
+                .as_deref(),
+            Some("https://github.com/lapce/lapce")
+        );
+        assert_eq!(
+            plugin_repository_web_uri(Some("http://localhost:8080/repo")).as_deref(),
+            Some("http://localhost:8080/repo")
+        );
+        assert_eq!(plugin_repository_web_uri(None), None);
+        assert_eq!(plugin_repository_web_uri(Some("")), None);
+        assert_eq!(plugin_repository_web_uri(Some("/etc/passwd")), None);
+        assert_eq!(plugin_repository_web_uri(Some("file:///etc/passwd")), None);
+        assert_eq!(
+            plugin_repository_web_uri(Some(r"C:\Windows\System32\calc.exe")),
+            None
+        );
+        assert_eq!(
+            plugin_repository_web_uri(Some(r"\\attacker\share\payload.exe")),
+            None
+        );
+        assert_eq!(plugin_repository_web_uri(Some("javascript:alert(1)")), None);
+    }
 }

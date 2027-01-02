@@ -121,6 +121,7 @@ use crate::{
     },
     tracing::*,
     unsaved_tabs::Unsaved,
+    web_link::{open_web_uri_with, parse_web_uri},
     window::WindowCommonData,
     work_search,
     workspace::{LapceWorkspace, LapceWorkspaceType, WorkspaceInfo},
@@ -1834,8 +1835,14 @@ impl WindowTabData {
             }
             SourceControlOpenActiveFileRemoteUrl => {
                 self.with_active_file_remote_url(|url| {
-                    if let Err(err) = open::that(url) {
-                        error!("Failed to open file in github: {}", err);
+                    if let Some(url) = parse_web_uri(&url) {
+                        if let Err(err) = open::that(url.as_str()) {
+                            error!("Failed to open file in github: {}", err);
+                        }
+                    } else {
+                        tracing::warn!(
+                            "refusing to open non-web remote file uri: {url:?}"
+                        );
                     }
                 });
             }
@@ -2318,19 +2325,7 @@ impl WindowTabData {
                 );
             }
             InternalCommand::OpenWebUri { uri } => {
-                if !uri.is_empty() {
-                    match open::that(&uri) {
-                        Ok(_) => {
-                            trace!(TraceLevel::TRACE, "opened web uri: {uri:?}");
-                        }
-                        Err(e) => {
-                            trace!(
-                                TraceLevel::ERROR,
-                                "failed to open web uri: {uri:?}, error: {e}"
-                            );
-                        }
-                    }
-                }
+                open_web_uri_with(&uri, |url| open::that(url));
             }
             InternalCommand::ShowAlert {
                 title,
