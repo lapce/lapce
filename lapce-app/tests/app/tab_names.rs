@@ -161,8 +161,9 @@ pub fn a_tab_of_another_machine_has_the_name_of_it_too() {
     let own = own.to_str().unwrap().to_string();
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
-    let kind =
-        LapceWorkspaceType::RemoteSSH(SshHost::from_string("me@no.machine.invalid"));
+    let kind = LapceWorkspaceType::RemoteSSH(
+        SshHost::parse("me@no.machine.invalid").unwrap(),
+    );
     open(
         &lapce,
         LapceWorkspace {

@@ -59,7 +59,7 @@ pub trait Remote: Sized {
     #[allow(unused)]
     fn home_dir(&self) -> Result<String> {
         let cmd = self
-            .command_builder()
+            .command_builder()?
             .arg("echo")
             .arg("-n")
             .arg("$HOME")
@@ -71,7 +71,7 @@ pub trait Remote: Sized {
 
     fn upload_file(&self, local: impl AsRef<Path>, remote: &str) -> Result<()>;
 
-    fn command_builder(&self) -> Command;
+    fn command_builder(&self) -> Result<Command>;
 }
 
 pub fn start_remote(
@@ -90,7 +90,7 @@ pub fn start_remote(
     // shells retain similar syntax, although shells like Nushell might not
     // work (hopefully no one uses it as login shell)
     use HostPlatform::*;
-    let (platform, architecture) = host_specification(&remote).unwrap();
+    let (platform, architecture) = host_specification(&remote)?;
 
     if platform == UnknownOS || architecture == HostArchitecture::UnknownArch {
         error!("detected remote host: {platform}/{architecture}");
@@ -119,7 +119,7 @@ pub fn start_remote(
     };
 
     if !remote
-        .command_builder()
+        .command_builder()?
         .args([&remote_proxy_file, "--version"])
         .start_for_output()
         .map(|output| {
@@ -146,7 +146,7 @@ pub fn start_remote(
     let mut child = match platform {
         // Force cmd.exe usage to resolve %envvar% variables
         Windows => remote
-            .command_builder()
+            .command_builder()?
             .args(["cmd", "/c"])
             .arg(&remote_proxy_file)
             .arg("--proxy")
@@ -154,7 +154,7 @@ pub fn start_remote(
             .stdout(Stdio::piped())
             .start()?,
         _ => remote
-            .command_builder()
+            .command_builder()?
             .arg(&remote_proxy_file)
             .arg("--proxy")
             .stdin(Stdio::piped())
@@ -272,7 +272,7 @@ fn download_remote(
             remote.upload_file(local_proxy_script, remote_proxy_script)?;
 
             let cmd = remote
-                .command_builder()
+                .command_builder()?
                 .args([
                     "powershell",
                     "-c",
@@ -297,7 +297,7 @@ fn download_remote(
                 ReleaseType::Stable => format!("v{}", meta::VERSION),
             };
             let cmd = remote
-                .command_builder()
+                .command_builder()?
                 .args([
                     "echo",
                     &proxy_script,
@@ -322,11 +322,11 @@ fn download_remote(
     if !script_install.success() {
         let cmd = match platform {
             HostPlatform::Windows => remote
-                .command_builder()
+                .command_builder()?
                 .args(["dir", remote_proxy_file])
                 .start_for_status()?,
             _ => remote
-                .command_builder()
+                .command_builder()?
                 .arg("test")
                 .arg("-e")
                 .arg(remote_proxy_file)
@@ -364,13 +364,13 @@ fn download_remote(
             match platform {
                 // Windows creates all dirs in provided path
                 HostPlatform::Windows => remote
-                    .command_builder()
+                    .command_builder()?
                     .arg("mkdir")
                     .arg(remote_proxy_path)
                     .start_for_status()?,
                 // Unix needs -p to do same
                 _ => remote
-                    .command_builder()
+                    .command_builder()?
                     .arg("mkdir")
                     .arg("-p")
                     .arg(remote_proxy_path)
@@ -380,7 +380,7 @@ fn download_remote(
             remote.upload_file(&local_proxy_file, remote_proxy_file)?;
             if platform != &HostPlatform::Windows {
                 remote
-                    .command_builder()
+                    .command_builder()?
                     .arg("chmod")
                     .arg("+x")
                     .arg(remote_proxy_file)
@@ -399,7 +399,7 @@ fn host_specification(
     use HostPlatform::*;
 
     let cmd = remote
-        .command_builder()
+        .command_builder()?
         .args(["uname", "-sm"])
         .start_for_output();
 
@@ -414,7 +414,7 @@ fn host_specification(
                 "" => {
                     // Try cmd explicitly
                     let cmd = remote
-                        .command_builder()
+                        .command_builder()?
                         .args(["cmd", "/c", "echo %OS% %PROCESSOR_ARCHITECTURE%"])
                         .start_for_output();
                     match cmd {
@@ -428,7 +428,7 @@ fn host_specification(
                                 None => {
                                     // PowerShell fallback
                                     let cmd = remote
-                                            .command_builder()
+                                            .command_builder()?
                                             .args(["echo", "\"${env:OS} ${env:PROCESSOR_ARCHITECTURE}\""])
                                             .start_for_output();
                                     match cmd {

@@ -60,19 +60,30 @@ impl SshHosts {
 
     /// Without the network.
     fn ask(&self, name: &str) -> Option<String> {
-        let mut command = Command::new("ssh");
-        #[cfg(test)]
-        if let Some(config) = &self.config {
-            command.arg("-F").arg(config);
-        }
-        command.args(["-G", name]);
-        of_no_repository(&mut command);
-        outlive_lapce(&mut command);
+        let mut command = self.ask_command(name)?;
         let ended = run_for_output(&mut command, "", ENDS_AFTER).ok()?;
         let output = String::from_utf8(ended.output).ok()?;
         let mut lines = output.lines();
         let host = lines.find_map(|line| line.strip_prefix("hostname "))?;
         Some(host.trim().to_string())
+    }
+
+    fn ask_command(&self, name: &str) -> Option<Command> {
+        if name.is_empty()
+            || name.starts_with('-')
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        let mut command = Command::new("ssh");
+        #[cfg(test)]
+        if let Some(config) = &self.config {
+            command.arg("-F").arg(config);
+        }
+        command.args(["-G", "--", name]);
+        of_no_repository(&mut command);
+        outlive_lapce(&mut command);
+        Some(command)
     }
 }
 
@@ -445,6 +456,20 @@ mod tests {
         };
         let of = repository_from_url("git@work:lapce/lapce", &mut ssh).unwrap();
         assert_eq!(of.key(), "github.com/lapce/lapce");
+    }
+
+    #[test]
+    fn ssh_hosts_ask_command_terminates_options_and_rejects_dash_prefixed_names() {
+        let ssh = SshHosts::default();
+        let cmd = ssh.ask_command("work").unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-G", "--", "work"]);
+        for bad in ["", "-V", "-oProxyCommand=id", "work host", "work\n-V"] {
+            assert!(
+                ssh.ask_command(bad).is_none(),
+                "expected None for `{bad:?}`"
+            );
+        }
     }
 
     #[test]
