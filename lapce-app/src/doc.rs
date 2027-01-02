@@ -442,6 +442,7 @@ impl Doc {
         editors: Editors,
         common: Rc<CommonData>,
     ) -> Self {
+        let cx = cx.create_child();
         let syntax = Syntax::init(&path);
         let config = common.config.get_untracked();
         Doc {
