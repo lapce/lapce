@@ -179,6 +179,15 @@ impl FileWatcher {
         }
     }
 
+    /// Whether `path` is watched for `token`, by the path `watch` was given.
+    pub fn is_watching(&self, path: &Path, token: WatchToken) -> bool {
+        let state = self.state.lock();
+        state
+            .watchees
+            .iter()
+            .any(|w| w.token == token && w.asked == path)
+    }
+
     /// Takes ownership of this `Watcher`'s current event queue.
     pub fn take_events(&self) -> VecDeque<(WatchToken, Event)> {
         let mut state = self.state.lock();

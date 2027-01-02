@@ -470,6 +470,11 @@ impl ProxyHandler for Dispatcher {
                 let text_from = buffer.text_from.clone();
                 self.tell_opened(&buffer);
                 let on_disk = path.exists();
+                if on_disk
+                    && !self.file_watcher.is_watching(&path, OPEN_FILE_EVENT_TOKEN)
+                {
+                    self.watch_open_file(&path);
+                }
                 self.buffers.insert(path, buffer);
                 self.respond_rpc(
                     id,
@@ -1669,14 +1674,23 @@ impl Dispatcher {
     /// Tells the app what has become of an open file, once a report of it, or of a folder it is in,
     /// has come.
     fn open_file_reported(&mut self, path: PathBuf) {
-        let Some(deleted) = self.buffers.get(&path).map(|buffer| buffer.deleted)
+        let Some((deleted, mod_time)) = self
+            .buffers
+            .get(&path)
+            .map(|buffer| (buffer.deleted, buffer.mod_time))
         else {
             return;
         };
         let is_file = path.is_file();
+        let is_watched = self.file_watcher.is_watching(&path, OPEN_FILE_EVENT_TOKEN);
         // inotify watches the file and not its name, so a new file of that name is not heard.
         let by_name = cfg!(any(target_os = "macos", windows));
-        if deleted || !is_file || !(by_name || self.in_workspace(&path)) {
+        if deleted
+            || mod_time.is_none()
+            || !is_watched
+            || !is_file
+            || !(by_name || self.in_workspace(&path))
+        {
             self.watch_open_file(&path);
         }
         let Some(buffer) = self.buffers.get_mut(&path) else {
@@ -3262,7 +3276,7 @@ mod tests {
     use lapce_rpc::{
         RpcError,
         buffer::BufferId,
-        core::{CoreNotification, CoreRpc, CoreRpcHandler},
+        core::{CoreNotification, CoreRpc, CoreRpcHandler, FileChanged},
         disk::Overwrite,
         file::PathObject,
         proxy::{
@@ -3567,6 +3581,183 @@ mod tests {
         let far = root.join("lapce-not-there/deep/a.txt");
         assert_eq!(folder_to_await_in(&far), None);
         assert_eq!(folder_to_await_in(&root.join("a.txt")), Some(root));
+    }
+
+    #[test]
+    fn an_open_file_not_yet_on_disk_is_watched_once_it_appears() {
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace = workspace.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside = outside.path().canonicalize().unwrap();
+
+        let core_rpc = CoreRpcHandler::new();
+        let proxy_rpc = ProxyRpcHandler::new();
+        let mut dispatcher = Dispatcher::new(core_rpc, proxy_rpc);
+        dispatcher.workspace = Some(workspace.clone());
+
+        let inside = workspace.join("new.txt");
+        dispatcher.handle_request(
+            1,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: inside.clone(),
+            },
+        );
+        assert!(
+            !dispatcher
+                .file_watcher
+                .is_watching(&inside, OPEN_FILE_EVENT_TOKEN)
+        );
+        fs::write(&inside, "a\n").unwrap();
+        dispatcher.open_file_reported(inside.clone());
+        assert!(
+            dispatcher
+                .file_watcher
+                .is_watching(&inside, OPEN_FILE_EVENT_TOKEN)
+        );
+
+        let external = outside.join("sub/new.txt");
+        dispatcher.handle_request(
+            2,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: external.clone(),
+            },
+        );
+        assert!(dispatcher.awaited_in.contains_key(&external));
+        assert!(
+            !dispatcher
+                .file_watcher
+                .is_watching(&external, OPEN_FILE_EVENT_TOKEN)
+        );
+        fs::create_dir_all(external.parent().unwrap()).unwrap();
+        fs::write(&external, "a\n").unwrap();
+        dispatcher.open_file_reported(external.clone());
+        assert!(!dispatcher.awaited_in.contains_key(&external));
+        assert!(
+            dispatcher
+                .file_watcher
+                .is_watching(&external, OPEN_FILE_EVENT_TOKEN)
+        );
+    }
+
+    #[test]
+    fn an_open_file_not_yet_on_disk_is_followed_after_it_appears() {
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace = workspace.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside = outside.path().canonicalize().unwrap();
+
+        let core_rpc = CoreRpcHandler::new();
+        let proxy_rpc = ProxyRpcHandler::new();
+        let mut dispatcher = Dispatcher::new(core_rpc.clone(), proxy_rpc.clone());
+        dispatcher.workspace = Some(workspace.clone());
+        dispatcher.file_watcher.notify(FileWatchNotifier::new(
+            Some(workspace.clone()),
+            core_rpc.clone(),
+            proxy_rpc.clone(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        ));
+        watch_workspace(&mut dispatcher.file_watcher, &workspace);
+        let rpc = proxy_rpc.clone();
+        let handle = thread::spawn(move || rpc.mainloop(&mut dispatcher));
+
+        let wait_for = |expected_path: &Path, expected: &str| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match core_rpc.rx().recv_deadline(end) {
+                    Ok(CoreRpc::Notification(rpc)) => {
+                        if let CoreNotification::OpenFileChanged {
+                            path,
+                            content: FileChanged::Change(text),
+                            ..
+                        } = *rpc
+                            && path == expected_path
+                            && text == expected
+                        {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        panic!("no change to {expected:?} for {expected_path:?}")
+                    }
+                }
+            }
+        };
+        let wait_deleted = |expected_path: &Path| {
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match core_rpc.rx().recv_deadline(end) {
+                    Ok(CoreRpc::Notification(rpc)) => {
+                        if let CoreNotification::OpenFileChanged {
+                            path,
+                            content: FileChanged::Delete,
+                            ..
+                        } = *rpc
+                            && path == expected_path
+                        {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        panic!("no deletion reported for {expected_path:?}")
+                    }
+                }
+            }
+        };
+
+        // 1. File inside the open workspace that does not exist yet on disk.
+        let inside = workspace.join("new.txt");
+        let opened = answer(
+            &proxy_rpc,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: inside.clone(),
+            },
+        );
+        assert!(matches!(
+            opened,
+            Some(Ok(ProxyResponse::NewBufferResponse { on_disk: false, .. }))
+        ));
+
+        fs::write(&inside, "a\n").unwrap();
+        wait_for(&inside, "a\n");
+        fs::write(&inside, "b\n").unwrap();
+        wait_for(&inside, "b\n");
+        fs::remove_file(&inside).unwrap();
+        wait_deleted(&inside);
+        fs::write(&inside, "c\n").unwrap();
+        wait_for(&inside, "c\n");
+        fs::write(&inside, "d\n").unwrap();
+        wait_for(&inside, "d\n");
+
+        // 2. File outside the workspace whose parent folder does not exist yet.
+        let external = outside.join("sub/new.txt");
+        let opened = answer(
+            &proxy_rpc,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: external.clone(),
+            },
+        );
+        assert!(matches!(
+            opened,
+            Some(Ok(ProxyResponse::NewBufferResponse { on_disk: false, .. }))
+        ));
+
+        fs::create_dir_all(external.parent().unwrap()).unwrap();
+        fs::write(&external, "a\n").unwrap();
+        wait_for(&external, "a\n");
+        fs::write(&external, "b\n").unwrap();
+        wait_for(&external, "b\n");
+
+        proxy_rpc.shutdown();
+        handle.join().unwrap();
     }
 
     #[test]
