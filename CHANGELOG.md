@@ -87,6 +87,7 @@
 - A search of the Settings shows the title of a group only where a setting of it matches, and the file explorer of a window without a folder has no row without a name
 - Fix the code in a hover box being in two fonts where only parts of it have a colour
 - Fix a letter typed over selections that touch leaving a single caret, and a closing bracket typed over a selection not taking its place
+- Fix typing after disabling modal editing in Normal mode (<https://github.com/lapce/lapce/issues/3811>)
 - Fix a list going back to a row that was cut off when it is scrolled right after a click on that row
 - With a Chinese input method on macOS the shortcuts on sign keys work, as Cmd+\\ and Ctrl+\`. Its layout gives those keys Chinese signs, also with Cmd held
 - With an input method, its list of candidates is right below the line on macOS, and not 600 pixels further down or in the window's corner

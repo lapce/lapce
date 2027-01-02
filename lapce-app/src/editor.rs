@@ -724,6 +724,13 @@ impl EditorData {
             doc.do_edit(&mut cursor, cmd, modal, &mut register, smart_tab)
         });
 
+        if !modal
+            && matches!(cmd, EditCommand::Undo | EditCommand::Redo)
+            && !cursor.is_insert()
+        {
+            cursor.set_insert(Selection::caret(cursor.offset(), cursor.affinity()));
+        }
+
         if !deltas.is_empty() {
             if let Some(data) = yank_data {
                 register.add_delete(data);

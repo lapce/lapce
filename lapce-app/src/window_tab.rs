@@ -848,10 +848,7 @@ impl WindowTabData {
             cx.create_effect(move |before: Option<(bool, bool)>| {
                 let is_modal = common.config.with(|config| config.core.modal);
                 let now = (is_modal, common.is_reviewing());
-                let has_review = |(_, is_reviewing): (bool, bool)| is_reviewing;
-                if before.is_some_and(|before| {
-                    before != now && (has_review(before) || has_review(now))
-                }) {
+                if before.is_some_and(|before| before != now) {
                     let editors = editors.0.get_untracked();
                     editors.values().for_each(EditorData::take_the_mode_left);
                 }
