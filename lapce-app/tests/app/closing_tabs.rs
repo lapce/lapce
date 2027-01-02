@@ -311,3 +311,95 @@ pub fn a_tab_closed_in_a_split_leaves_the_focus_in_the_other() {
         assert_eq!((active(&lapce), place(&lapce)), (split, was));
     }
 }
+
+pub fn a_closed_files_tab_drops_its_buffer_and_tells_the_language_server() {
+    use std::sync::mpsc;
+
+    use lapce_rpc::proxy::{ProxyRequest, ProxyResponse};
+
+    use crate::language_server::Script;
+
+    let fixture = Fixture::new()
+        .file("a.txt", "alpha\n")
+        .file("b.txt", "beta\n")
+        .language_server(Script::new());
+    let mut lapce = Lapce::start(fixture);
+    open_confirmed(&mut lapce, "a.txt");
+    open_confirmed(&mut lapce, "b.txt");
+    front(&mut lapce, "a.txt");
+
+    let path = lapce.fixture.workspace().join("a.txt");
+    let uri = url::Url::from_file_path(&path).unwrap().to_string();
+    let fixture_ref = lapce.fixture.clone();
+    let count_sent = move |method: &str| {
+        fixture_ref
+            .server_received()
+            .into_iter()
+            .filter(|m| {
+                m["method"] == format!("textDocument/{method}")
+                    && m["params"]["textDocument"]["uri"] == uri
+            })
+            .count()
+    };
+    let proxy_open_files = |lapce: &Lapce| -> Vec<String> {
+        let proxy = read_first_tab(lapce, |tab| tab.common.proxy.clone());
+        let (tx, rx) = mpsc::channel();
+        proxy.request_async(ProxyRequest::GetOpenFilesContent {}, move |res| {
+            let _ = tx.send(res);
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+            Ok(ProxyResponse::GetOpenFilesContentResponse { items }) => {
+                items.into_iter().map(|i| i.uri.to_string()).collect()
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    };
+    let has_doc = |lapce: &Lapce, p: &std::path::Path| {
+        let p = p.to_path_buf();
+        read_first_tab(lapce, move |tab| {
+            tab.main_split
+                .docs
+                .with_untracked(|docs| docs.contains_key(&p))
+        })
+    };
+
+    lapce.wait_until("a.txt opened in server", || count_sent("didOpen") == 1);
+    assert!(has_doc(&lapce, &path));
+    assert!(
+        proxy_open_files(&lapce)
+            .iter()
+            .any(|u| u.ends_with("/a.txt"))
+    );
+
+    // Split so a.txt is shown in two tabs; closing one must keep it open.
+    lapce.run_command("Split Vertical");
+    lapce.settle();
+    assert_eq!(tabs(&lapce), ["Ab", "A"]);
+    lapce.press_command_key("w", &[]);
+    lapce.settle();
+    assert_eq!(tabs(&lapce), ["B", "A"]);
+    assert!(has_doc(&lapce, &path));
+    assert!(
+        proxy_open_files(&lapce)
+            .iter()
+            .any(|u| u.ends_with("/a.txt"))
+    );
+    assert_eq!(count_sent("didClose"), 0);
+
+    // Closing the last tab of a.txt drops it from app, proxy, and language server.
+    close_by_menu(&mut lapce, 'a', None);
+    assert_eq!(tabs(&lapce), ["B"]);
+    assert!(!has_doc(&lapce, &path));
+    lapce.wait_until("a.txt closed in server", || count_sent("didClose") == 1);
+    assert!(
+        !proxy_open_files(&lapce)
+            .iter()
+            .any(|u| u.ends_with("/a.txt"))
+    );
+
+    // Reopening after an external edit loads the new disk content and reopens in LSP.
+    std::fs::write(&path, "updated\n").unwrap();
+    open_confirmed(&mut lapce, "a.txt");
+    lapce.wait_until("a.txt reopened in server", || count_sent("didOpen") == 2);
+    assert_eq!(lapce.document_text("a.txt").as_deref(), Some("updated\n"));
+}

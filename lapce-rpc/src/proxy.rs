@@ -389,6 +389,10 @@ pub enum ProxyNotification {
         path: PathBuf,
         on_disk: DiskStamp,
     },
+    /// No tab shows the file at `path` any more.
+    CloseBuffer {
+        path: PathBuf,
+    },
     UpdatePluginConfigs {
         configs: HashMap<String, HashMap<String, serde_json::Value>>,
     },
@@ -1041,6 +1045,10 @@ impl ProxyRpcHandler {
         f: impl ProxyCallback + 'static,
     ) {
         self.request_async(ProxyRequest::NewBuffer { buffer_id, path }, f);
+    }
+
+    pub fn close_buffer(&self, path: PathBuf) {
+        self.notification(ProxyNotification::CloseBuffer { path });
     }
 
     pub fn get_buffer_head(

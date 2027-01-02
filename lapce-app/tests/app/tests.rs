@@ -2003,6 +2003,7 @@ pub const ALL: &[Test] = &[
     Test::headless_only("a_tab_closed_after_the_question_leaves_the_one_in_front", crate::closing_tabs::a_tab_closed_after_the_question_leaves_the_one_in_front),
     Test::headless_only("tabs_that_are_kept_leave_the_one_in_front", crate::closing_tabs::tabs_that_are_kept_leave_the_one_in_front),
     Test::headless_only("a_tab_closed_in_a_split_leaves_the_focus_in_the_other", crate::closing_tabs::a_tab_closed_in_a_split_leaves_the_focus_in_the_other),
+    Test::headless_only("a_closed_files_tab_drops_its_buffer_and_tells_the_language_server", crate::closing_tabs::a_closed_files_tab_drops_its_buffer_and_tells_the_language_server),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_save_it", unsaved_diff::closing_a_diff_with_unsaved_text_can_save_it),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_give_it_up", unsaved_diff::closing_a_diff_with_unsaved_text_can_give_it_up),
     Test::headless_only("closing_a_diff_with_unsaved_text_can_be_cancelled", unsaved_diff::closing_a_diff_with_unsaved_text_can_be_cancelled),

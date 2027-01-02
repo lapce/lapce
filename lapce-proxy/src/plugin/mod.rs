@@ -265,6 +265,11 @@ impl PluginCatalogRpcHandler {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_plugin_rx(&self) -> Option<Receiver<PluginCatalogRpc>> {
+        self.plugin_rx.lock().take()
+    }
+
     pub fn mainloop(&self, plugin: &mut PluginCatalog) {
         let plugin_rx = self.plugin_rx.lock().take().unwrap();
         for msg in plugin_rx {

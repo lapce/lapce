@@ -857,7 +857,7 @@ impl MainSplitData {
             {
                 let doc = doc.clone();
                 let local_doc = doc.clone();
-                let send = cx.create_sender(move |result| {
+                let send = doc.scope.create_sender(move |result| {
                     if let Ok(ProxyResponse::NewBufferResponse {
                         content,
                         read_only,
@@ -1042,8 +1042,8 @@ impl MainSplitData {
             diff.origin.set(origin);
         }
         // A diff that was open already has its own.
-        self.let_go_of_head(&left);
-        self.let_go_of_head(&right);
+        self.let_go_of_doc(&left);
+        self.let_go_of_doc(&right);
         diff
     }
 
@@ -1135,21 +1135,58 @@ impl MainSplitData {
         }
     }
 
-    /// Ends the scope of the head's document `doc` if no editor shows it any more. A split diff
-    /// shares it with the one it was split from.
-    fn let_go_of_head(&self, doc: &Rc<Doc>) {
-        let is_head =
-            |content: &DocContent| matches!(content, DocContent::History(_));
-        let is_shown = || {
-            self.editors.with_editors_untracked(|editors| {
-                editors.values().any(|editor| {
-                    let shown = editor.try_doc_untracked();
-                    shown.is_some_and(|shown| Rc::ptr_eq(&shown, doc))
-                })
+    /// Releases `doc` if no editor shows it any more: removes it from `docs` or `scratch_docs`,
+    /// tells the proxy to drop its buffer and watch for a file, and ends its scope after the
+    /// current update.
+    pub fn let_go_of_doc(&self, doc: &Rc<Doc>) {
+        let is_shown = self.editors.with_editors_untracked(|editors| {
+            editors.values().any(|editor| {
+                let shown = editor.try_doc_untracked();
+                shown.is_some_and(|shown| Rc::ptr_eq(&shown, doc))
             })
+        });
+        if is_shown {
+            return;
+        }
+        let Some(content) = doc.content.try_get_untracked() else {
+            return;
         };
-        if doc.content.with_untracked(is_head) && !is_shown() {
-            dispose_after_update(doc.scope);
+        match content {
+            DocContent::File { path, .. } => {
+                let mut removed = false;
+                self.docs.update(|docs| {
+                    if docs
+                        .get(&path)
+                        .is_some_and(|current| Rc::ptr_eq(current, doc))
+                    {
+                        docs.remove(&path);
+                        removed = true;
+                    }
+                });
+                if removed {
+                    self.common.proxy.close_buffer(path);
+                    dispose_after_update(doc.scope);
+                }
+            }
+            DocContent::Scratch { name, .. } => {
+                let mut removed = false;
+                self.scratch_docs.update(|scratch_docs| {
+                    if scratch_docs
+                        .get(&name)
+                        .is_some_and(|current| Rc::ptr_eq(current, doc))
+                    {
+                        scratch_docs.remove(&name);
+                        removed = true;
+                    }
+                });
+                if removed {
+                    dispose_after_update(doc.scope);
+                }
+            }
+            DocContent::History(_) => {
+                dispose_after_update(doc.scope);
+            }
+            DocContent::Local | DocContent::Both { .. } => {}
         }
     }
 
@@ -1594,10 +1631,12 @@ impl MainSplitData {
                             .content
                             .with_untracked(|content| content.path() == Some(path));
                         if !same_path {
+                            let before = editor.doc();
                             editor.update_doc(doc.clone());
                             editor.cursor().set(Cursor::origin(
                                 self.common.config.with_untracked(|c| c.core.modal),
                             ));
+                            self.let_go_of_doc(&before);
                         }
                     }
 
@@ -1614,7 +1653,7 @@ impl MainSplitData {
                             .map(|side| side.doc());
                         let docs = [left.clone(), right.clone()];
                         diff_editor.update_docs(docs, config.core.modal);
-                        before.iter().for_each(|doc| self.let_go_of_head(doc));
+                        before.iter().for_each(|doc| self.let_go_of_doc(doc));
                     }
                     true
                 }
@@ -1781,8 +1820,8 @@ impl MainSplitData {
             // Here and not as its view goes: a view goes too when the diff is moved, and a diff
             // that was never shown has none. Its effects read the documents, so it is first.
             dispose_after_update(diff_editor.scope);
-            self.let_go_of_head(&diff_editor.left.doc());
-            self.let_go_of_head(&diff_editor.right.doc());
+            self.let_go_of_doc(&diff_editor.left.doc());
+            self.let_go_of_doc(&diff_editor.right.doc());
         }
     }
 
@@ -1792,30 +1831,11 @@ impl MainSplitData {
             editor.save_doc_position();
 
             let doc = editor.doc();
-            let (content, _) = (doc.content.get_untracked(), doc.is_pristine());
-            if let DocContent::Scratch { name, .. } = content {
-                let doc_exists = self.editors.with_editors_untracked(|editors| {
-                    editors.iter().any(|(_, editor_data)| {
-                        let Some(doc) = editor_data.try_doc_untracked() else {
-                            return false;
-                        };
-
-                        if let DocContent::Scratch {
-                            name: current_name, ..
-                        } = &doc.content.get_untracked()
-                        {
-                            current_name == &name
-                        } else {
-                            false
-                        }
-                    })
-                });
-                if !doc_exists {
-                    self.scratch_docs.update(|scratch_docs| {
-                        scratch_docs.remove(&name);
-                    });
-                }
+            // Its effects read the document, so its scope ends before the document's.
+            if editor.diff_editor_id.get_untracked().is_none() {
+                dispose_after_update(editor.scope);
             }
+            self.let_go_of_doc(&doc);
         }
     }
 
@@ -2991,10 +3011,16 @@ impl MainSplitData {
                                 docs.remove(name);
                             });
                         }
-                        DocContent::File { path, .. } => {
+                        DocContent::File { path: old_path, .. } => {
                             main_split.docs.update(|docs| {
-                                docs.remove(path);
+                                docs.remove(old_path);
                             });
+                            if *old_path != path {
+                                main_split
+                                    .common
+                                    .proxy
+                                    .close_buffer(old_path.clone());
+                            }
                         }
                         _ => {}
                     }

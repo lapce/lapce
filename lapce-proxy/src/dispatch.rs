@@ -194,6 +194,10 @@ impl ProxyHandler for Dispatcher {
                     buffer.text_from = on_disk;
                 }
             }
+            CloseBuffer { path } => {
+                let path = self.current_path(path);
+                self.close_buffer(&path);
+            }
             Update { path, delta, rev } => {
                 let path = self.current_path(path);
                 let Some(buffer) = self.buffers.get_mut(&path) else {
@@ -1733,6 +1737,24 @@ impl Dispatcher {
         self.tell_opened(&buffer);
         self.buffers.insert(path.clone(), buffer);
         self.watch_open_file(&path);
+    }
+
+    /// Drops the buffer of `path`, stops watching it, and tells language servers that it is closed.
+    fn close_buffer(&mut self, path: &Path) {
+        self.unwatch_open_file(path);
+        let stale: Vec<_> = self
+            .renamed
+            .keys()
+            .filter(|old| self.current_path((*old).clone()) == path)
+            .cloned()
+            .collect();
+        for old in stale {
+            self.renamed.remove(&old);
+        }
+        if let Some(buffer) = self.buffers.remove(path) {
+            let language_id = buffer.language_id.to_string();
+            self.catalog_rpc.did_close_document(path, language_id);
+        }
     }
 
     /// Renames a file, or a folder that open files can be in.
@@ -3570,6 +3592,117 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_file_is_dropped_and_unwatched() {
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace = workspace.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside = outside.path().canonicalize().unwrap();
+
+        let core_rpc = CoreRpcHandler::new();
+        let proxy_rpc = ProxyRpcHandler::new();
+        let mut dispatcher = Dispatcher::new(core_rpc, proxy_rpc);
+        dispatcher.workspace = Some(workspace.clone());
+        let plugin_rx = dispatcher.catalog_rpc.take_plugin_rx().unwrap();
+
+        // 1. Existing file inside the workspace.
+        let file = workspace.join("a.rs");
+        fs::write(&file, "fn main() {}\n").unwrap();
+        dispatcher.handle_request(
+            1,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: file.clone(),
+            },
+        );
+        assert!(dispatcher.buffers.contains_key(&file));
+        assert!(
+            dispatcher
+                .file_watcher
+                .is_watching(&file, OPEN_FILE_EVENT_TOKEN)
+        );
+        while plugin_rx.try_recv().is_ok() {}
+
+        dispatcher.handle_notification(ProxyNotification::CloseBuffer {
+            path: file.clone(),
+        });
+        assert!(!dispatcher.buffers.contains_key(&file));
+        assert!(
+            !dispatcher
+                .file_watcher
+                .is_watching(&file, OPEN_FILE_EVENT_TOKEN)
+        );
+        let closed = plugin_rx.try_recv().expect("did_close_document sent");
+        assert!(matches!(
+            closed,
+            crate::plugin::PluginCatalogRpc::DidCloseTextDocument {
+                language_id,
+                document,
+            } if language_id == "rust"
+                && document.uri.to_file_path().ok().as_deref() == Some(file.as_path())
+        ));
+
+        // 2. Absent file outside the workspace (awaited in its parent folder).
+        let absent = outside.join("missing.txt");
+        dispatcher.handle_request(
+            2,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: absent.clone(),
+            },
+        );
+        assert!(dispatcher.buffers.contains_key(&absent));
+        assert!(dispatcher.awaited_in.contains_key(&absent));
+        assert!(
+            dispatcher
+                .file_watcher
+                .is_watching(&outside, OPEN_FILE_EVENT_TOKEN)
+        );
+
+        dispatcher.handle_notification(ProxyNotification::CloseBuffer {
+            path: absent.clone(),
+        });
+        assert!(!dispatcher.buffers.contains_key(&absent));
+        assert!(!dispatcher.awaited_in.contains_key(&absent));
+        assert!(
+            !dispatcher
+                .file_watcher
+                .is_watching(&outside, OPEN_FILE_EVENT_TOKEN)
+        );
+
+        // 3. Renamed file closed by its old path.
+        let old = workspace.join("old.txt");
+        let new = workspace.join("new.txt");
+        fs::write(&old, "hi\n").unwrap();
+        dispatcher.handle_request(
+            3,
+            ProxyRequest::NewBuffer {
+                buffer_id: BufferId::next(),
+                path: old.clone(),
+            },
+        );
+        dispatcher.handle_request(
+            4,
+            ProxyRequest::RenamePath {
+                from: old.clone(),
+                to: new.clone(),
+            },
+        );
+        assert!(dispatcher.buffers.contains_key(&new));
+        assert!(dispatcher.renamed.contains_key(&old));
+
+        dispatcher.handle_notification(ProxyNotification::CloseBuffer {
+            path: old.clone(),
+        });
+        assert!(!dispatcher.buffers.contains_key(&new));
+        assert!(!dispatcher.renamed.contains_key(&old));
+        assert!(
+            !dispatcher
+                .file_watcher
+                .is_watching(&new, OPEN_FILE_EVENT_TOKEN)
+        );
+    }
+
+    #[test]
     fn a_save_of_a_file_that_is_not_open_is_an_error() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.txt");
@@ -3600,6 +3733,7 @@ mod tests {
         use ProxyNotification::*;
         for notification in [
             OpenFileChanged { path: path.clone() },
+            CloseBuffer { path: path.clone() },
             OpenPaths {
                 paths: vec![PathObject::from_path(path.clone(), false)],
             },

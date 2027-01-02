@@ -48,6 +48,7 @@ use crate::{
     },
     db::LapceDb,
     debug::{RunDebugConfigs, RunDebugMode},
+    doc::Doc,
     editor::{
         EditorData,
         location::{EditorLocation, EditorPosition},
@@ -288,6 +289,7 @@ pub struct PaletteData {
     kind: RwSignal<PaletteKind>,
     pub input_editor: EditorData,
     pub preview_editor: EditorData,
+    preview_local_doc: Rc<Doc>,
     pub has_preview: RwSignal<bool>,
     pub keypress: ReadSignal<KeyPressData>,
     /// Listened on for which entry in the palette has been clicked
@@ -335,6 +337,7 @@ impl PaletteData {
         let kind = cx.create_rw_signal(PaletteKind::File);
         let input_editor = main_split.editors.make_local(cx, common.clone());
         let preview_editor = main_split.editors.make_local(cx, common.clone());
+        let preview_local_doc = preview_editor.doc();
         let has_preview = cx.create_rw_signal(false);
         let run_id = cx.create_rw_signal(0);
         let run_id_counter = Arc::new(AtomicU64::new(0));
@@ -378,6 +381,7 @@ impl PaletteData {
             lists: lists.read_only(),
             input_editor,
             preview_editor,
+            preview_local_doc,
             has_preview,
             input,
             kind,
@@ -1728,7 +1732,7 @@ impl PaletteData {
                     let path = doc
                         .content
                         .with_untracked(|content| content.path().cloned());
-                    self.preview_editor.update_doc(doc);
+                    self.set_preview_doc(doc);
                     // The old side of a difference has none.
                     let Some(path) = path else {
                         let position = EditorPosition::Line(*line);
@@ -1758,7 +1762,7 @@ impl PaletteData {
                     self.has_preview.set(true);
                     let (doc, _) =
                         self.main_split.get_doc(location.path.clone(), None);
-                    self.preview_editor.update_doc(doc);
+                    self.set_preview_doc(doc);
                     self.preview_editor.go_to_location(location.clone(), None);
                 }
                 PaletteItemContent::DocumentSymbol { range, .. } => {
@@ -1777,7 +1781,7 @@ impl PaletteData {
                         Some(path) => path,
                         None => return,
                     };
-                    self.preview_editor.update_doc(doc);
+                    self.set_preview_doc(doc);
                     self.preview_editor.go_to_location(
                         EditorLocation {
                             path,
@@ -1793,7 +1797,7 @@ impl PaletteData {
                     self.has_preview.set(true);
                     let (doc, _) =
                         self.main_split.get_doc(location.path.clone(), None);
-                    self.preview_editor.update_doc(doc);
+                    self.set_preview_doc(doc);
                     self.preview_editor.go_to_location(location.clone(), None);
                 }
                 PaletteItemContent::ColorTheme { name } => self
@@ -1833,10 +1837,20 @@ impl PaletteData {
         self.close();
     }
 
+    fn set_preview_doc(&self, doc: Rc<Doc>) {
+        let before = self.preview_editor.doc();
+        if Rc::ptr_eq(&before, &doc) {
+            return;
+        }
+        self.preview_editor.update_doc(doc);
+        self.main_split.let_go_of_doc(&before);
+    }
+
     /// Close the palette. floem returns focus to what had it before the palette.
     fn close(&self) {
         self.runs.stop();
         self.has_preview.set(false);
+        self.set_preview_doc(self.preview_local_doc.clone());
         self.items.update(|items| items.clear());
         self.input_editor.doc().reload(Rope::from(""), true);
         self.input_editor.cursor().update(|cursor| {
