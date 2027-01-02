@@ -10,7 +10,7 @@ use lapce_app::{
 
 use crate::{
     driver::{Fixture, Lapce, bounds, has_node, nodes, subtree},
-    tests::{git_in, move_pointer, pass_time},
+    tests::{git_in, move_pointer, node_line, pass_time},
 };
 
 pub fn open(lapce: &Lapce, workspace: LapceWorkspace) {
@@ -70,11 +70,28 @@ fn repository(fixture: &Fixture, name: &str, branch: &str) -> PathBuf {
     folder
 }
 
-pub fn each_tab_has_the_name_of_its_branch() {
+/// Rests the pointer on the `n`th tab till `lines` are under it, and takes it away again.
+#[track_caller]
+fn hover(lapce: &mut Lapce, n: usize, lines: &str) {
+    let o = lapce.snapshot();
+    let mut tabs = nodes(&o).filter(|node| node.starts_with("Tab "));
+    let (x, y, _, height) = bounds(tabs.nth(n).unwrap()).unwrap();
+    move_pointer(lapce, x + 30.0, y + height / 2.0);
+    pass_time(lapce, 1000);
+    // The path of the window's own folder ends with a slash.
+    let told = format!("Label value={lines:?}");
+    let told = told.trim_end_matches('"').to_string();
+    lapce.wait_for(&told, |o| has_node(o, &told));
+    move_pointer(lapce, 700.0, 600.0);
+    lapce.wait_for("it goes", |o| !has_node(o, &told));
+}
+
+pub fn each_tab_has_the_name_of_its_folder() {
     let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
     let own = fixture.workspace().to_path_buf();
     let own_name = own.file_name().unwrap().to_str().unwrap().to_string();
-    let other = repository(&fixture, "other", "work");
+    let other = repository(&fixture, "a/work", "a/long/branch");
+    let same = repository(&fixture, "b/work", "main");
     let plain = fixture.profile().join("beside").join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let mut lapce = Lapce::start(fixture);
@@ -82,95 +99,66 @@ pub fn each_tab_has_the_name_of_its_branch() {
     assert_eq!(names(&lapce.snapshot()), [""; 0], "one tab has no header");
 
     open(&lapce, local(&other));
-    wait_for_names(&mut lapce, "two", &["main", "*work"]);
+    wait_for_names(&mut lapce, "two", &[&own_name, "*work"]);
     let o = lapce.snapshot();
     // As the outline writes it, with two "\\" for one of Windows.
     let path = format!("description={:?}", other.display().to_string());
     let has_path = |node: &str| node.starts_with("Tab ") && node.contains(&path);
     assert!(nodes(&o).any(has_path), "{path}: {o}");
+    let tab = subtree(&o, "Tab \"work\"").unwrap();
+    let is_shown = |node: &&str| node.starts_with("Label value=\"work\"");
+    assert!(tab.iter().any(is_shown), "{tab:?}");
 
-    // Of the tab behind too.
+    // The branch is under the pointer alone, of the tab behind too.
+    hover(
+        &mut lapce,
+        1,
+        &format!("a/long/branch\n{}", other.display()),
+    );
     git_in(&own, &["checkout", "-q", "-b", "fix"]);
-    wait_for_names(&mut lapce, "a switch", &["fix", "*work"]);
+    hover(&mut lapce, 0, &format!("fix\n{}", own.display()));
     git_in(&own, &["checkout", "-q", "--detach"]);
-    wait_for_names(&mut lapce, "no branch", &[&own_name, "*work"]);
+    hover(&mut lapce, 0, &own.display().to_string());
+    assert_eq!(names(&lapce.snapshot()), [&own_name, "*work"]);
 
-    git_in(&own, &["checkout", "-q", "main"]);
-    git_in(&other, &["checkout", "-q", "-b", "main"]);
-    let both = [format!("main, {own_name}"), "*main, other".to_string()];
-    let both: Vec<&str> = both.iter().map(String::as_str).collect();
-    wait_for_names(&mut lapce, "the same", &both);
-    let o = lapce.snapshot();
-    assert!(has_node(&o, "Label value=\"other\""), "{o}");
-
-    git_in(&other, &["checkout", "-q", "work"]);
+    open(&lapce, local(&same));
+    wait_for_names(&mut lapce, "the same", &[&own_name, "work", "*work"]);
+    hover(&mut lapce, 2, &format!("main\n{}", same.display()));
     open(&lapce, local(&plain));
-    wait_for_names(&mut lapce, "no repository", &["main", "work", "*plain"]);
+    let all = [own_name.as_str(), "work", "work", "*plain"];
+    wait_for_names(&mut lapce, "no repository", &all);
+    open(&lapce, LapceWorkspace::default());
+    let all = [own_name.as_str(), "work", "work", "plain", "*New Tab"];
+    wait_for_names(&mut lapce, "no folder", &all);
 }
 
-pub fn a_branch_in_parts_loses_its_front_in_its_tab() {
-    let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
-    let branch = "someone-with-a-long-name/of-a-team/the-scroll-place";
-    let other = repository(&fixture, "other", branch);
+pub fn a_long_name_of_a_folder_stays_in_its_tab() {
+    let fixture = Fixture::new().file("kept.txt", "kept\n");
+    let long = "a-name-of-a-folder-that-is-longer-than-a-tab-of-a-window-is-wide";
+    let folder = fixture.profile().join("beside").join(long);
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = fixture.workspace().file_name().unwrap().to_owned();
+    let own = own.to_str().unwrap().to_string();
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
-    open(&lapce, local(&other));
-    wait_for_names(&mut lapce, "both", &["main", &format!("*{branch}")]);
-    let ends = [
-        "Label value=\"the-scroll-place\"",
-        "Label value=\"of-a-team/the-scroll-place\"",
-    ];
-    // The status bar has the whole name.
-    lapce.wait_for("the end", |o| {
-        let tab = subtree(o, &format!("Tab \"{branch}\"")).unwrap_or_default();
-        ends.iter()
-            .any(|end| tab.iter().any(|node| node.starts_with(end)))
-    });
+    open(&lapce, local(&folder));
+    wait_for_names(&mut lapce, "both", &[&own, &format!("*{long}")]);
     let o = lapce.snapshot();
-    let tab = nodes(&o).find(|node| node.starts_with("Tab \"someone"));
-    let (x, y, _, _) = bounds(tab.unwrap()).unwrap();
-    move_pointer(&lapce, x + 30.0, y + 17.0);
-    pass_time(&mut lapce, 1000);
-    let whole = format!("{branch}\n{}", other.display());
-    let whole = format!("Label value={whole:?}");
-    lapce.wait_for("the whole name", |o| has_node(o, &whole));
+    let (x, _, width, _) =
+        bounds(&node_line(&o, &format!("Tab \"{long}\""))).unwrap();
+    let tab = subtree(&o, &format!("Tab \"{long}\"")).unwrap();
+    let label = format!("Label value=\"{long}\"");
+    let label = tab.iter().find(|node| node.starts_with(&label));
+    let (left, _, wide, _) = bounds(label.unwrap_or_else(|| panic!("{o}"))).unwrap();
+    assert!(left >= x && wide > 50.0, "{o}");
+    // The button that closes it is at its end.
+    assert!(left + wide <= x + width - 20.0, "{o}");
 }
 
-pub fn a_long_name_of_a_branch_stays_in_its_tab() {
+pub fn a_tab_of_another_machine_has_the_name_of_it_too() {
     let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
-    let long = "feature/a-name-that-is-longer-than-a-tab-of-a-window-is-wide";
-    let [one, two] = ["one", "two"].map(|name| repository(&fixture, name, long));
-    let mut lapce = Lapce::start(fixture);
-    lapce.settle();
-    open(&lapce, local(&one));
-    open(&lapce, local(&two));
-    let said = ["one", "two"].map(|folder| format!("{long}, {folder}"));
-    let front = format!("*{}", said[1]);
-    wait_for_names(&mut lapce, "all", &["main", &said[0], &front]);
-    let o = lapce.snapshot();
-    let tab = |n: usize| {
-        let mut tabs = nodes(&o).filter(|node| node.starts_with("Tab "));
-        bounds(tabs.nth(n).unwrap()).unwrap()
-    };
-    let label = |name: &str, n: usize| {
-        let of = format!("Label value=\"{name}\"");
-        let mut labels = nodes(&o).filter(|node| node.starts_with(&of));
-        bounds(labels.nth(n).unwrap_or_else(|| panic!("{name}: {o}"))).unwrap()
-    };
-    for (n, folder) in ["one", "two"].into_iter().enumerate() {
-        let (x, _, width, _) = tab(n + 1);
-        let (of_branch, _, wide, _) = label(&long["feature/".len()..], n);
-        let (of_folder, _, beside, _) = label(folder, 0);
-        assert!(of_branch >= x && wide > 50.0, "{o}");
-        assert!(of_folder >= of_branch + wide, "{o}");
-        // The button that closes it is at its end.
-        assert!(beside > 15.0, "{folder} is there whole: {o}");
-        assert!(of_folder + beside <= x + width - 20.0, "{o}");
-    }
-}
-
-pub fn a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached() {
-    let fixture = Fixture::new().file("kept.txt", "kept\n").git("main", &[]);
+    let own = fixture.workspace().file_name().unwrap().to_owned();
+    let own = own.to_str().unwrap().to_string();
     let mut lapce = Lapce::start(fixture);
     lapce.settle();
     let kind =
@@ -187,7 +175,7 @@ pub fn a_tab_of_another_machine_has_the_name_of_its_folder_till_it_is_reached() 
     let begun = std::time::Instant::now();
     loop {
         let o = lapce.snapshot();
-        if names(&o) == ["main", "*work [me@no.machine.invalid]"] {
+        if names(&o) == [&own, "*work [me@no.machine.invalid]"] {
             return;
         }
         assert!(begun.elapsed().as_secs() < 20, "{o}");

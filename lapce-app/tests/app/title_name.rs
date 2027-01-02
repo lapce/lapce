@@ -153,10 +153,8 @@ pub fn the_whole_name_is_under_the_pointer() {
     // The path can end with a slash.
     let told = format!("Label value={told:?}");
     let told = told.trim_end_matches('"').to_string();
-    let label = format!(
-        "Label value=\"{} (review-panel)\"",
-        folder.file_name().unwrap().to_str().unwrap()
-    );
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let label = format!("Label value=\"{name} (review-panel)\"");
     let hover = |lapce: &mut Lapce, node: &str| {
         let (x, y, width, height) = lapce.node_bounds(node);
         move_pointer(lapce, x + width / 2.0, y + height / 2.0);
@@ -171,9 +169,9 @@ pub fn the_whole_name_is_under_the_pointer() {
         ..Default::default()
     };
     crate::tab_names::open(&lapce, other);
-    let tab = "Tab \"review-panel\"";
-    lapce.wait_for("two tabs", |o| has_node(o, tab));
-    hover(&mut lapce, tab);
+    let tab = format!("Tab \"{name}\"");
+    lapce.wait_for("two tabs", |o| has_node(o, &tab));
+    hover(&mut lapce, &tab);
 }
 
 pub fn a_folder_without_a_repository_stands_alone_in_the_title() {

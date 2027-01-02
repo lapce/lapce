@@ -30,7 +30,7 @@
 - The file explorer can now be focused with the mouse, and has keybinds for renaming/deleting files
 - A shortcut can be recorded and saved without the mouse: Escape twice ends the recording and goes to Save, which Enter presses. A single Escape is recorded as before
 - Moving a file to the trash closes its tabs, except where they have unsaved text
-- A window tab has the name of the branch that is checked out in its folder, and the folder's name beside it where two would read the same. Without a branch it has the folder's name as before. The whole branch and the path show under the pointer, and a screen reader has the tabs by name
+- The branch that is checked out in the folder of a window tab shows under the pointer on the tab, over the whole path, and a screen reader has the tabs by name
 - The box in the title has the branch's pull request, where it has one: its number, whole at any width, behind a sign of its state. Its title and its state in a word are under the pointer there and on a window tab. It is the one that GitHub told of last, and `gh` is not started for it
 - Text on macOS is as thick as in other apps
 - A scroll bar's handle lights up in the theme's text colour under the pointer and while dragged
