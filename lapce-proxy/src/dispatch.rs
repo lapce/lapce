@@ -2385,6 +2385,13 @@ pub(crate) fn is_taken_as_unchanged(index: &Index, path: &Path) -> bool {
     })
 }
 
+/// Whether the folder at `path` is a worktree of the same repository, which is no part of this one.
+pub(crate) fn is_worktree_of_it(files: &WorkspaceRepository, path: &Path) -> bool {
+    let real = |repo: &Repository| repo.commondir().canonicalize().ok();
+    let other = Repository::open(files.path_of(path)).ok();
+    other.is_some_and(|other| real(&other) == real(&files.repo))
+}
+
 /// The commit that `git commit --only` makes of the files of `diffs`: what is staged of others stays
 /// staged. A merge and a picked commit, where git refuses that, go in with all that is staged.
 fn git_commit(
@@ -2814,6 +2821,15 @@ fn git_diff_new(workspace_path: &Path) -> Option<DiffInfo> {
     for delta in diff.deltas() {
         let path = delta.old_file().path();
         if path.is_some_and(|path| is_taken_as_unchanged(&index, path)) {
+            continue;
+        }
+        // A worktree of this repository that is in it is no change of this one.
+        if delta.status() == git2::Delta::Untracked
+            && delta
+                .new_file()
+                .path()
+                .is_some_and(|path| is_worktree_of_it(&files, path))
+        {
             continue;
         }
         if let Some(delta) = git_delta_format(&files, &delta) {
@@ -4074,6 +4090,51 @@ mod tests {
         let (folder, _repo) = moved_folder(250, |_| true);
         let diffs = git_diff_new(folder.path()).unwrap().diffs;
         assert_eq!(diffs.len(), 500);
+    }
+
+    #[test]
+    fn a_worktree_of_the_repository_inside_it_is_no_new_file() {
+        let (folder, _repo) = repository(&["a.txt"]);
+        let root = folder.path();
+        let added = |root: &Path| {
+            let out = git_without_upkeep()
+                .args([
+                    "worktree",
+                    "add",
+                    "-q",
+                    ".claude/worktrees/inner",
+                    "-b",
+                    "inner",
+                ])
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        added(root);
+        assert_eq!(git_diff_new(root).unwrap().diffs, [], "no change of it");
+
+        // A repository of its own in it is a new file, as git has it.
+        git(
+            root,
+            &["worktree", "remove", "--force", ".claude/worktrees/inner"],
+            None,
+        );
+        git(root, &["init", "-q", "tools/inner"], None);
+        let inner = |args: &[&str]| {
+            let mut all = vec!["-C", "tools/inner"];
+            all.extend_from_slice(args);
+            git(root, &all, None);
+        };
+        inner(&["config", "user.name", "Fixture"]);
+        inner(&["config", "user.email", "fixture@example.invalid"]);
+        write(root, "tools/inner/b.txt", "b\n");
+        inner(&["add", "b.txt"]);
+        inner(&["commit", "-q", "-m", "b"]);
+        assert_eq!(
+            git_diff_new(root).unwrap().diffs,
+            [FileDiff::Added(root.join("tools/inner"))]
+        );
     }
 
     #[test]

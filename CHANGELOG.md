@@ -264,6 +264,7 @@
 - Shift, pressed for the second key of a sequence, no longer ends it: `] }` and `[ (` work
 - Fix a split terminal starting another shell than the default profile's
 - Closing one debug terminal of a split ends its debug session, as closing its tab does
+- A worktree of the repository that is in its folder is no longer listed as a new file in Source Control or as a new repository in Review
 
 ## 0.4.6
 

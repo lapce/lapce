@@ -37,7 +37,7 @@ use self::content::{Content, OnDisk, id_from_patch};
 pub(crate) use self::work_files::work_files;
 use crate::dispatch::{
     COMPARED_AT_MOST, WorkspaceRepository, git_message, has_no_head, id_in_version,
-    index_entry, is_taken_as_unchanged,
+    index_entry, is_taken_as_unchanged, is_worktree_of_it,
 };
 use crate::{
     all_work::{
@@ -1232,6 +1232,14 @@ fn compare(
         .iter()
         .flat_map(|diff| modes.changes_of(diff, Place::Kept));
     changes.extend(of_kept.filter(|change| is_kept(change.path())));
+    // A worktree of this repository that is in it is no change of this one.
+    changes.retain(|change| {
+        !(change.is_repository
+            && change.old.is_none()
+            && to.is_none()
+            && index.get_path(change.path(), 0).is_none()
+            && is_worktree_of_it(files, change.path()))
+    });
     changes.sort_by(|a, b| a.path().cmp(b.path()));
     join_those_of_one_path(&mut changes);
     let unpaired = unpaired(files, &changes);
@@ -1381,10 +1389,8 @@ fn compare(
                 .insert(change.path().to_path_buf(), (sides, count));
         }
         if let Some(diff) = change.file_diff(files, count) {
-            let is_in_git =
-                to.is_some() || index.get_path(change.path(), 0).is_some();
             if let Some(of) = &mut content
-                && let Err(err) = of.add(change, &count, is_in_git)
+                && let Err(err) = of.add(change, &count)
             {
                 let path = change.path().display();
                 seen.failing.says(format!("{path}: {err}"));
@@ -4973,6 +4979,33 @@ mod tests {
             committed.iter().all(|of| of.lines == two.lines),
             "{committed:?}"
         );
+    }
+
+    #[test]
+    fn a_worktree_of_the_repository_inside_it_is_no_new_repository() {
+        let mut repo = Repo::with(&["a.txt"]);
+        let first = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            ".claude/worktrees/inner",
+            "-b",
+            "inner",
+        ]);
+        let review = repo.against(&first);
+        assert_eq!(review.files, [], "it is no file of this one");
+        assert_eq!(repo.told(&review), BTreeMap::new());
+
+        // A repository of its own in it is still one.
+        repo.git(&["worktree", "remove", "--force", ".claude/worktrees/inner"]);
+        repo.git(&["init", "-q", "tools/inner"]);
+        repo.write("tools/inner/b.txt", "b\n");
+        repo.git(&["-C", "tools/inner", "add", "b.txt"]);
+        repo.git(&["-C", "tools/inner", "commit", "-q", "-m", "b"]);
+        let review = repo.against(&first);
+        assert_eq!(review.files.len(), 1);
+        assert!(review.files[0].is_repository, "{review:?}");
     }
 
     #[test]
